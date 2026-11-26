@@ -270,7 +270,7 @@ def reset() -> None:
 
 
 def may_start(db: DB | None = None, site: str | None = None, now: float | None = None,
-              level: int | None = None) -> tuple[bool, str]:
+              level: int | None = None, wall: float | None = None) -> tuple[bool, str]:
     """WO54 §4: may a site worker start a NEW listing now? (True, "") unless the Mac is short of memory: "warning" →
     (False, why) — the listing in hand finishes, the next waits until the pressure is normal again; "critical" → the
     same, and the browsers quit meanwhile (`squeeze`). Off the Mac (no reading): always True. Cheap (the reading is
@@ -278,22 +278,66 @@ def may_start(db: DB | None = None, site: str | None = None, now: float | None =
     `memory_go`. `level`: a reading (the tests)."""
     level = level_now(now) if level is None else level
     if level is None or level < 2:
-        _waited(db, site, None, level)
+        _waited(db, site, None, level, wall)
         return True, ""
     why = (f"the Mac is short of memory (pressure {LEVELS.get(level, level)}) — the listing in hand finished; new "
            "listings wait until it eases" + (", and the browsers quit meanwhile" if level >= 4 else ""))
-    _waited(db, site, why, level)
+    _waited(db, site, why, level, wall)
+    if level < 4 and _waited_enough(db, site, wall):
+        return True, ""                    # WO70: at "warning" a listing waits WARNING_WAIT at most, then goes
     return False, why
 
 
-def _waited(db: DB | None, site: str | None, why: str | None, level: int | None) -> None:
+def beat(db: DB) -> dict:
+    """WO70: the memory wait as the heartbeat carries it to thrift-api (its "⏳ … waiting on" names it): {"level",
+    "waiting": [sites whose new listings wait now], "since"}."""
+    waiting, since = [], None
+    for key, value in db.conn.execute("SELECT key, value FROM kv WHERE key LIKE ?", (f"{WAIT_KEY}:%",)).fetchall():
+        st = loads(value) or {}
+        if st.get("why") and not st.get("went"):
+            waiting.append(key.split(":", 1)[1])
+            at = float(st.get("at") or 0)
+            since = at if since is None or (at and at < since) else since
+    from datetime import datetime, timezone
+    return {"level": _READ.get("level"), "waiting": sorted(waiting),
+            "since": datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds") if since else None}
+
+
+WARNING_WAIT = 300.0   # WO70 (live 2026-11-26: her 8 GB Mac sat at "warning" all afternoon and 5 priced items never
+#                        started — only a memory_wait event, nobody told): at "warning" a new listing waits this long at
+#                        most, then goes (one at a time, as always); at "critical" it still waits (the browsers quit)
+
+
+def _waited_enough(db: DB | None, site: str | None, wall: float | None = None) -> bool:
+    """This site's wait for memory began WARNING_WAIT ago or more (its `memory_wait` record): its listings go now —
+    ONE `memory_override` event per wait."""
+    if db is None or site is None:
+        return False
+    try:
+        key = f"{WAIT_KEY}:{site}"
+        st = loads(db.kv_get(key)) or {}
+        began = float(st.get("at") or 0)
+        t = time.time() if wall is None else wall
+        if not st.get("why") or not began or t - began < WARNING_WAIT:
+            return False
+        if not st.get("went"):
+            st["went"] = t
+            db.kv_set(key, json.dumps(st))
+            db.log(None, "memory_override", {"site": site, "waited_s": round(t - began),
+                                             "why": "pressure warning: the listing goes after the longest wait"})
+        return True
+    except Exception:  # noqa: BLE001 — a record that can't be read never stops a listing for good
+        return True
+
+
+def _waited(db: DB | None, site: str | None, why: str | None, level: int | None, wall: float | None = None) -> None:
     if db is None or site is None:
         return
     try:
         st = loads(db.kv_get(f"{WAIT_KEY}:{site}")) or {}
         if bool(st.get("why")) == bool(why):
             return
-        db.kv_set(f"{WAIT_KEY}:{site}", json.dumps({"why": why, "at": time.time()}))
+        db.kv_set(f"{WAIT_KEY}:{site}", json.dumps({"why": why, "at": time.time() if wall is None else wall}))
         db.log(None, "memory_wait" if why else "memory_go", {"site": site, "level": level, "why": why})
     except Exception:  # noqa: BLE001 — the record never stops a listing
         pass

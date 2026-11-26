@@ -454,6 +454,7 @@ def late_photos(s: Settings, db: DB, force: list[str] | None = None) -> list[str
             work = s.path("work") / b["id"] / "all"      # as its preparation read (more than registered, at times)
             n = len(list(work.glob("*.jpg"))) if work.is_dir() else 0
             taken = {p.name for p in sorted(photos, key=arrived)[:n or int(b["n_photos"] or 0)]}
+        taken = set(taken) | judged_names(db, b["id"])  # WO70: photos the memory judged (known / a repeat) were taken
         forced = bool(force) and b["id"] in force
         new = [p for p in photos if p.name not in taken and (forced or f"{b['id']}:{p.name}" not in seen)]
         seen.update(f"{b['id']}:{p.name}" for p in new)
@@ -533,6 +534,21 @@ def _in_place(db: DB, bid: str) -> dict | None:
         if d.get("in_place"):
             return d
     return None
+
+
+def judged_names(db: DB, bid: str) -> set[str]:
+    """WO70: the photo files of a share the photo memory judged at its intake — known ones dropped (`photos_known`)
+    and a repeat share's (`batch_repeat`). They were taken: never "late" photos (live 2026-11-26: 13 of a 14-photo
+    share were Nov 1's photos again; left out of `batch_prepped`, the late-photo look took them for late photos)."""
+    out: set[str] = set()
+    for e in db.conn.execute("SELECT kind, detail FROM events WHERE ref=? AND kind IN ('photos_known', 'batch_repeat')",
+                             (bid,)):
+        d = loads(e["detail"]) or {}
+        for key in ("known", "photos"):
+            names = d.get(key)
+            if isinstance(names, list):
+                out.update(str(n) for n in names)
+    return out
 
 
 def registered_names(db: DB, bid: str) -> set[str] | None:
@@ -1404,6 +1420,22 @@ def _free_name(folder: Path, name: str) -> Path:
     return dest
 
 
+def already_archived(s: Settings, src: Path) -> bool:
+    """WO70: `src` is inside one of the archives already (the uploads' local archive, paths.archive, the iCloud late
+    archive) — an in-place batch's folder."""
+    try:
+        here = src.resolve()
+    except OSError:
+        return False
+    for home in (uploads_dir(s) / UPLOADS_ARCHIVE, s.path("archive"), late_archive(s)):
+        try:
+            if home.resolve() in here.parents or home.resolve() == here:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def archive_share(s: Settings, db: DB, bid: str, src: Path) -> Path | None:
     """Move a finished share out of the inbox: this is what clears the phone's iCloud folder.
 
@@ -1416,6 +1448,12 @@ def archive_share(s: Settings, db: DB, bid: str, src: Path) -> Path | None:
     inbox = s.path("inbox").resolve()
     uploads = uploads_dir(s).resolve()
     if not src.exists():
+        return None
+    if already_archived(s, src):
+        # WO70 (live 2026-11-26 2:39 → 3:33 PM, 35 "repeat share" batches): an in-place batch of late photos lives IN
+        # an archive folder already — moving it gave it a folder of its own holding the other batches' photos, which
+        # the next look took as ITS late photos, archived again, and so on every two minutes. It stays where it is.
+        db.log(bid, "archive_kept", {"dir": str(src), "why": "already in the archive (an in-place batch)"})
         return None
     leaving = False
     if uploads in src.resolve().parents:                   # WO49: an upload's folder: the LOCAL archive, never iCloud

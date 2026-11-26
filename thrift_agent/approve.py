@@ -333,7 +333,10 @@ def queue(db: DB, lane: str | None = "real") -> list[tuple[str, str]]:
                              "WHERE status IN ('new', 'needs_confirm', 'regroup')"):
         if lane is not None and ("test" if b["test"] else "real") != lane:
             continue
-        entries.append(((b["created_at"], b["n"], -1, b["id"]), kinds[b["status"]], b["id"]))
+        since = b["created_at"]
+        if b["status"] == "regroup" and sheet_waited(db, b["id"]):
+            since = "9999"                            # WO70: an unanswered photo sheet waits behind everything else
+        entries.append(((since, b["n"], -1, b["id"]), kinds[b["status"]], b["id"]))
     marks = ",".join("?" * len(QUEUED_ITEMS))
     # The items of a batch whose photos are being fixed ([Wrong photos]) wait, unasked and unprocessed, until the fix.
     rows = db.conn.execute(
@@ -378,6 +381,25 @@ def _waits(db: DB, kind: str, ref: str) -> bool:
     return _item_kind(it["status"], loads(it["gate"]) or {}) == kind
 
 
+REGROUP_HOLD = timedelta(minutes=15)   # WO70: a photo sheet ([Wrong photos]) holds the lane this long at most
+
+
+def sheet_waited(db: DB, bid: str, now: datetime | None = None) -> bool:
+    """WO70 (live 2026-11-26: [Wrong photos] on the Angel Costume at 2:53 PM — its photo sheet waited for a typed
+    reply and the three price cards behind it were never sent): a batch's photo sheet out longer than REGROUP_HOLD
+    without her answer no longer holds her lane — the next cards go; the sheet keeps working when she replies."""
+    row = db.conn.execute("SELECT sent_at FROM outbox WHERE kind='regroup' AND ref=? AND resolved_at IS NULL "
+                          "ORDER BY rowid DESC LIMIT 1", (bid,)).fetchone()
+    if row is None or not row["sent_at"]:
+        return False
+    try:
+        sent = datetime.fromisoformat(str(row["sent_at"]))
+    except ValueError:
+        return False
+    sent = sent if sent.tzinfo else sent.replace(tzinfo=timezone.utc)
+    return (now or datetime.now(timezone.utc)) - sent >= REGROUP_HOLD
+
+
 def open_message(db: DB, settle: bool = True, lane: str = "real"):
     """The one message of `lane` that waits for the owner's answer (an outbox row), or None: the newest unresolved
     queue message whose batch/item still waits for that answer. Every other unresolved queue message of the lane is
@@ -392,6 +414,8 @@ def open_message(db: DB, settle: bool = True, lane: str = "real"):
     for r in rows:
         if found is not None and (r["kind"], r["ref"]) == (found["kind"], found["ref"]):
             continue                                  # the same question: a re-send, or the "Change" prompt
+        if r["kind"] == "regroup" and sheet_waited(db, r["ref"]) and _waits(db, r["kind"], r["ref"]):
+            continue          # WO70: unanswered REGROUP_HOLD — it holds the lane no more, its reply still works
         if found is None and _waits(db, r["kind"], r["ref"]):
             found = r
             if not settle:

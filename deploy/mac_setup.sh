@@ -85,6 +85,11 @@ fi
 launchctl print "$QUIET_JOB" >/dev/null 2>&1 || launchctl bootstrap "gui/$(id -u)" "$QUIET_PLIST" \
   || { echo "the quiet hours' calendar job didn't load" >&2; exit 1; }
 
+# WO70: the detached deploy's wrapper (deploy/deploy_wrapper.sh) installed as ~/thrift/deploy_wrapper.sh — by an
+# atomic rename, so a copy running now (the deploy itself) keeps reading its own file
+mkdir -p "$HOME/thrift"
+cp deploy/deploy_wrapper.sh "$HOME/thrift/deploy_wrapper.sh.new" && mv -f "$HOME/thrift/deploy_wrapper.sh.new" "$HOME/thrift/deploy_wrapper.sh"
+
 [ -n "${THRIFT_DEPLOY:-}" ] && exit 0                 # deploy/mac_deploy.sh goes on from here
 cat <<MSG
 

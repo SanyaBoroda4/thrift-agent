@@ -96,6 +96,21 @@ def no_cleanup_tick(monkeypatch):
     monkeypatch.setattr("thrift_agent.cleanup.ENABLED", False)
 
 
+@pytest.fixture(scope="session")
+def _evidence_dir(tmp_path_factory):
+    return tmp_path_factory.mktemp("failed")
+
+
+@pytest.fixture(autouse=True)
+def no_real_var(_evidence_dir):
+    """WO70 (2026-11-26: ten `human-step-show-*.jpg` of 673 bytes in the repo's real var/failed/shots/, written by the
+    WO69 tests through the settings' own paths): the settings' evidence folder is a temporary one in every test — a
+    test never writes into the real var/. A test that wants its own passes Settings with its paths."""
+    s = config.settings()
+    s.data = config._merge(s.data, {"paths": {"failed": str(_evidence_dir)}})
+    yield
+
+
 @pytest.fixture(autouse=True)
 def quiet_hours_off(request):
     """WO54: the owner's quiet hours (8:30 AM - 2:00 PM, config/settings.yaml `quiet`) are off in every test that doesn't

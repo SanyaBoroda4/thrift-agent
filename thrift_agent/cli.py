@@ -354,7 +354,45 @@ def beat_info(db) -> dict:
             "cleanup": kv(cleanup.LAST), "formcheck": formcheck.beat(db),   # WO52 §3: the 9 PM sites line
             "sites": health.beat(db), "alarms": alarm.beat(db),            # WO53 §3: why a site is ✗, the 🚨 said
             "quiet": quiet.beat(db),                       # WO54 §3: thrift-api mirrors the owner's quiet hours
-            "ebay": ebay, "questions": _questions(db)}     # WO58: the day's questions, for the 9 PM line
+            "ebay": ebay, "questions": _questions(db),     # WO58: the day's questions, for the 9 PM line
+            **_stall_facts(db)}                            # WO70: what thrift-api's stall nets read
+
+
+def _stall_facts(db) -> dict:
+    """WO70: the facts thrift-api's watchdog needs to say why nothing goes up — the services running (the worker sends
+    this; the poster's own heartbeat says if it runs), the last deploy's result (deploy/deploy_wrapper.sh writes
+    ~/thrift/var/last_deploy.json), the battery, the memory wait, the Thrift Chrome's extension. Never raises."""
+    out: dict = {}
+    try:
+        p = daily.poster_now(db)
+        st = json.loads(db.kv_get(daily.POSTER_STATE) or "{}")
+        out["services"] = {"worker": True, "poster": {"running": bool(p.running), "beat": st.get("beat")}}
+    except Exception as e:  # noqa: BLE001
+        out["services"] = {"worker": True, "error": type(e).__name__}
+    try:
+        f = Path.home() / "thrift" / "var" / "last_deploy.json"
+        if settings().is_prod and f.is_file():
+            out["deploy"] = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — unknown: thrift-api says nothing about it
+        pass
+    try:
+        b = power.battery()
+        if b is not None:
+            out["battery"] = {"percent": b.percent, "ac": b.on_ac}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from thrift_agent import memory
+        out["memory"] = memory.beat(db)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from thrift_agent import crosslist, humansteps
+        link = json.loads(db.kv_get(crosslist.EXT_LINK) or "{}")
+        out["ext"] = {"link": link.get("link"), "installed": humansteps.extension_installed()}
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def _safe_window(db, fn) -> None:
