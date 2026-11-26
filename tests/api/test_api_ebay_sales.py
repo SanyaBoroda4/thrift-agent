@@ -569,6 +569,7 @@ def test_the_9_pm_line_counts_four_sites_and_marks_ebay_only_while_it_is_on(db, 
     line = evening(db, {"formcheck": check, "ebay": {"on": True, "live": True, "free_used": 12, "free_month": "2026-10",
                                                      "fees_checked": "2026-10-01"}})
     assert line == ("📊 Today: 0 shares → 2 items, 1 live on all 4 sites with all photos.\n"
+                    "Today: 0 shared · 2 priced · 0 posted on Poshmark, 0 eBay, 0 Depop, 0 Vinted · 0 waiting\n"
                     "Sites: Poshmark ✓ · eBay ✓ — form checks today: Poshmark 2:30 ✓. "
                     "eBay: 12 of 250 free listings used this month.")
     day, at = "2026-10-08", utc(2026, 10, 9, 1, 5)
@@ -591,6 +592,7 @@ def test_the_9_pm_line_is_as_it_was_while_ebay_is_off(db, live, fake_ebay, sent,
     check = {"poshmark": {"ok": True, "at": "2026-10-08T18:31:00+00:00", "slot": "14:30"}}
     line = evening(db, {"formcheck": check})
     assert line == ("📊 Today: 0 shares → 1 item, 1 live on all 3 sites with all photos.\n"
+                    "Today: 0 shared · 1 priced · 0 posted on Poshmark, 0 Depop, 0 Vinted · 0 waiting\n"
                     "Sites: Poshmark ✓ — form checks today: Poshmark 2:30 ✓.")
     assert watch.sites_line(db, "2026-10-08", utc(2026, 10, 9, 1, 5)).count("eBay") == 0
     core.heartbeat(db, "mac", {"ebay": {"on": True}}, made)

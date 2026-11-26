@@ -14,13 +14,17 @@ In off mode it does nothing.
 WO54 §3: every net here that judges the Mac (its silence, the late take-downs, the unposted and 2-hour nets, the share
 and upload watchdogs) knows the owner's quiet hours (quiet.py, from the Mac's heartbeat): it says nothing while the Mac
 is quiet on purpose or starting back, and its clock counts only the Mac's working time. The reminders, the Gmail
-reader's watch and the sales lines are not the Mac's: they go on as before."""
+reader's watch and the sales lines are not the Mac's: they go on as before.
+
+WO70 §3 (a silent stall must be impossible): the 5-minute timer also runs stalls.run (a share with no card, a price
+with no listing, a failed deploy, a site blocked for hours, the battery) and the agent-not-running line (mac_watch, moved
+here from the 15-minute timer: 15 minutes of silence, or the poster down 10, are told within minutes)."""
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
 
-from . import core, deadlines, ebay, orders, quiet, shiplist, uploads, util, watch
+from . import core, deadlines, ebay, orders, quiet, shiplist, stalls, uploads, util, watch
 from .db import Database
 from .util import iso, parse_time, site_name
 
@@ -44,7 +48,6 @@ def every_15_min(db: Database, now: datetime | None = None, mode: str | None = N
     return {"mode": mode,
             "reclassified": len(core.reclassify(db, now, mode)),   # WO49: an email a fixed rule now reads (before the
             "reminders": reminders(db, now, mode), "gmail": gmail_watch(db, now, mode),   # take-downs' safety net)
-            "mac": mac_watch(db, now, mode, q),
             "retried": retry_failed(db, now, mode), "late_takedowns": core.say_late_takedowns(db, now, mode, q),
             "unposted": watch.unposted(db, now, mode, q),       # WO45 §7: an item priced but not live on a site
             "not_live": watch.not_live(db, now, mode, q),       # WO52 §5: … 2 h after its price, whatever the reason
@@ -68,6 +71,8 @@ def every_5_min(db: Database, now: datetime | None = None, mode: str | None = No
     Mac is online → one private line per share. WO49: and an upload the Mac hasn't fetched 10 minutes after it ended
     (live 2026-10-24: a 20-photo share sat in Azure 71 minutes, never watched — the watchdog saw only shares the Mac
     had taken). WO54 §3: both rest in the quiet hours and count the Mac's working time only.
+    WO70 §3: the agent not running on the Mac (mac_watch) and the stalls nobody was told of (stalls.run) — after the
+    share watchdogs, so a share they told is never told twice.
     WO57: eBay's orders read (a sale there → the 💰 line, the take-downs elsewhere) and every open eBay take-down done
     (ebay.tick) — whatever the Mac does, in the quiet hours too."""
     now, mode = (util.aware(now) if now else util.utcnow()), mode or util.mode()
@@ -75,6 +80,7 @@ def every_5_min(db: Database, now: datetime | None = None, mode: str | None = No
         return {"mode": mode}
     q = quiet.read(db)
     return {"mode": mode, "shares": watch.shares_watch(db, now, mode, q), "uploads": watch.uploads_watch(db, now, mode, q),
+            "mac": mac_watch(db, now, mode, q), "stalls": stalls.run(db, now, mode, q),
             "ebay": _ebay(ebay.tick, db, now, mode)}
 
 
@@ -89,9 +95,13 @@ def night_list(db: Database, now: datetime | None = None, mode: str | None = Non
     return shiplist.night_list(db, now, mode)
 
 
-MAC_SILENCE = timedelta(minutes=30)      # WO53 §4: 2 h was most of the evening's outage (asleep 5:19 PM, told 7:30)
-MAC_DOWN = "mac_down_since"              # settings: the outage, while it lasts
-MAC_HOURS = (8, 23)                      # local hours in which the silence is told
+MAC_SILENCE = timedelta(minutes=15)      # WO70 §3 (30 before, WO53 §4): 15 minutes of working time without a beat
+# … past the Mac's own beat: it beats every 15 minutes (thrift_agent.sales.BEAT_EVERY) from the worker's loop, after the
+# turn's processing — a beat a few minutes late is no outage (0 once the Mac beats every few minutes on its own)
+BEAT_SLACK = timedelta(minutes=5)
+MAC_DOWN = "mac_down_since"              # settings: the outage, while it lasts (when it began)
+MAC_DOWN_KIND = "mac_down_kind"          # settings: silent (no heartbeat) | poster (the Mac beats, its poster is down)
+MAC_HOURS = (8, 23)                      # local hours in which the silence is told (the poster's: every hour)
 
 
 def clock(moment: datetime | None, now: datetime | None = None) -> str:
@@ -104,59 +114,80 @@ def clock(moment: datetime | None, now: datetime | None = None) -> str:
     return f"{when.hour % 12 or 12}:{when.minute:02d} {'AM' if when.hour < 12 else 'PM'}"
 
 
-def mac_silent(seen: datetime | None, now: datetime, q: quiet.Quiet, after: timedelta = MAC_SILENCE) -> bool:
-    """WO54 §3: the Mac silent `after` of its working time — the quiet hours (8:30 AM – 2:00 PM) don't count: it runs
-    nothing then on purpose, so no heartbeat is missing."""
+def mac_silent(seen: datetime | None, now: datetime, q: quiet.Quiet, after: timedelta | None = None) -> bool:
+    """WO54 §3: the Mac silent `after` of its working time (MAC_SILENCE + BEAT_SLACK by default) — the quiet hours
+    (8:30 AM – 2:00 PM) don't count: it runs nothing then on purpose, so no heartbeat is missing."""
+    after = MAC_SILENCE + BEAT_SLACK if after is None else after
     return seen is None or quiet.active_seconds(seen, now, q) > after.total_seconds()
 
 
 def mac_watch(db: Database, now: datetime, mode: str, q: quiet.Quiet | None = None) -> str:
-    """WO42 → WO53 §4: the Mac's heartbeat (every 15 minutes while it is open, and on every wake) missing for 30
-    minutes between 08:00 and 23:00 local → ONE private line per outage, in plain words that say what to check: "The
-    Mac stopped answering at 5:19 PM. Is it plugged in, with the lid open? Her photos are safe in the cloud and will go
-    up when it's back."; nothing at night (said in the morning if it is still silent); when it is back, ONE line: "Mac
-    back at 9:12 PM — 2 shares waiting, working on them." — only for an outage whose line was said.
-    WO54 §3: the 30 minutes are the Mac's working time (quiet.active_seconds: 8:30 AM – 2:00 PM don't count), and
-    nothing is said in the quiet hours or the 30 minutes after they end (the Mac starting back); a Mac that doesn't
-    come back after them is said as that ("didn't come back after its quiet hours").
-    "ok" | "offline" (said, or already said) | "night" (silent, not said) | "quiet" (in or just after the quiet hours:
-    not said) | "back" | "never"."""
+    """WO42 → WO53 §4 → WO70 §3: the agent not running on the Mac, ONE private line per outage — one rule for both
+    ways it stops, never two lines for one outage:
+    - no heartbeat for MAC_SILENCE (15 minutes, + BEAT_SLACK for the Mac's own 15-minute beat) of its working time,
+      between 08:00 and 23:00 local (said in the morning if it is still silent at night);
+    - or the heartbeat fresh but its `services.poster.running` false for 10 minutes by the Mac's own word
+      (stalls.poster_down_since), at any hour —
+    "🛑 The agent isn't running on the Mac since 12:14 PM (today's update failed). The previous version is back, but
+    nothing is posted until the poster runs again." — the why from the last heartbeat (stalls.why_down): a failed
+    deploy "today's update failed", the poster alone "its poster stopped", silent on battery under 20% "on battery,
+    maybe ran flat", silent through the quiet hours "it didn't come back after its quiet hours, which ended at 2:00
+    PM", else "asleep or off" (with what to check: "Is it plugged in, with the lid open? …").
+    When it is back, ONE line, only for an outage whose line was said: "Mac back at 9:12 PM — 2 shares waiting,
+    working on them." (silent) / "✅ The agent is running again on the Mac." (its poster).
+    WO54 §3: the time is the Mac's working time (quiet.active_seconds: 8:30 AM – 2:00 PM don't count), and nothing is
+    said in the quiet hours or the 30 minutes after they end (the Mac starting back).
+    "ok" | "offline" (said, or already said) | "poster_off" (its poster off, not 10 minutes yet by the Mac's word) |
+    "night" (silent, not said) | "quiet" (in or just after the quiet hours: not said) | "back" | "never"."""
     beat = db.one("SELECT last_seen FROM heartbeats WHERE source = 'mac'")
     if beat is None:
         return "never"
     q = q or quiet.read(db)
     seen = parse_time(beat["last_seen"])
+    info = watch._beat_info(db)
     silent = mac_silent(seen, now, q)
+    poster_off = not silent and stalls.poster_running(info) is False
+    with db.tx():
+        poster_since = None if silent else stalls.poster_down_since(db, info, seen, q)
     down = core.setting(db, MAC_DOWN)
-    if not silent:
+    if not silent and not poster_off:
         if down:
-            waiting = [s for s in uploads.pending(db)["shares"] if not s["test"]]
-            n = len(waiting)
+            kind = core.setting(db, MAC_DOWN_KIND) or "silent"
             out = core.Outbox(now, mode)
             with db.tx():
                 core.drop_setting(db, MAC_DOWN)
-                out.ops(f"Mac back at {clock(seen, now)}" + (f" — {n} share{'s' if n != 1 else ''} waiting, working on "
-                                                              f"{'them' if n != 1 else 'it'}." if n else "."))
+                core.drop_setting(db, MAC_DOWN_KIND)
+                if kind == "poster":
+                    out.ops("✅ The agent is running again on the Mac.")
+                else:
+                    n = len([s for s in uploads.pending(db)["shares"] if not s["test"]])
+                    out.ops(f"Mac back at {clock(seen, now)}" + (f" — {n} share{'s' if n != 1 else ''} waiting, "
+                                                                  f"working on {'them' if n != 1 else 'it'}." if n
+                                                                  else "."))
             out.flush()
             return "back"
         return "ok"
     if down:
+        kind = "silent" if silent else "poster"
+        if core.setting(db, MAC_DOWN_KIND) != kind:
+            core.put_setting(db, MAC_DOWN_KIND, kind)     # the same outage, another face of it: no second line
         return "offline"
     if quiet.settling(now, q):
         return "quiet"                                # WO54 §3: quiet on purpose, or starting back: never an outage
-    if not (MAC_HOURS[0] <= deadlines.local(now).hour < MAC_HOURS[1]):
-        return "night"
-    ended = quiet.ended_between(seen, now, q) if seen else None
-    if ended is not None:                             # silent through the quiet hours, and not back since they ended
-        what = (f"The Mac didn't come back after its quiet hours (they ended at {clock(ended, now)}; last heard from at "
-                f"{clock(seen, now)}).")
+    if silent:
+        if not (MAC_HOURS[0] <= deadlines.local(now).hour < MAC_HOURS[1]):
+            return "night"
+        since = seen
+    elif poster_since is None:
+        return "poster_off"                           # not yet 10 minutes by the Mac's own heartbeat
     else:
-        what = f"The Mac stopped answering at {clock(seen, now)}."
+        since = poster_since
+    why, tail = stalls.why_down(info, since or now, now, q, silent)
     out = core.Outbox(now, mode)
     with db.tx():
-        core.put_setting(db, MAC_DOWN, beat["last_seen"])
-        out.ops(f"{what} Is it plugged in, with the lid open? Her photos are safe in the cloud and will go up when "
-                "it's back.")
+        core.put_setting(db, MAC_DOWN, iso(since) if since else beat["last_seen"])
+        core.put_setting(db, MAC_DOWN_KIND, "silent" if silent else "poster")
+        out.ops(f"🛑 The agent isn't running on the Mac since {clock(since, now)} ({why}). {tail}")
     out.flush()
     return "offline"
 

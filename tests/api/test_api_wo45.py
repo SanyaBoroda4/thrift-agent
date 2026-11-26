@@ -125,7 +125,8 @@ def test_the_evening_line_goes_once_in_the_21_hour(db, live, sent):
                                  "error": "skipped: no size on the item", "updated_at": day.isoformat()}]}, day)
     assert timers.evening(db, day)["line"] is None                            # 4 PM: not the hour
     line = timers.evening(db, evening)["line"]
-    assert line == "📊 Today: 3 shares → 3 items, 1 live on all 3 sites with all photos, 1 waiting for a size."
+    assert line == ("📊 Today: 3 shares → 3 items, 1 live on all 3 sites with all photos, 1 waiting for a size.\n"
+                    "Today: 2 shared · 0 priced · 0 posted on Poshmark, 0 Depop, 0 Vinted · 0 waiting")   # WO70 §3
     assert sent == [("ops", line, False)]                                      # 9 PM: not the quiet hours
     assert timers.evening(db, evening + timedelta(minutes=30))["line"] is None   # once a day
 
