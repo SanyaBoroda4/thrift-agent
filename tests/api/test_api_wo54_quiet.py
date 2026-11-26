@@ -155,13 +155,14 @@ def test_a_big_heartbeat_keeps_its_quiet_hours_readable(db):
 
 def test_no_offline_line_for_the_quiet_hours_one_if_the_mac_doesnt_come_back(db, live, sent):
     beat(db, ny(8, 20))                                                        # its last beat before 8:30
-    for h, m in ((8, 51), (10, 0), (13, 59), (14, 15)):                        # 31 min … 6 h of clock: 10–25 of work
+    for h, m in ((8, 51), (10, 0), (13, 59), (14, 10)):                        # 31 min … 6 h of clock: 10–20 of work
         assert timers.mac_watch(db, ny(h, m), "live") == "ok", (h, m)
-    assert timers.mac_watch(db, ny(14, 25), "live") == "quiet"                 # 35 working minutes: starting back
+    for h, m in ((14, 15), (14, 25)):                                          # 25, 35 working minutes: starting back
+        assert timers.mac_watch(db, ny(h, m), "live") == "quiet"
     assert sent == []
     assert timers.mac_watch(db, ny(14, 30), "live") == "offline"
-    assert sent == [("ops", "The Mac didn't come back after its quiet hours (they ended at 2:00 PM; last heard from at "
-                            "8:20 AM)." + OFFLINE_TAIL, False)]
+    assert sent == [("ops", "🛑 The agent isn't running on the Mac since 8:20 AM (it didn't come back after its quiet "
+                            "hours, which ended at 2:00 PM)." + OFFLINE_TAIL, False)]
     assert timers.mac_watch(db, ny(14, 45), "live") == "offline" and len(sent) == 1
     beat(db, ny(15, 2))
     assert timers.mac_watch(db, ny(15, 15), "live") == "back"
@@ -180,7 +181,7 @@ def test_a_mac_back_after_the_quiet_hours_hears_nothing_at_all(db, live, sent):
 def test_an_outage_said_before_the_quiet_hours_gets_its_back_line_after_them(db, live, sent):
     beat(db, ny(7, 40))
     assert timers.mac_watch(db, ny(8, 15), "live") == "offline"                # the hour before: as ever
-    assert texts(sent) == ["The Mac stopped answering at 7:40 AM." + OFFLINE_TAIL]
+    assert texts(sent) == ["🛑 The agent isn't running on the Mac since 7:40 AM (asleep or off)." + OFFLINE_TAIL]
     assert timers.mac_watch(db, ny(10, 0), "live") == "offline" and len(sent) == 1
     beat(db, ny(14, 3))
     assert timers.mac_watch(db, ny(14, 15), "live") == "back"
@@ -190,19 +191,20 @@ def test_an_outage_said_before_the_quiet_hours_gets_its_back_line_after_them(db,
 @pytest.mark.parametrize("day", [date(2026, 3, 8), date(2026, 11, 1)])
 def test_the_offline_line_keeps_new_york_time_on_the_dst_days(db, live, sent, day):
     beat(db, ny(8, 20, day))
-    for h, m in ((9, 50), (13, 45), (14, 15)):                                 # a fixed offset errs here by an hour
+    for h, m in ((9, 50), (13, 45), (14, 10)):                                 # a fixed offset errs here by an hour
         assert timers.mac_watch(db, ny(h, m, day), "live") == "ok", (day, h, m)
     assert timers.mac_watch(db, ny(14, 29, day), "live") == "quiet"
     assert sent == []
     assert timers.mac_watch(db, ny(14, 30, day), "live") == "offline"
-    assert texts(sent)[0].startswith("The Mac didn't come back after its quiet hours (they ended at 2:00 PM;")
+    assert texts(sent)[0].startswith("🛑 The agent isn't running on the Mac since 8:20 AM (it didn't come back after "
+                                     "its quiet hours, which ended at 2:00 PM).")
 
 
 def test_post_now_makes_the_silence_real_that_day(db, live, sent):
     beat(db, ny(9), override={"date": "2026-11-09", "mode": "post_now"})      # she said "post now": the Mac works
-    assert timers.mac_watch(db, ny(9, 29), "live") == "ok"
-    assert timers.mac_watch(db, ny(9, 31), "live") == "offline"
-    assert texts(sent) == ["The Mac stopped answering at 9:00 AM." + OFFLINE_TAIL]
+    assert timers.mac_watch(db, ny(9, 20), "live") == "ok"
+    assert timers.mac_watch(db, ny(9, 21), "live") == "offline"
+    assert texts(sent) == ["🛑 The agent isn't running on the Mac since 9:00 AM (asleep or off)." + OFFLINE_TAIL]
 
 
 def test_post_now_of_another_day_lifts_nothing(db, live, sent):

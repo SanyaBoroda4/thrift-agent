@@ -476,7 +476,9 @@ def questions_line(db: Database, day: str) -> str:
 
 def evening_line(db: Database, now: datetime | None = None, mode: str | None = None) -> str | None:
     """§9, once a local day in the 21:00 hour: "📊 Today: 7 shares → 8 items, 7 live on all 3 sites with all photos,
-    1 waiting for a size." to the private chat. Returns the line, or None when it isn't the hour or it went already."""
+    1 waiting for a size." to the private chat. Returns the line, or None when it isn't the hour or it went already.
+    WO70 §3: its second line counts the day — "Today: 14 shared · 14 priced · 13 posted on Poshmark, 13 eBay, 9 Depop,
+    0 Vinted (signed out) · 1 waiting" (stalls.today_line) — before the sites line."""
     now, mode = (util.aware(now) if now else util.utcnow()), mode or util.mode()
     local = deadlines.local(now)
     if local.hour != EVENING_HOUR or mode == "off":
@@ -514,10 +516,13 @@ def evening_line(db: Database, now: datetime | None = None, mode: str | None = N
         head = f"📊 Today (the Mac is {state} — its figures as of {clock(seen, now)})"
     elif seen is not None and mac_silent(seen, now, q, MAC_OFFLINE):
         head = f"📊 Today (the Mac is offline since {clock(seen, now)} — its figures as of then)"
+    from .stalls import today_line
     text = (f"{head}: {len(shares)} share{'s' if len(shares) != 1 else ''} → {len(item_ids)} item"
             f"{'s' if len(item_ids) != 1 else ''}, {live_all} live on all {len(sites)} sites with all photos"
             + (f", {n_wait} waiting for a size" if n_wait else "") + "." + questions_line(db, day)
-            + _cleanup_today(db, day) + sites_line(db, day, now))
+            + _cleanup_today(db, day)
+            + "\n" + today_line(db, day, now)          # WO70 §3: shared · priced · posted per site · waiting
+            + sites_line(db, day, now))
     out = core.Outbox(now, mode)
     with db.tx():
         core.put_setting(db, EVENING_DONE, day)

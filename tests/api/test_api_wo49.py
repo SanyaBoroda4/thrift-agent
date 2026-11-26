@@ -122,7 +122,7 @@ def test_the_cleanup_is_in_the_evening_summary(db, live, sent):
     core.heartbeat(db, "mac", {"cleanup": {"at": (evening - timedelta(hours=8)).isoformat(), "dry": False,
                                            "freed": 283097215, "removed": 17}}, evening)
     line = watch.evening_line(db, evening, "live")
-    assert line and line.endswith(" 🧹 Cleanup freed 270 MB."), line
+    assert line and line.split("\n")[0].endswith(" 🧹 Cleanup freed 270 MB."), line   # WO70 §3: its first line
     core.drop_setting(db, watch.EVENING_DONE)
     core.heartbeat(db, "mac", {"cleanup": {"at": (evening - timedelta(days=2)).isoformat(), "freed": 5}}, evening)
     assert "Cleanup" not in watch.evening_line(db, evening, "live")                 # not today's: not said
