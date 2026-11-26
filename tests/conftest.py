@@ -126,6 +126,11 @@ def no_thrift_chrome(monkeypatch):
     monkeypatch.setattr("thrift_agent.post.runner.thrift_chrome_running", lambda: None)
     monkeypatch.setattr("thrift_agent.post.runner.chrome_waker", lambda s: None)
     monkeypatch.setattr("thrift_agent.post.runner.quit_thrift_chrome", lambda s, wait=0: "not in a test")
+    # WO69 (live 2026-11-26 12:21: the deploy's test run read the REAL Thrift Chrome's extension registry — the
+    # extension really was gone — and test_bridge got the "lost the extension" line; the deploy rolled back): nor its
+    # registry, the Chrome app's version, the screen's lock or a screen capture. A test that wants one passes paths.
+    monkeypatch.setattr("thrift_agent.humansteps._on_mac", lambda: False)
+    monkeypatch.setattr("thrift_agent.post.runner.extension_missing", lambda s: False)
     from thrift_agent import memory
     memory.reset()                         # WO54 §4: the shared memory reading of one test never reaches the next
     # WO58 (live 2026-11-10 21:37: the deploy's test run on the Mac hung 80 minutes in test_ebay_flow — the poster loop
