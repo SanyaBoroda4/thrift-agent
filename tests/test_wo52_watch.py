@@ -21,7 +21,8 @@ def db(tmp_path):
 def said(monkeypatch):
     out = []
     monkeypatch.setattr(notify, "say", out.append)
-    monkeypatch.setattr(notify, "ops_photo", lambda shot, text: out.append(text))
+    monkeypatch.setattr(notify, "ops", lambda text, **k: out.append(text) or True)      # WO69: lines with buttons
+    monkeypatch.setattr(notify, "ops_photo", lambda shot, text, **k: out.append(text))
     monkeypatch.setattr(notify, "group", lambda text: out.append("GROUP " + text))
     return out
 

@@ -1183,6 +1183,9 @@ def handle_update(s: Settings, db: DB, bot: Bot, update: dict) -> str:
     updates are ignored."""
     if not bot.authorized(update):
         if _from_ops_chat(s, bot, update):
+            cq = update.get("callback_query")
+            if isinstance(cq, dict) and str(cq.get("data") or "").startswith("hs:"):
+                return _step_button(s, db, update)         # WO69: [Show on the Mac] [Later] [Sign in now]
             if "callback_query" in update:                 # WO45 §2: a tap on a 🧪 test card in the private chat
                 ops = ops_bot_for(s)
                 return _handle_callback(s, db, ops, update["callback_query"]) if ops else "ignored: no ops chat"
@@ -1234,12 +1237,13 @@ def _route_ops(s: Settings, db: DB, update: dict) -> str:
     if bot is None:
         return "ignored: no ops chat"
     from thrift_agent import humansteps, quietctl
-    if word := quietctl.command(text):               # WO54 §3: the owner's "post now" / "quiet now"
+    if word := quietctl.command(text):               # WO54 §3: the owner's "post now" / "quiet now" (WO69: "signin now")
+        if word == "signin_now":
+            return _step_word(s, db, bot, "show", None, mid, update, msg.get("date"))
         return _quiet_word(s, db, bot, word, mid)
     if (step := humansteps.command(text)) is not None:
         # WO56: a human step — "show" (its window to the front on the Mac), "later" (no reminder for 12 h), "done"
-        bot.send_message(humansteps.reply(db, step[0], step[1], s=s), reply_to=mid)
-        return f"ops: {step[0]}" + (f" {step[1]}" if step[1] else "")
+        return _step_word(s, db, bot, step[0], step[1], mid, update, msg.get("date"))
     reply = msg.get("reply_to_message")
     if isinstance(reply, dict) and reply.get("message_id") is not None:   # WO35: "⚠️ … can't confirm" lives here now
         row = db.outbox_lookup(msg["chat"]["id"], reply["message_id"])
@@ -1293,6 +1297,53 @@ def _route_ops(s: Settings, db: DB, update: dict) -> str:
                                                 " — nothing to take down (history, or not listed elsewhere)"),
                      reply_to=mid)
     return f"ops: matched {sale_id} to {iid}"
+
+
+STEP_TOAST = {"show": "Opening it on the Mac…", "later": "No reminder for 12 hours", "signin": "Opening it on the Mac…"}
+
+
+def _step_button(s: Settings, db: DB, update: dict) -> str:
+    """WO69: a tap on a human step's button in the private chat — the same as the typed word ("hs:show",
+    "hs:later", "hs:signin" = "signin now", a show outside the quiet hours). The answer replies to the tapped
+    message; the toast says it was taken."""
+    cq = update["callback_query"]
+    bot = ops_bot_for(s)
+    if bot is None:
+        return "ignored: no ops chat"
+    word = str(cq.get("data") or "")[3:].split(":")[0]
+    site = (str(cq.get("data") or "").split(":") + [None, None])[2] or None
+    msg = cq.get("message") or {}
+    bot.answer_callback(cq.get("id"), STEP_TOAST.get(word, ""))
+    if word not in ("show", "later", "done", "signin"):
+        return f"ignored: step button {word}"
+    return _step_word(s, db, bot, "show" if word == "signin" else word, site, msg.get("message_id"), update,
+                      int(datetime.now(timezone.utc).timestamp()))
+
+
+def _step_word(s: Settings, db: DB, bot: Bot, word: str, site: str | None, mid: int | None, update: dict,
+               sent=None) -> str:
+    """WO56/WO69: the owner's "show" / "later" / "done" (typed, or a button on the step's message). "show" sends
+    nothing now when the poster will put the windows up: its one reply, with a picture of the Mac's screen, is the
+    answer; else the answer says why nothing can come up (the quiet hours — with [Sign in now] —, the lid closed,
+    the poster not running). An update the quiet tick already answered in the quiet hours (quietctl.peek) is not
+    answered twice: a "show" it promised for 2:00 PM is done now, quietly."""
+    from thrift_agent import humansteps, quietctl
+    label = f"ops: {word}" + (f" {site}" if site else "")
+    asked_at = None
+    try:
+        asked_at = datetime.fromtimestamp(int(sent), timezone.utc) if sent else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        asked_at = None
+    peeked = quietctl.peeked(db, update.get("update_id"))
+    if peeked is not None:
+        if peeked.get("answer") == "quiet" and word == "show" and humansteps.pending(db):
+            humansteps.request_show(db, [site] if site else None, reply_to=mid, asked_at=asked_at, why="after quiet")
+            return label + " (promised in the quiet hours: shown now)"
+        return label + " (answered in the quiet hours)"
+    text, buttons = humansteps.answer(db, word, site, s=s, reply_to=mid, asked_at=asked_at)
+    if text:
+        bot.send_message(text, buttons=buttons, reply_to=mid)
+    return label
 
 
 def _quiet_word(s: Settings, db: DB, bot: Bot, word: str, mid: int | None) -> str:

@@ -34,8 +34,8 @@ def said(monkeypatch):
     out = SimpleNamespace(ops=[], group=[], photos=[])
     monkeypatch.setattr(notify, "say", lambda text: out.ops.append(text))
     monkeypatch.setattr(notify, "ops", lambda text, **k: out.ops.append(text) or True)
-    monkeypatch.setattr(notify, "photo", lambda path, caption: out.photos.append((Path(path), caption)))
-    monkeypatch.setattr(notify, "ops_photo", lambda path, caption: out.photos.append((Path(path), caption)) or True)
+    monkeypatch.setattr(notify, "photo", lambda path, caption, **k: out.photos.append((Path(path), caption)))
+    monkeypatch.setattr(notify, "ops_photo", lambda path, caption, **k: out.photos.append((Path(path), caption)) or True)
     monkeypatch.setattr(notify, "group", lambda text: out.group.append(text))
     monkeypatch.setattr(notify, "group_photo", lambda path, caption: out.group.append(caption))
     return out
@@ -85,8 +85,9 @@ def test_a_captcha_during_a_vinted_job_is_held_and_said_once_privately_with_its_
     (path, caption), = said.photos                                # ONE message, with the page's picture
     assert path.name.endswith("-captcha.png")
     assert caption.startswith("🔐 Vinted wants a person — a CAPTCHA (screenshot), since ")
-    assert "connect to the Mac's screen (Screen Sharing, 100.109.116.57), reply show, solve it in the window that " \
-           "comes up, and that's it." in caption
+    assert "connect to the Mac's screen (Screen Sharing, 100.109.116.57), tap Show (or reply show), solve it in the " \
+           "window that comes up, and that's it." in caption
+    assert "Nothing is on the Mac's screen until you tap Show." in caption           # WO69
     assert caption.endswith("Depop and Poshmark keep posting meanwhile.")
     p = health.state(db, "vinted")
     assert p["kind"] == "account" and p["page"] == "captcha"      # an account pause: Vinted alone
@@ -101,7 +102,8 @@ def test_a_sign_in_or_a_code_says_type_it_yourself_and_a_block_page_keeps_its_ol
     crosslist.block(db, "depop", "depop: not logged in in the Thrift Chrome — login page", "login")
     text, = said.ops
     assert text.startswith("🔐 Depop wants you to sign in, since ")
-    assert "reply show and type the password or code yourself on the Mac's screen — the agent never types it." in text
+    assert "tap Show (or reply show) and type the password or code yourself on the Mac's screen — the agent never " \
+           "types it." in text
     assert said.group == []
     crosslist.block(db, "vinted", "vinted: the site asks for a check (verification) — verify page", "verify")
     assert "🔐 Vinted wants a person — a check that it's you (a code or a confirmation)" in said.ops[-1]
@@ -122,7 +124,8 @@ def test_the_held_step_keeps_the_thrift_chrome_open_and_its_extension_told(db, s
     late = b.last_work + bm.IDLE_QUIT + bm.LEFT_KEEP + 60          # past the idle quit AND the 6 h of a plain page
     assert b.watch_tick(late, True, None, None, quit_chrome=quits.append) is None and quits == []
     steps, = [m for m in sock.sent if m["type"] == "steps"]
-    assert steps["steps"] == {"vinted": {"label": "Vinted — human step", "kind": "captcha", "since": T0.isoformat()}}
+    assert steps["steps"] == {"vinted": {"label": "Vinted — do the check here", "kind": "captcha",
+                                         "since": T0.isoformat()}}              # WO69: its window's title
     b.watch_tick(late + 15, True, None, None, quit_chrome=quits.append)
     assert len([m for m in sock.sent if m["type"] == "steps"]) == 1   # told again only on a change (or 5 min later)
     humansteps.clear(db, "vinted", "test")
@@ -159,7 +162,14 @@ def _bot(monkeypatch):
     return sent
 
 
+def _poster_up(db):
+    """The poster beating (WO69: "show" is answered by it — a poster not running is said at once instead)."""
+    from thrift_agent import daily
+    daily.poster_beat(db, pid=1, live=True, busy=None, next_at=None, paused=None, stopped=None)
+
+
 def _reply(db, text):
+    _poster_up(db)
     return approve._route_ops(Settings({}), db, {"message": {"message_id": 7, "chat": {"id": 1}, "text": text}})
 
 
@@ -174,11 +184,10 @@ def test_show_brings_that_window_to_the_front_and_only_then(db, said, tmp_path, 
     b.watch_tick(b.last_work + 1, True, None, None)
     assert not [m for m in sock.sent if m["type"] == "show"]     # nothing comes to the front by itself
     assert _reply(db, "show") == "ops: show"
-    assert sent[-1].startswith("✓ Vinted: the window comes to the front on the Mac's screen within 15 seconds")
-    assert "goes back by itself after 5 minutes" in sent[-1]
+    assert sent == []                         # WO69: the poster's one answer (what the screen shows) is the reply
     b.watch_tick(b.last_work + 2, True, None, None)
     shows = [m for m in sock.sent if m["type"] == "show"]
-    assert shows == [{"type": "show", "site": "vinted", "ms": 300000}]
+    assert shows == [{"type": "show", "site": "vinted", "ms": 900000}]
     b.watch_tick(b.last_work + 3, True, None, None)
     assert len([m for m in sock.sent if m["type"] == "show"]) == 1   # once per "show"
     humansteps.on_ext_event(db, {"event": "step_shown", "site": "vinted"}, at=T0 + timedelta(minutes=1))
@@ -221,7 +230,8 @@ def test_show_later_and_done_typed_on_the_russian_layout(db, said, tmp_path, mon
     assert layout.normalize("ырщц") == ("show", True)
     assert layout.normalize("дфеук") == ("later", True)
     assert layout.normalize("вщту") == ("done", True)
-    assert _reply(db, "ырщц") == "ops: show" and sent[-1].startswith("✓ Vinted: the window comes to the front")
+    assert _reply(db, "ырщц") == "ops: show" and sent == []        # the show asked (its answer: the poster's)
+    assert humansteps._req(db)[0]["sites"] == ["vinted"]
     assert humansteps.command("show vinted") == ("show", "vinted") and humansteps.command("show me") is None
 
 

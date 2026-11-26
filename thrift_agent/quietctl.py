@@ -12,7 +12,9 @@ acts on the one word it prints — decided by the CURRENT time, so a late run do
 - "none": nothing to do (8:20 – 8:30: the processes themselves start nothing new).
 Inside the quiet hours, with the worker stopped, `peek` reads the bot's updates WITHOUT moving its offset: a "post now"
 from the owner in the private chat lifts them for today (the worker, started, reads the same update and answers it).
-Nothing here ever sends a Telegram message.
+WO69: her "show" / [Show on the Mac] gets its answer from here (the quiet hours, a [Sign in now] button), and "signin
+now" opens just the sign-in windows ("signin": the poster alone, for them) — the only messages sent from here, each
+once (kv `quiet_peek_answered`; the worker never answers those again).
 
 Light on purpose (it runs every 10 minutes on her laptop): the standard library, PyYAML / python-dotenv (config) and
 thrift_agent.quiet — no model, no browser, no httpx; `thrift_agent.db` only when it writes the override."""
@@ -41,19 +43,47 @@ LIFTED_TEXT = "✓ Quiet hours lifted for today — everything runs now."
 
 _POST_NOW = re.compile(r"^\s*/?\s*post\s*now\s*[.!]*\s*$", re.I)
 _QUIET_NOW = re.compile(r"^\s*/?\s*quiet\s*now\s*[.!]*\s*$", re.I)
+_SIGNIN_NOW = re.compile(r"^\s*/?\s*sign\s*-?\s*in\s*now\s*[.!]*\s*$", re.I)       # WO69
+_STEP = re.compile(r"^\s*/?\s*(show|later|done)\s*(poshmark|depop|vinted)?\s*[.!]*\s*$", re.I)   # = humansteps._WORD
 # the same words typed with the keyboard left on Russian (ЙЦУКЕН where QWERTY was meant): "зщые тщц", "йгшуе тщц"
 _RU = str.maketrans("йцукенгшщзхъфывапролджэячсмитьбю", "qwertyuiop[]asdfghjkl;'zxcvbnm,.")
+PEEKED = "quiet_peek_answered"          # WO69 kv: {update_id: {"word", "answer", "at"}} — answered here, never twice
 
 
 def command(text: str | None) -> str | None:
-    """ "post_now" / "quiet_now" for the owner's two words in the private chat (also on the Russian layout)."""
+    """ "post_now" / "quiet_now" / "signin_now" (WO69) for the owner's words in the private chat (also on the Russian
+    layout)."""
     t = str(text or "").strip().lower()
     for cand in (t, t.translate(_RU)):
         if _POST_NOW.match(cand):
             return "post_now"
         if _QUIET_NOW.match(cand):
             return "quiet_now"
+        if _SIGNIN_NOW.match(cand):
+            return "signin_now"
     return None
+
+
+def step_word(text: str | None) -> tuple[str, str | None] | None:
+    """WO69: a human step's word ("show" / "later" / "done" [site]) in the private chat, also on the Russian layout."""
+    t = str(text or "").strip().lower()
+    for cand in (t, t.translate(_RU)):
+        if m := _STEP.match(cand):
+            return m[1], (m[2] or None)
+    return None
+
+
+def peeked(db, update_id) -> dict | None:
+    """WO69: the quiet tick's own answer to this update, if it gave one (the worker, back at 2:00 PM, reads the same
+    updates: it never answers one twice)."""
+    if update_id is None or db is None:
+        return None
+    try:
+        got = json.loads(db.kv_get(PEEKED) or "{}")
+    except ValueError:
+        return None
+    rec = got.get(str(update_id)) if isinstance(got, dict) else None
+    return rec if isinstance(rec, dict) else None
 
 
 def _settings():
@@ -99,6 +129,8 @@ def decide(now: datetime | None = None, db=None, s=None, stopped: bool = False) 
     st = quiet.state(now, db, s)
     if st == "quiet":
         return "stop-takedowns" if quiet.cfg(s).allow_takedowns else "stop"
+    if st == "signin":                             # WO69: the owner's "signin now" — the poster alone, for them
+        return "signin"
     if stopped and st in ("open", "lifted", "off"):
         return "start"
     return "none"
@@ -132,6 +164,9 @@ def status_line(now: datetime | None = None, db=None, s=None, short: bool = Fals
     back = quiet.resume_at(now, q=q)
     if st == "quiet":
         rest = f"quiet now — {'start' if short else 'back at'} {quiet.clock(back, q)}"
+    elif st == "signin":
+        rest = (f"quiet now, the sign-in windows open (the owner's 'signin now') — {'start' if short else 'back at'} "
+                f"{quiet.clock(back, q)}")
     elif st == "closing":
         rest = (f"nothing new starts now — quiet at {quiet.clock(quiet.next_start(now, q=q) or back, q)}, "
                 f"{'start' if short else 'back at'} {quiet.clock(back, q)}")
@@ -168,11 +203,13 @@ def _ops_chat(s) -> str | None:
     return None if not chat or chat == os.getenv("TELEGRAM_CHAT_ID", "").strip() else chat
 
 
-def peek(now: datetime | None = None, s=None, db=None, fetch=None, open_db=None) -> str:
+def peek(now: datetime | None = None, s=None, db=None, fetch=None, open_db=None, send=None) -> str:
     """Inside the quiet hours, the worker stopped: the owner's last word of today in the private chat, from the bot's
     updates read from the worker's own offset + 1 (which confirms only what the worker has handled; the offset itself
-    is never moved and nothing is ever sent). "post now" → the quiet hours lifted for today (kv `quiet_override`, as the
-    worker's own answer would set it) → "post-now"; else "none". Never raises; never prints the token."""
+    is never moved). "post now" → the quiet hours lifted for today (kv `quiet_override`, as the worker's own answer
+    would set it) → "post-now". WO69: her human-step words and buttons answered once each (`_peek_steps` — the one
+    send from here) → "signin" (the tick starts the poster for the sign-in windows) | "stop"; else "none". Never
+    raises; never prints the token."""
     s = s if s is not None else _settings()
     now = quiet._now(now)                          # the quiet hours' own clock
     q = quiet.cfg(s)
@@ -189,27 +226,136 @@ def peek(now: datetime | None = None, s=None, db=None, fetch=None, open_db=None)
     except Exception as e:  # noqa: BLE001 — offline, Telegram away: the next run looks again
         print(f"peek: {type(e).__name__}", file=sys.stderr)          # never the URL: it holds the token
         return "none"
-    today, last = now.astimezone(q.tz).date(), None
+    today, last, steps = now.astimezone(q.tz).date(), None, []
     for u in (body.get("result") or []) if isinstance(body, dict) and body.get("ok") else []:
-        msg = u.get("message") if isinstance(u, dict) else None
+        if not isinstance(u, dict):
+            continue
+        cq = u.get("callback_query") if isinstance(u.get("callback_query"), dict) else None
+        msg = (cq.get("message") if cq else u.get("message"))
+        who = (cq.get("from") if cq else (msg or {}).get("from")) or {}
         if not isinstance(msg, dict) or str((msg.get("chat") or {}).get("id")) != str(chat):
             continue
-        uid = (msg.get("from") or {}).get("id")
+        uid = who.get("id")
         if not isinstance(uid, int) or isinstance(uid, bool) or uid not in users:
             continue
         try:
-            sent = datetime.fromtimestamp(int(msg.get("date") or 0), timezone.utc)
+            sent = (now if cq else datetime.fromtimestamp(int(msg.get("date") or 0), timezone.utc))
         except (TypeError, ValueError, OverflowError, OSError):
             continue
         if sent.astimezone(q.tz).date() != today:
             continue                                        # "post now" holds for the day it was said only
-        last = command(msg.get("text")) or last
-    if last != "post_now":
+        if cq:                                              # WO69: [Show on the Mac] [Later] [Sign in now]
+            data = str(cq.get("data") or "")
+            if data.startswith("hs:"):
+                word = data[3:].split(":")[0]
+                steps.append({"update": u.get("update_id"), "word": "signin" if word == "signin" else word,
+                              "site": None, "reply_to": msg.get("message_id"), "callback": cq.get("id")})
+            continue
+        cmd = command(msg.get("text"))
+        if cmd in ("post_now", "quiet_now"):
+            last = cmd
+        if cmd in ("signin_now", "quiet_now") or step_word(msg.get("text")):
+            word, site = ("signin", None) if cmd == "signin_now" else (
+                ("quiet_now", None) if cmd == "quiet_now" else step_word(msg.get("text")))
+            steps.append({"update": u.get("update_id"), "word": word, "site": site,
+                          "reply_to": msg.get("message_id"), "callback": None})
+    if last == "post_now":
+        real = (open_db or (lambda: _open_db(s)))()
+        quiet.set_post_now(real, now)
+        real.log(None, "quiet_peek", {"found": "post now"})
+        return "post-now"
+    if not steps:
         return "none"
+    return _peek_steps(steps, now, s, db, token, open_db, send)
+
+
+def _post(token: str, method: str, data: dict, timeout: float = 15.0) -> dict:
+    """One POST to Telegram (urllib, form-encoded; certifi's roots when there are). Never prints the URL."""
+    import ssl
+    import urllib.parse
+    import urllib.request
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        ctx = ssl.create_default_context()
+    body = urllib.parse.urlencode({k: (json.dumps(v) if isinstance(v, (dict, list)) else v)
+                                   for k, v in data.items() if v is not None}).encode()
+    req = urllib.request.Request(f"{API}/bot{token}/{method}", data=body)
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:      # noqa: S310 — a fixed https host
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _peek_steps(steps: list[dict], now: datetime, s, db, token: str, open_db=None, send=None) -> str:
+    """WO69: the owner's human-step words and buttons in the quiet hours, each answered ONCE here (kv PEEKED) — the
+    one Telegram send of the quiet tick (her own question gets its answer): "show" → the quiet hours' answer with a
+    [Sign in now] button ("or I'll open them at 2:00 PM": the worker does at 2:00 PM, quietly); "signin now" → the
+    sign-in windows alone (quiet.set_signin: the tick starts the poster for them; nothing else runs) and the poster's
+    picture of the screen follows; inside "signin now" a "show" asks the poster again; "later" / "done" are recorded
+    for the poster; "quiet now" ends "signin now". Returns "signin" | "stop" | "none"."""
+    seen = {}
+    try:
+        seen = json.loads(db.kv_get(PEEKED) or "{}")
+    except ValueError:
+        seen = {}
+    todo = [x for x in steps if str(x["update"]) not in seen]
+    if not todo:
+        return "signin" if quiet.signin(now, db, s) else "none"
     real = (open_db or (lambda: _open_db(s)))()
-    quiet.set_post_now(real, now)
-    real.log(None, "quiet_peek", {"found": "post now"})
-    return "post-now"
+    from thrift_agent import humansteps                     # only now: it brings the notify / Telegram modules
+    send = send or (lambda method, data: _post(token, method, data))
+    chat = _ops_chat(s)
+    q = quiet.cfg(s)
+    end = quiet.clock(quiet.resume_at(now, q=q) or now, q)
+    out = "none"
+    for x in todo:
+        word, answer, text, buttons = x["word"], None, None, None
+        pending = humansteps.pending(real)
+        signin = quiet.signin(now, real, s)
+        if word == "quiet_now":
+            answer = "quiet_now"
+            if quiet.end_signin(real, "the owner's quiet now"):
+                text, out = "✓ Quiet again — the sign-in windows close; everything waits for " + end + ".", "stop"
+        elif not pending:
+            answer, text = "nothing", humansteps.NOTHING
+        elif word == "signin" or (word == "show" and signin):
+            quiet.set_signin(real, now, s)
+            sites = humansteps.request_show(real, [x["site"]] if x["site"] else None, reply_to=x["reply_to"], at=now,
+                                            why="signin now")
+            answer, out = "signin", "signin"
+            text = (f"✓ Opening {humansteps._names(sites)} on the Mac's screen now — only the sign-in "
+                    f"window{'s' if len(sites) != 1 else ''}, nothing else runs until {end}. A picture of the screen "
+                    f"follows once {'they are' if len(sites) != 1 else 'it is'} up (about a minute).")
+        elif word == "show":
+            answer, text, buttons = "quiet", humansteps.quiet_text(end), humansteps.SIGNIN_BUTTONS
+        elif word in ("later", "done"):
+            sites = humansteps.ask(real, word, x["site"], now)
+            answer = word
+            text = (f"✓ No reminder about {humansteps._names(sites)} for 12 hours." if word == "later" else
+                    f"✓ Noted — {humansteps._names(sites)} is looked at again at {end} (or tap Sign in now).")
+        if x.get("callback"):
+            try:
+                send("answerCallbackQuery", {"callback_query_id": x["callback"],
+                                             "text": "Quiet hours" if answer == "quiet" else ""})
+            except Exception as e:  # noqa: BLE001 — a lost toast is nothing
+                print(f"peek: answerCallbackQuery {type(e).__name__}", file=sys.stderr)
+        if text and chat:
+            try:
+                send("sendMessage", {"chat_id": chat, "text": text, "reply_to_message_id": x["reply_to"],
+                                     "allow_sending_without_reply": "true", "disable_web_page_preview": "true",
+                                     "reply_markup": {"inline_keyboard": buttons} if buttons else None})
+            except Exception as e:  # noqa: BLE001 — offline: the worker answers it at 2:00 PM instead
+                print(f"peek: sendMessage {type(e).__name__}", file=sys.stderr)
+                if answer != "signin":
+                    continue                                 # not marked: answered later, by the next look
+        seen[str(x["update"])] = {"word": word, "answer": answer, "at": now.isoformat(timespec="seconds")}
+        real.log(None, "quiet_peek", {"found": word, "answer": answer})
+    cutoff = (now - timedelta(days=2)).isoformat(timespec="seconds")
+    seen = {k: v for k, v in seen.items() if str((v or {}).get("at") or "") >= cutoff}
+    real.kv_set(PEEKED, json.dumps(seen))
+    if out == "none" and quiet.signin(now, real, s):
+        out = "signin"
+    return out
 
 
 def _open_db(s):
@@ -291,6 +437,7 @@ def after_override(s, db, now: datetime | None = None, run=None) -> str | None:
 
 USAGE = ("usage: python -I -m thrift_agent.quietctl decide [--stopped] | peek | state | status [--short] | profiles "
          "| beat")
+# `peek` prints post-now | signin | stop | none (deploy/quiet.sh acts on it)
 
 
 def main(argv: list[str] | None = None) -> int:

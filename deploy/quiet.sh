@@ -10,6 +10,10 @@
 #          Chrome by their --user-data-dir, our venv's processes. Never her own Chrome or Safari. Then the peek: a
 #          "post now" from her in the private chat (getUpdates WITHOUT moving the bot's offset; nothing is ever sent
 #          from here) lifts the quiet hours for today and starts everything.
+#   signin WO69: inside them with the owner's "signin now": the worker stays stopped, the poster runs for the human
+#          steps' sign-in windows only (it starts nothing else; its Thrift Chrome opens for them); the peek answers her
+#          words meanwhile. Once the steps clear the poster ends it ("quiet" again) and the next tick stops everything.
+#          Her "show" in the quiet hours is answered by the peek (every 2 minutes since WO69, the plist).
 #   start  outside them (or lifted), after the quiet hours stopped the agent (the marker ~/thrift/var/quiet.stopped):
 #          the worker and the poster (the owner's design, WO54: the poster starts by itself at 2:00 PM; a deploy still
 #          never starts it). The Thrift Chrome is the poster's to open when it has work.
@@ -145,6 +149,18 @@ do_stop() {   # <decision>: stop | stop-takedowns
   return 0
 }
 
+do_signin() {   # WO69: the owner's "signin now" — the poster alone, for the sign-in windows (it runs nothing else)
+  touch "$MARK"                          # the quiet hours still stopped the agent: 2:00 PM starts it as always
+  stop_one worker 150 "bin/thrift run"
+  if ! loaded poster; then
+    if bash "$SERVICES" start poster >> "$LOG" 2>&1; then
+      log "signin: the poster is up for the sign-in windows only (the owner's 'signin now') — $(ctl status)"
+    else
+      log "signin: the poster didn't start — tried again at the next tick"
+    fi
+  fi
+}
+
 do_start() {
   local ok=yes
   bash "$SERVICES" start worker >> "$LOG" 2>&1 || ok=no
@@ -184,7 +200,20 @@ tick() {
         if [ "$found" = post-now ]; then
           log "peek: the owner's 'post now' — the quiet hours are lifted for today ($(ctl beat))"
           do_start
+        elif [ "$found" = signin ]; then
+          log "peek: the owner's 'signin now' — the sign-in windows only"
+          do_signin
         fi
+      fi ;;
+    signin)                              # WO69: inside the quiet hours, the sign-in windows open
+      do_signin
+      found="$(ctl peek)"                # her words meanwhile (show, done, quiet now): the worker is stopped
+      if [ "$found" = post-now ]; then
+        log "peek: the owner's 'post now' — the quiet hours are lifted for today ($(ctl beat))"
+        do_start
+      elif [ "$found" = stop ]; then
+        log "peek: the owner's 'quiet now' — the sign-in windows close"
+        do_stop stop
       fi ;;
     start) do_start ;;
     none) ;;

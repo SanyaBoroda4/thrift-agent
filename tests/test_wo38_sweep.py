@@ -36,6 +36,7 @@ def quiet(monkeypatch):
     said, posted = [], []
     from thrift_agent import notify, sales
     monkeypatch.setattr(notify, "say", lambda text: said.append(text))
+    monkeypatch.setattr(notify, "ops", lambda text, **k: said.append(text) or True)      # WO69: lines with buttons
     monkeypatch.setattr(sales, "call", lambda db, path, body: posted.append((path, body)) or True)
     monkeypatch.setattr(orders.power, "lid_closed", lambda: False)
     return SimpleNamespace(said=said, posted=posted)

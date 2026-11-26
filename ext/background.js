@@ -54,7 +54,10 @@ const QUIET_MS = 30000;              // a page filling a form, silent this long,
 const STOP_PAGES = ["login", "block", "captcha", "verify", "challenge"];   // WO56: a "Just a moment" that stayed
 const CHALLENGE_MS = 120000;         // WO56: a job's page waits out a "Just a moment" this long: the job gets as much more
 const STEP_EVERY = 10000;            // WO56: a human step's held page is read this often
-const SHOW_MS = 5 * 60000;           // WO56: "show": the step's window in front this long at most, then minimized
+const SHOW_MS = 15 * 60000;          // WO56: "show": the step's window in front this long at most, then minimized
+const IN_USE_MS = 5 * 60000;         // WO69: ... and this much longer each time it still has her focus at the end
+const SHOWN_SETTLE_MS = 2500;        // WO69: a shown window read (focused? its picture) this long after it came up
+const MAXIMIZE_SETTLE_MS = 700;      // WO69: a window maximized, read back (its bounds = the screen's area) after this
 // The files whose hash tells the bridge's copy (git pull on deploy) from the loaded one: a difference reloads us.
 const FILES = ["manifest.json", "background.js", "content/common.js", "content/vinted.js", "content/depop.js",
                "selectors.json", "options.html", "options.js", "idle.html", "idle.js"];
@@ -271,7 +274,7 @@ async function onBridge(msg) {
   } else if (msg.type === "steps") {                 // WO56: the human steps pending now — their pages held
     await setSteps(msg.steps || {});
   } else if (msg.type === "show") {                  // WO56: the owner's "show" — that step's window to the front
-    await showStep(msg.site, msg.ms || SHOW_MS);
+    await showStep(msg.site, msg.ms || SHOW_MS, msg.place || 0, msg.of || 1);
   } else if (msg.type === "check_steps") {
     await checkSteps(Date.now(), true);
   }
@@ -825,7 +828,14 @@ async function checkSteps(now = Date.now(), force = false) {
           try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: SCRIPTS[site] }); } catch (e2) {}
         }
       }
-      if (mine.shown_until && now > mine.shown_until) await hideStep(site);
+      if (mine.shown_until && now > mine.shown_until) {
+        if (w && w.focused) {                                    // WO69: she is at it — never taken away from her
+          mine.shown_until = now + IN_USE_MS;
+          await chrome.storage.session.set({ step_tabs: tabs });
+        } else {
+          await hideStep(site);
+        }
+      }
     } else if (mine) {
       delete tabs[site];
       await chrome.storage.session.set({ step_tabs: tabs });
@@ -836,29 +846,101 @@ async function checkSteps(now = Date.now(), force = false) {
 
 // The owner's "show": THAT step's window to the front on the Mac (the only window this worker ever focuses), for `ms`.
 // Its page gone (the Chrome restarted, the tab closed): the site's page opened again for the person at the screen.
-async function showStep(site, ms = SHOW_MS) {
+// WO69 (live 2026-11-26: the owner found no window on the Mac): the window is made USABLE — full size, or side by side
+// with Poshmark's (`place` of `of`), titled "<Site> — sign in here", focused — and what it really shows is reported
+// back (focused or not, its state, its picture): the owner's one answer says what is on the Mac's screen.
+async function showStep(site, ms = SHOW_MS, place = 0, of = 1) {
   await adoptSteps();
   const { steps, tabs, left } = await stepState();
   if (!site || !steps[site]) return;
   let mine = tabs[site];
   let tab = null;
+  let fresh = false;
   if (mine) {
     try { tab = await chrome.tabs.get(mine.tab); } catch (e) { tab = null; }
   }
-  if (!tab) {
-    const sel = await selectors();
-    const w = await chrome.windows.create({ url: sel[site].sell_url, focused: true, state: "normal" });
-    mine = { tab: w.tabs[0].id, window: w.id, at: Date.now() };
-    left[site] = { tab: mine.tab, at: Date.now(), step: true };
-  } else {
-    await chrome.windows.update(tab.windowId, { focused: true, state: "normal" });
-    if (!tab.active) await chrome.tabs.update(tab.id, { active: true });
-    mine.window = tab.windowId;
+  try {
+    if (!tab) {
+      const sel = await selectors();
+      const url = (sel[site] && (sel[site].login_url || sel[site].sell_url)) || undefined;
+      const w = await chrome.windows.create({ url, focused: true, state: "normal" });
+      mine = { tab: w.tabs[0].id, window: w.id, at: Date.now() };
+      left[site] = { tab: mine.tab, at: Date.now(), step: true };
+      tab = w.tabs[0];
+      fresh = true;
+    } else {
+      await chrome.windows.update(tab.windowId, { focused: true, state: "normal" });
+      if (!tab.active) await chrome.tabs.update(tab.id, { active: true });
+      mine.window = tab.windowId;
+    }
+    mine.shown_until = Date.now() + ms;
+    tabs[site] = mine;
+    await chrome.storage.session.set({ step_tabs: tabs, left_open: left });
+    await sizeStep(mine.window, tab.id, place, of);
+    await chrome.windows.update(mine.window, { focused: true });
+    await pageReady(tab.id);                        // a fresh window: the site's own page, then its title
+    const classify = { type: "classify", site, selectors: await selectors(), title: steps[site].label };
+    try {
+      await withTimeout(chrome.tabs.sendMessage(tab.id, classify), ANSWER_MS, "no answer");
+    } catch (e) {                                   // a fresh page without our script yet: given one, titled now
+      try {
+        if (SCRIPTS[site]) await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: SCRIPTS[site] });
+        await withTimeout(chrome.tabs.sendMessage(tab.id, classify), ANSWER_MS, "no answer");
+      } catch (e2) { /* its title comes with the next 10-second reading */ }
+    }
+    await sleep(SHOWN_SETTLE_MS);
+    const w = await chrome.windows.get(mine.window).catch(() => null);
+    const now = await chrome.tabs.get(tab.id).catch(() => null);
+    let image = null;
+    try {
+      const wait = Math.max(0, lastCapture + 600 - Date.now());
+      lastCapture = Date.now() + wait;
+      await sleep(wait);
+      const dataUrl = await withTimeout(chrome.tabs.captureVisibleTab(mine.window, { format: "jpeg", quality: 70 }),
+                                        CAPTURE_MS, "no picture in 10 s");
+      image = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    } catch (e) { image = null; }
+    await send({ event: "step_shown", site, until: mine.shown_until, focused: !!(w && w.focused),
+                 state: w ? w.state : null, url: pathOf(now && now.url), fresh, image_b64: image,
+                 image_type: "jpeg" });
+  } catch (e) {
+    await send({ event: "step_shown", site, error: `the Thrift Chrome: ${errText(e)}`.slice(0, 120) });
   }
-  mine.shown_until = Date.now() + ms;
-  tabs[site] = mine;
-  await chrome.storage.session.set({ step_tabs: tabs, left_open: left });
-  await send({ event: "step_shown", site, until: mine.shown_until });
+}
+
+// WO69: a tab's page loaded on the site itself (not the blank document a new window starts with), 15 s at most.
+async function pageReady(tabId) {
+  for (let i = 0; i < 30; i++) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t || (t.status === "complete" && /^https:\/\//.test(t.url || ""))) return !!t;
+    await sleep(500);
+  }
+  return false;
+}
+
+// WO69: the step's window on the Mac's screen — the whole of it, or its part when two sites are shown side by side
+// (`place` of `of`, left to right). The screen's usable area is the window maximized, as the Mac's window manager has
+// it (a page's own `screen` can disagree with it: Chrome refuses bounds less than half on the visible screen); a part
+// of it refused or unreadable: the window stays maximized.
+async function sizeStep(windowId, tabId, place = 0, of = 1) {
+  const n = Math.max(1, of | 0);
+  try {
+    await chrome.windows.update(windowId, { state: "maximized" });
+  } catch (e) { return; }                           // its size is a help: it is in front all the same
+  if (n === 1) return;
+  await sleep(MAXIMIZE_SETTLE_MS);                  // macOS zooms it with an animation
+  let area = null;
+  try { area = await chrome.windows.get(windowId); } catch (e) { return; }
+  if (!area || !area.width || !area.height) return;
+  const k = Math.min(Math.max(0, place | 0), n - 1);
+  const width = Math.floor(area.width / n);
+  try {
+    await chrome.windows.update(windowId, { state: "normal" });
+    await chrome.windows.update(windowId, { left: (area.left || 0) + width * k, top: area.top || 0, width,
+                                            height: area.height });
+  } catch (e) {
+    try { await chrome.windows.update(windowId, { state: "maximized" }); } catch (e2) { /* as it is */ }
+  }
 }
 
 // Back to hidden after "show": minimized (its own window — never a job's).

@@ -86,6 +86,13 @@ class Site:
         return {"ok": self.price == new, "saved": True, "live_price": self.price}
 
 
+@pytest.fixture(autouse=True)
+def _clock_at_now(monkeypatch):
+    """pricedrop's own clock at the tests' NOW (a test moves it on itself): its retry_at stamps were the real
+    clock's, so from 2026-11-20 15:05 UTC a re-read 5 minutes later never fell due at NOW + 10 min."""
+    monkeypatch.setattr(pricedrop, "_now", lambda: NOW)
+
+
 def drop_all(s, db, sites: dict, now=NOW):
     """Every site's due drops made, as the workers would on their idle turns."""
     async def go():

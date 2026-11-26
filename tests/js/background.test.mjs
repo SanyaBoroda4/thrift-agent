@@ -98,7 +98,7 @@ function load({ tabs = [], windows = [], token = "tok-" + "x".repeat(30), local 
       captureVisibleTab: async () => "data:image/png;base64,AAAA",
       onUpdated: event(), onRemoved: event(), onActivated: event(), onCreated: event(),
     },
-    scripting: { executeScript: async () => [] },
+    scripting: { executeScript: async (o) => (o && o.func ? [{ frameId: 0, result: [0, 25, 1440, 875] }] : []) },
   };
   const sockets = [];
   class FakeSocket {
@@ -194,14 +194,16 @@ test("a job opens its site's window unfocused, its tab active in that window, an
 
 test("nothing in the worker ever focuses a window or opens a tab of its own accord — but the owner's \"show\"", () => {
   // WO56: the one window ever focused is a human step's own, on the owner's "show" (showStep), and the one ever
-  // minimized is that same window when its 5 minutes are over (hideStep) — never a site's window, never a job's tab
+  // minimized is that same window when its 5 minutes are over (hideStep) — never a site's window, never a job's tab.
+  // WO69: and the one ever sized and placed on the screen is that same window too (sizeStep, called by showStep)
   const fn = (name) => SOURCE.match(new RegExp(`async function ${name}\\([\\s\\S]*?\\r?\\n}\\r?\\n`))[0];
-  const rest = SOURCE.replace(fn("showStep"), "").replace(fn("hideStep"), "");
+  const rest = SOURCE.replace(fn("showStep"), "").replace(fn("hideStep"), "").replace(fn("sizeStep"), "");
   assert.doesNotMatch(rest, /focused:\s*true/);
   assert.doesNotMatch(rest, /windows\.update\(/);
   assert.doesNotMatch(rest, /state:\s*"minimized"/);
   assert.match(fn("showStep"), /windows\.update\(tab\.windowId, \{ focused: true, state: "normal" \}\)/);
   assert.match(fn("hideStep"), /windows\.update\(tab\.windowId, \{ state: "minimized" \}\)/);
+  assert.match(fn("showStep"), /await sizeStep\(mine\.window, tab\.id, place, of\)/);
   assert.match(SOURCE, /windows\.create\(\{ url: idle, focused: false, state: "normal" \}\)/);
 });
 
@@ -366,18 +368,38 @@ test("WO56: \"show\" brings THAT window to the front, only it; minimized after 5
     await x.sock.onmessage({ data: JSON.stringify({ type: "show", site: "vinted", ms: 5 * MIN }) });
     await flush(40);
     const focus = x.calls.filter(([what, , o]) => what === "windows.update" && o.focused);
-    assert.deepEqual(plain(focus.map(([, id, o]) => [id, o])), [[stepWin, { focused: true, state: "normal" }]]);
+    // WO69: brought up, sized, focused again once it has its size — always that one window
+    assert.deepEqual(plain(focus.map(([, id, o]) => [id, o])), [[stepWin, { focused: true, state: "normal" }],
+                                                               [stepWin, { focused: true }]]);
+    const moved = x.calls.filter(([what, id]) => what === "windows.update" && id !== stepWin);
+    assert.deepEqual(moved, [], "no other window is touched");
     assert.equal(x.st.windows.get(1).focused, false, "the site's own window stays where it was");
-    assert.ok(x.sock.sent.some((m) => m.type === "event" && m.event === "step_shown" && m.site === "vinted"));
+    // WO69: read 2.5 s after it came up — focused or not, its state, its picture — and reported for the one answer
+    let shown = null;
+    for (let i = 0; i < 60 && !shown; i++) {
+      shown = x.sock.sent.find((m) => m.type === "event" && m.event === "step_shown" && m.site === "vinted");
+      if (!shown) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(shown, "its window's report");
+    assert.equal(shown.fresh, false);
+    assert.equal(shown.image_type, "jpeg");
+    assert.equal(shown.image_b64, "AAAA");
+    assert.ok("focused" in shown && "state" in shown);
     // a job meanwhile opens its tab in the site's own window — never in the step's
     await x.sock.onmessage({ data: JSON.stringify({ type: "job", job: { job_id: "depop-2", site: "depop",
                                                                         mode: "verify", listing_url: "https://www.depop.com/products/x-1/" } }) });
     await flush(60);
     const opened = x.calls.filter(([what]) => what === "tabs.create").map(([, o]) => o);
     assert.ok(opened.length && opened.every((o) => o.windowId !== stepWin));
-    await x.ev("checkSteps")(Date.now() + 5 * MIN + 1000, true);   // its 5 minutes are over: back to hidden
+    const minimized = () => x.calls.some(([what, id, o]) => what === "windows.update" && id === stepWin &&
+                                         o.state === "minimized");
+    await x.ev("checkSteps")(Date.now() + 5 * MIN + 1000, true);   // its time is over, but she is at it (WO69)
     await flush(20);
-    assert.ok(x.calls.some(([what, id, o]) => what === "windows.update" && id === stepWin && o.state === "minimized"));
+    assert.ok(!minimized(), "a window that has her focus is never taken away from her");
+    x.st.windows.get(stepWin).focused = false;                      // she moved on
+    await x.ev("checkSteps")(Date.now() + 11 * MIN, true);          // past the 5 more minutes: back to hidden
+    await flush(20);
+    assert.ok(minimized());
     x.page = "form";                                               // the owner solved it: the bridge says it cleared
     await x.sock.onmessage({ data: JSON.stringify({ type: "steps", steps: {} }) });
     await flush(40);

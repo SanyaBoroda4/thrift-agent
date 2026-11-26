@@ -87,7 +87,8 @@ FINAL = ("result", "error")
 # read every 10 s (step_page), its window shown (step_shown), a "Just a moment" that passed by itself (challenge)
 EXT_EVENTS = ("tidied", "step_page", "step_shown", "challenge")
 STEPS_RESEND = 300.0         # WO56: the pending human steps told again this often (a restarted worker, a lost message)
-SHOW_FOR = 300.0             # ... "show": the step's window in front this long at most (then minimized)
+SHOW_FOR = 900.0             # ... "show": the step's window in front this long at most (then minimized; WO69: 15 min,
+#                              and longer while it has her focus)
 SHOW_KEEP = 600.0            # ... a show asked while no extension was there waits this long for its hello
 CHALLENGE_EXTRA = 130.0      # ... a job whose page waits out a "Just a moment" (2 min at most) gets this much more time
 STOP_LABELS = ("login", "block", "captcha", "verify", "challenge")    # stop pages' screenshots (kept for every job)
@@ -268,6 +269,7 @@ class Bridge:
         self.shows_source = None                # () -> [site]
         self.steps_sent_at: float | None = None
         self.pending_shows: dict[str, float] = {}
+        self.show_places: dict[str, tuple[int, int]] = {}   # WO69: a show waiting for its extension: its place
         self.shots_dir: Path | None = None
 
     # ------------------------------------------------------------ lifecycle
@@ -457,19 +459,21 @@ class Bridge:
             except Exception as e:  # noqa: BLE001
                 self.log.append(f"shows: {type(e).__name__}: {e}")
                 sites = []
-            for site in sites:
-                self.show(site)
+            for one in sites:                       # WO69: a site, or (site, its place, how many) side by side
+                site, place, of = (one, 0, 1) if isinstance(one, str) else (tuple(one) + (0, 1))[:3]
+                self.show(site, place, of)
         return went
 
-    def show(self, site: str) -> bool:
+    def show(self, site: str, place: int = 0, of: int = 1) -> bool:
         """The owner's "show": that step's window to the front on the Mac for SHOW_FOR (the extension minimizes it after,
         or closes it once the step cleared). With no extension there the Thrift Chrome is asked for and the show waits
         for its hello (SHOW_KEEP). True when it went to the extension now."""
-        msg = {"type": "show", "site": site, "ms": int(SHOW_FOR * 1000)}
+        msg = {"type": "show", "site": site, "ms": int(SHOW_FOR * 1000), **({"place": place, "of": of} if of > 1 else {})}
         if self.steps and self._broadcast({"type": "steps", "steps": self.steps}) and self._broadcast(msg):
             self.pending_shows.pop(site, None)
             return True
         self.pending_shows[site] = time.monotonic()
+        self.show_places[site] = (place, of)
         self.want(f"the owner's show ({site})")
         return False
 
@@ -486,8 +490,10 @@ class Bridge:
         now = time.monotonic()
         for site, at in list(self.pending_shows.items()):
             self.pending_shows.pop(site, None)
+            place, of = self.show_places.pop(site, (0, 1))
             if now - at < SHOW_KEEP and site in self.steps:
-                sock.send({"type": "show", "site": site, "ms": int(SHOW_FOR * 1000)})
+                sock.send({"type": "show", "site": site, "ms": int(SHOW_FOR * 1000),
+                           **({"place": place, "of": of} if of > 1 else {})})
 
     def _note(self, kind: str, detail: dict) -> None:
         if self.on_change is None:
@@ -697,7 +703,7 @@ class Bridge:
     def _ext_event(self, ev: dict) -> None:
         """One of the extension's own events (no job): kept, and handed to `on_ext_event` — never breaking the link."""
         record = {k: v for k, v in ev.items() if k != "type"}
-        self.ext_events.append(record)
+        self.ext_events.append({k: v for k, v in record.items() if k != "image_b64"})   # WO69: no picture kept
         if self.on_ext_event is not None:
             try:
                 self.on_ext_event(record)

@@ -1,0 +1,5 @@
+# LF everywhere: in the repository and in every checkout, Windows included (WO69, 2026-11-26: the dev PC's working
+# tree had gone CRLF — a deploy/quiet.sh with CRLF breaks bash on the Mac, and with it the 8:30 stop and the 2:00 PM
+# start). tests/test_line_endings.py fails if a tracked .sh / .py / .js / .mjs / .plist holds a CR.
+* text=auto eol=lf
+*.sh text eol=lf

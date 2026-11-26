@@ -92,11 +92,18 @@ def check(s: Settings) -> None:
 def _send(tok: str, method: str, **kw) -> str:
     """One call through the Telegram link (`telegram.post`: retried while it never left the Mac, by a known address
     while DNS fails). "sent"; "maybe" — it went out and no answer came: never again; "not_sent" — it never left the
-    Mac: hold it; "refused" — Telegram answered no."""
+    Mac: hold it; "refused" — Telegram answered no. WO69: `step` — a human step's own line (its confirmation, its ✅),
+    let through in the quiet hours while the owner's "signin now" holds (telegram.post `quiet_ok`)."""
     from thrift_agent import telegram
     try:
-        telegram.post(tok, method, data=kw.get("data"), files=kw.get("files"),
-                      timeout=kw.get("timeout", 20)).raise_for_status()
+        r = telegram.post(tok, method, data=kw.get("data"), files=kw.get("files"), timeout=kw.get("timeout", 20),
+                          **({"quiet_ok": True} if kw.get("step") else {}))
+        r.raise_for_status()
+        if kw.get("out") is not None:                       # WO69: the sent message's id, for the caller
+            try:
+                kw["out"]["message_id"] = (r.json().get("result") or {}).get("message_id")
+            except Exception:  # noqa: BLE001 — the id is a help, never a reason to call it unsent
+                pass
         return "sent"
     except Exception as e:  # noqa: BLE001 - notifications are best-effort
         name = type(e).__name__
@@ -274,10 +281,22 @@ def _repeat(db, text: str) -> bool:
     return False
 
 
-def ops(text: str, *, once: bool = True) -> bool:
+def _extras(buttons=None, reply_to=None) -> dict:
+    """WO69: a line's buttons (rows of {"text", "callback_data"}) and the message it answers."""
+    out = {}
+    if buttons:
+        out["reply_markup"] = json.dumps({"inline_keyboard": buttons})
+    if reply_to:
+        out.update(reply_to_message_id=int(reply_to), allow_sending_without_reply="true")
+    return out
+
+
+def ops(text: str, *, once: bool = True, buttons=None, reply_to=None, step: bool = False, out=None) -> bool:
     """A message for the ops chat; True when it went out. Held when Telegram can't be reached (sent later); logged
-    and dropped when there is no ops chat or it refused us — never sent to the group."""
-    if _later(ops, text, once=once):
+    and dropped when there is no ops chat or it refused us — never sent to the group. WO69: `buttons`, `reply_to`;
+    `step` — a human step's line, sent in the quiet hours while the owner's "signin now" holds; `out` (a dict) gets
+    the sent message's id."""
+    if _later(ops, text, once=once, buttons=buttons, reply_to=reply_to, step=step, out=out):
         return True
     ok, tok, chat = _ops_enabled()
     if not ok:
@@ -289,8 +308,9 @@ def ops(text: str, *, once: bool = True) -> bool:
     if ops_down(db):
         _print(f"[ops] (ops chat unreachable, dropped) {text}", file=sys.stderr)
         return False
-    res = _send(tok, "sendMessage", timeout=20,
-                data={"chat_id": chat, "text": text[:4000], "disable_web_page_preview": True})
+    res = _send(tok, "sendMessage", timeout=20, step=step, out=out,
+                data={"chat_id": chat, "text": text[:4000], "disable_web_page_preview": True,
+                      **_extras(buttons, reply_to)})
     if res == "not_sent":
         hold(db, "ops", text, "sendMessage not sent")
         return False
@@ -302,8 +322,8 @@ def ops(text: str, *, once: bool = True) -> bool:
     return True
 
 
-def ops_photo(path: Path, caption: str) -> bool:
-    if _later(ops_photo, path, caption):
+def ops_photo(path: Path, caption: str, *, buttons=None, reply_to=None, step: bool = False, out=None) -> bool:
+    if _later(ops_photo, path, caption, buttons=buttons, reply_to=reply_to, step=step, out=out):
         return True
     ok, tok, chat = _ops_enabled()
     if not ok:
@@ -313,8 +333,8 @@ def ops_photo(path: Path, caption: str) -> bool:
         # e.g. the screenshot itself failed. WO57: evidence that is no picture (eBay's API has no page: a JSON file),
         # or none at all — the line alone, never a file Telegram would refuse as a photo
         if str(path) in ("", ".") or Path(path).is_file():
-            return ops(caption)
-        return ops(f"{caption}\n(no image: {path})")
+            return ops(caption, buttons=buttons, reply_to=reply_to, step=step, out=out)
+        return ops(f"{caption}\n(no image: {path})", buttons=buttons, reply_to=reply_to, step=step, out=out)
     db = _db()
     if _repeat(db, caption) or ops_down(db):
         return False
@@ -322,7 +342,8 @@ def ops_photo(path: Path, caption: str) -> bool:
         photo = (Path(path).name, Path(path).read_bytes())      # bytes: a retry sends the whole picture again
     except OSError as e:
         return ops(f"{caption}\n(could not read image {path}: {e})", once=False)
-    res = _send(tok, "sendPhoto", timeout=60, data={"chat_id": chat, "caption": caption[:1000]},
+    res = _send(tok, "sendPhoto", timeout=60, step=step, out=out,
+                data={"chat_id": chat, "caption": caption[:1000], **_extras(buttons, reply_to)},
                 files={"photo": photo})
     if res == "not_sent":
         hold(db, "ops", f"{caption}\n(its picture couldn't be sent)", "sendPhoto not sent")

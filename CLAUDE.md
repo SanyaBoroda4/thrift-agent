@@ -682,6 +682,24 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
 - **Her words** (the private chat, also on the Russian layout): "show [site]" → that window to the front — the only
   window ever focused — for 5 min, then minimized (its own window, never reused for a job); "later" → no reminder
   for 12 h; "done" → looked at again now. Poshmark's step: its own browser (`parallel._poshmark_step`).
+- **WO69 — a sign-in is always one "show" away** (live 2026-11-25/26: Poshmark and Vinted waited 17 h; the owner
+  found no window on the Mac — nothing is on the screen until Show, and in the quiet hours nothing could be). The
+  step's message and every reminder say "Nothing is on the Mac's screen until you tap Show", name every site waiting
+  and what each holds up (`humansteps.held_up`: take-downs, items, drops), carry **[🖥 Show on the Mac] [Later]**
+  (`hs:show` / `hs:later`, `approve._step_button`); ONE reminder for all sites (`reminder_all`). "show" is ONE
+  request for every pending site (kv `human_step_show`, `request_show`): each site's own browser puts a usable
+  window up — its held page, else the sign-in opened fresh — full size or side by side (`slot`, `bounds`: Poshmark
+  left, Vinted right), titled "<Site> — sign in here", for 15 min (`SHOW_FOR`; longer while it has her focus), and
+  reports what it shows (kv `human_step_shown:<site>`: focused, its picture — Poshmark's page by CDP bounds +
+  `page.screenshot`; the extension's `step_shown` {focused, state, image_b64 → a file, `runner.step_picture`}); ONE
+  reply (`confirm_show`, reply_to her message, a picture: the whole screen only when macOS already allows it —
+  `CGPreflightScreenCaptureAccess`, never a prompt — else the windows' own pictures side by side) says what is on
+  the screen, a window maybe behind another, a locked screen (`ioreg` console session), or why not (`_cannot_show`:
+  the quiet hours, the lid closed, the poster not running); the worker answers itself 150 s after an unanswered ask
+  (`overdue_show`); an ask the Mac slept through says so. Signed in on Poshmark → its closet asked
+  (`check_account`) → the step clears at once. The ✅ line per site ("First 1 take-down, then the rest."), then ONE
+  "✓ Vinted's backlog after the sign-in is done: …" (`backlog_tick`, kv `human_step_backlog`; a day later what still
+  waits).
 - **Clear:** a form / listing page at once, any other on the second reading in a row → ONE "✅ <Site> back — posting
   resumed …", `health.resume`, the step's tab closed (window and all). **Reminders:** every 12 h and once at 2:05 PM
   after the quiet hours, never more. **Record:** event `human_step` {site, kind, page, at, cleared_at, seconds,
@@ -697,8 +715,18 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   applies her replies until 8:30); the poster (`parallel.quiet_hold`) starts no listing, form check, test, verifying
   look, edit, price drop, order sweep, photo check, reconciler or request; take-downs only with
   `quiet.allow_takedowns`. Work in hand finishes.
-- **8:30 — the calendar job** `com.thriftagent.quiet` (`deploy/quiet.sh tick`, every 10 minutes and at load; a run
-  missed in sleep comes once at wake; decided by `quietctl decide` in New York time): the poster stopped (the
+- **WO69 — "show" and "signin now" in the quiet hours** (the worker is stopped): the tick's peek answers her "show" /
+  [Show on the Mac] ONCE (kv `quiet_peek_answered`; the one send from the tick): "Quiet hours until 2:00 PM. Reply
+  signin now to open just the sign-in windows now (nothing else runs), or I'll open them at 2:00 PM." + [🔑 Sign in
+  now] — at 2:00 PM the worker keeps that promise quietly (`approve._step_word`, never a second answer). "signin now"
+  → `quiet.set_signin` (override mode `signin`; `quiet.state` "signin", still quiet): decision `signin` → the worker
+  stays stopped, the poster runs for the sign-in windows ONLY (`parallel.signin_only`: Poshmark's step page, the
+  bridge's show; nothing else starts, `quiet_hold` asks no stop) and only the steps' own lines go to Telegram
+  (`notify.ops(step=True)` → `telegram.post(quiet_ok=True)` while `telegram.signin_now()`); every step cleared (or
+  30 min without a sign-in, `parallel.signin_tick`) → `quiet.end_signin` → the next tick stops everything; "quiet
+  now" ends it at once. thrift-api never counts "signin" as lifted.
+- **8:30 — the calendar job** `com.thriftagent.quiet` (`deploy/quiet.sh tick`, every 2 minutes since WO69 and at load;
+  a run missed in sleep comes once at wake; decided by `quietctl decide` in New York time): the poster stopped (the
   listing in hand finishes, ≤ 300 s), one last heartbeat, the worker, the Thrift Chrome and the one-off job
   stopped, nothing of ours left (our venv's processes and both Chromes by their exact `--user-data-dir`; never her
   Chrome or Safari), marker `~/thrift/var/quiet.stopped`; inside the window each tick peeks for her "post now" of

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import os
 import threading
 import time
@@ -76,13 +77,23 @@ def quiet_hold(s: Settings, db: DB, what: str = "new") -> bool:
             return False
         allow = quiet.cfg().allow_takedowns
         inside = quiet.is_quiet(None, db)
-        if inside and not allow:
+        if inside and not allow and not quiet.signin(None, db):    # WO69: "signin now" keeps the poster for them
             quietctl.ask_stop(s, db, "poster")
         if what == "takedown":
             return not allow
         return (inside and not allow) if what == "any" else True
     except Exception as e:  # noqa: BLE001 — the quiet hours never stop the poster
         db.log(None, "error", f"quiet hours: {type(e).__name__}: {e}")
+        return False
+
+
+def signin_only(s: Settings, db: DB) -> bool:
+    """WO69: inside the quiet hours with the owner's "signin now": the poster opens the human steps' sign-in windows
+    and nothing else (no listing, sweep, check, edit, drop, take-down, reconciler, housekeeping line). Never raises."""
+    try:
+        from thrift_agent import quiet
+        return quiet.signin(None, db)
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -248,7 +259,11 @@ async def run_parallel(s: Settings, db: DB, ps: dict, *, dry: bool, stage: str, 
         takedowns = functools.partial(globals()["takedowns"], sites=task_sites, shots=shots_dir(s))
     bridge, watch = await runner.open_bridge(s, db, ps)
     started = f"Poster started ({f'DRY-RUN, {stage} stage' if dry else 'LIVE'}) — {', '.join(ps)} · parallel"
-    notify.say(f"{started} · {datetime.now():%H:%M}" + (f"\n{runner.why_dry(s, force_dry)}" if dry and s.is_prod else ""))
+    if signin_only(s, db):                    # WO69: started for the sign-in windows only — no line, nothing else
+        started += " · the sign-in windows only (the owner's 'signin now', quiet hours)"
+    else:
+        notify.say(f"{started} · {datetime.now():%H:%M}" + (f"\n{runner.why_dry(s, force_dry)}" if dry and s.is_prod
+                                                            else ""))
     print(started)
     db.log(None, "poster_started", {"live": not dry, "stage": None if not dry else stage, "pid": os.getpid(),
                                     "parallel": True})
@@ -271,7 +286,8 @@ async def run_parallel(s: Settings, db: DB, ps: dict, *, dry: bool, stage: str, 
     awake = power.Awake()
     tasks = []
     try:
-        await runner.reconcile_stale(s, db, {mp: ps[mp] for mp in cross}, None)   # Poshmark's: in its own worker
+        if not signin_only(s, db):          # WO69: "signin now" opens the sign-in windows, nothing else
+            await runner.reconcile_stale(s, db, {mp: ps[mp] for mp in cross}, None)   # Poshmark's: in its own worker
         tasks = [asyncio.create_task(_cross_worker(s, db, ps, mp, dry, stop, state, awake, takedowns)) for mp in cross]
         tasks.append(asyncio.create_task(_housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle)))
         while not stop.is_set():
@@ -521,6 +537,13 @@ async def _poshmark_worker(s, poster, dry, stage, halt, state, opener, takedowns
     try:
         while not halt.is_set():
             if quiet_hold(s, db, "any"):                   # WO54 §3: 8:30 – 2:00 PM no browser at all (its stop asked)
+                if signin_only(s, db) and (humansteps.pending(db, "poshmark") or browser.step_page is not None):
+                    # WO69: the owner's "signin now" — Poshmark's sign-in window only, nothing else in this browser
+                    if await browser.ensure():
+                        await _poshmark_step(s, db, ps, browser)
+                    state.idle("poshmark")
+                    await _rest(halt, STEP_TURN)
+                    continue
                 if browser.alive:
                     await browser._close_quietly()
                     browser.lost("the quiet hours")        # opened again after them, its login checked
@@ -609,47 +632,149 @@ async def _poshmark_test(s, db, ps, ctx, test: str) -> bool:
     return True
 
 
-STEP_SHOW_FOR = 300.0         # WO56: Poshmark's human-step page in front this long at most (the owner's "show")
+STEP_SHOW_FOR = humansteps.SHOW_FOR   # WO56/WO69: Poshmark's human-step page in front this long at most ("show")
+STEP_IN_USE = 300.0                   # WO69: ... and this much longer each time it still has her focus at the end
+STEP_TURN = 5.0                       # WO69: "signin now": the step's page looked at this often
+
+# WO69: the step page's title kept as "Poshmark — sign in here · <the page's own>" across its navigations
+_TITLE_JS = """(prefix) => { const fix = () => { try { if (!document.title.startsWith(prefix))
+  document.title = prefix + document.title; } catch (e) {} }; fix(); setInterval(fix, 1000); }"""
+_SCREEN_JS = "() => [screen.availLeft || 0, screen.availTop || 0, screen.availWidth || 0, screen.availHeight || 0]"
+_FOCUS_JS = "() => ({visible: document.visibilityState === 'visible', focused: document.hasFocus()})"
+
+
+async def _step_front(page, title: str, place: int, of: int) -> dict:
+    """WO69: Poshmark's sign-in window usable on the Mac's screen: titled, full size (side by side with another
+    site's), in front. Returns what the page itself says: {"focused", "visible"} (None when it can't tell)."""
+    try:
+        await page.evaluate(f"({_TITLE_JS})({json.dumps(title + ' · ', ensure_ascii=False)})")
+    except Exception:  # noqa: BLE001 — the title is a help, not a need
+        pass
+    try:
+        scr = await page.evaluate(_SCREEN_JS)
+        if isinstance(scr, list) and len(scr) == 4 and scr[2] and scr[3]:
+            cdp = await page.context.new_cdp_session(page)
+            win = await cdp.send("Browser.getWindowForTarget")
+            wid = win["windowId"]
+            await cdp.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "normal"}})
+            await cdp.send("Browser.setWindowBounds", {"windowId": wid, "bounds": humansteps.bounds(scr, place, of)})
+            try:
+                await cdp.detach()
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001 — its size is a help: it still comes to the front
+        pass
+    await page.bring_to_front()
+    try:
+        got = await page.evaluate(_FOCUS_JS)
+    except Exception:  # noqa: BLE001
+        got = None
+    got = got if isinstance(got, dict) else {}
+    return {"focused": got.get("focused"), "visible": got.get("visible")}
+
+
+def _step_shot(s, db) -> Path:
+    try:
+        d = s.path("failed") / "shots"
+    except Exception:  # noqa: BLE001 — a test's settings: beside the database
+        d = Path(getattr(db, "path", ".")).parent / "shots"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"poshmark-human-step-{datetime.now():%Y%m%d-%H%M%S}.png"
+
+
+async def _signed_in(ps, browser) -> bool | None:
+    """WO69: Poshmark's own word on the sign-in — its closet opens in the poster's profile (check_account) — on a
+    page of its own. None when it can't be asked (the self-test decides)."""
+    poster = ps.get("poshmark")
+    if not hasattr(poster, "check_account"):
+        return None
+    page = await browser.ctx.new_page()
+    try:
+        await poster.check_account(page)
+        return True
+    except AccountBlocked:
+        return False
+    finally:
+        try:
+            await page.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 async def _poshmark_step(s, db, ps, browser) -> None:
     """WO56: a human step on Poshmark — its sign-in page or a CAPTCHA, in Poshmark's own browser (the agent never types
     a password and never solves a CAPTCHA). The owner's "show" opens Poshmark's sign-in page (a CAPTCHA: the closet page,
-    where the poster met it) in that browser and brings it to the front, titled "Poshmark — human step", for
-    STEP_SHOW_FOR; once it shows neither the sign-in nor a CAPTCHA the site's self-test runs at once — passing: "✅
-    Poshmark back — posting resumed". The page is closed after the 5 minutes, or as soon as it is clear. Never raises."""
+    where the poster met it) in that browser and brings it to the front for STEP_SHOW_FOR (WO69: titled "Poshmark —
+    sign in here", full size or side by side with Vinted's, its reading and picture for the one answer); once it shows
+    neither the sign-in nor a CAPTCHA, Poshmark's own closet is asked (WO69: signed in → the step clears at once, "✅
+    Poshmark back"; else the self-test). The page is closed when clear, or after its time unless it still has her
+    focus. Never raises."""
     from thrift_agent.post import poshmark as posh
     page = browser.step_page
+    taking = False
     try:
         if humansteps.take_show(db, ["poshmark"]):
-            if page is None or page.is_closed():
+            taking = True
+            kind = humansteps.pending(db, "poshmark").get("kind")
+            title = humansteps.title("poshmark", kind)
+            fresh = page is None or page.is_closed()
+            if fresh:
                 poster = ps.get("poshmark")
                 base = getattr(poster, "base_url", None) or "https://poshmark.com"
                 user = getattr(poster, "username", "")
-                login = humansteps.pending(db, "poshmark").get("kind") == "login" or not user
+                login = kind == "login" or not user
                 page = await browser.ctx.new_page()          # a sign-in: its page; a CAPTCHA: where the poster met it
+                add = getattr(page, "add_init_script", None)
+                if add is not None:
+                    try:
+                        await add(script=f"({_TITLE_JS})({json.dumps(title + ' · ', ensure_ascii=False)})")
+                    except Exception:  # noqa: BLE001
+                        pass
                 await page.goto(f"{base}/login" if login else f"{base}/closet/{user}")
-            try:
-                await page.evaluate("document.title = 'Poshmark — human step · ' + document.title")
-            except Exception:  # noqa: BLE001 — the title is a help, not a need
-                pass
-            await page.bring_to_front()
+            place, of = humansteps.slot(db, "poshmark")
+            seen = await _step_front(page, title, place, of)
             browser.step_page, browser.step_until = page, time.monotonic() + STEP_SHOW_FOR
             humansteps.shown(db, "poshmark")
-            db.log(None, "human_step_shown", {"site": "poshmark"})
+            shot = None
+            if hasattr(page, "screenshot"):
+                try:
+                    shot = _step_shot(s, db)
+                    await page.screenshot(path=str(shot))
+                except Exception:  # noqa: BLE001 — the answer goes without its picture
+                    shot = None
+            taking = False
+            humansteps.show_result(db, "poshmark", ok=True, focused=seen["focused"], state=seen["visible"],
+                                   shot=shot, url=getattr(page, "url", None), fresh=fresh)
         if page is None:
+            humansteps.confirm_show(db)                    # a request another site answers late: its time is up?
             return
         if page.is_closed():
             browser.step_page = None
             return
         clear = "/login" not in (page.url or "") and not await posh.SEL["captcha"](page).count()
         if clear and humansteps.pending(db, "poshmark"):
-            humansteps.recheck(db, "poshmark")         # signed in: the self-test now (it says the one ✅ line)
-        if clear or not humansteps.pending(db, "poshmark") or time.monotonic() >= browser.step_until:
+            if await _signed_in(ps, browser):
+                humansteps.clear(db, "poshmark", "signed in: Poshmark's closet opens")
+            else:
+                humansteps.recheck(db, "poshmark")     # the self-test now (it says the one ✅ line)
+        done = clear or not humansteps.pending(db, "poshmark")
+        if not done and time.monotonic() >= browser.step_until:
+            try:
+                using = bool((await page.evaluate(_FOCUS_JS) or {}).get("focused"))
+            except Exception:  # noqa: BLE001
+                using = False
+            if using:                                  # WO69: she is at it — never taken away under her hands
+                browser.step_until = time.monotonic() + STEP_IN_USE
+            else:
+                done = True
+        if done:
             browser.step_page = None
             await page.close()
+        humansteps.confirm_show(db)
     except Exception as e:  # noqa: BLE001 — the step waits; the turn goes on
         db.log(None, "human_step_show_failed", {"site": "poshmark", "error": f"{type(e).__name__}: {e}"[:300]})
+        if taking:
+            humansteps.show_result(db, "poshmark", ok=False, why=f"Poshmark's browser: {type(e).__name__}"[:120])
         if browser_closed(e):
             browser.lost(f"{type(e).__name__}: {e}")
 
@@ -928,6 +1053,33 @@ def _posh_waiting(s, db, dry) -> bool:
 
 # ---------------------------------------------------------------- shared duties
 
+SIGNIN_GIVE_UP = 1800.0      # WO69: "signin now" with no sign-in for this long (s): the windows close until 2:00 PM
+
+
+def signin_tick(s: Settings, db: DB, now: datetime | None = None) -> str | None:
+    """WO69, the poster inside the owner's "signin now": the one answer's time-out (confirm_show), and its end — no
+    step pending any more (the ✅ lines said it), or SIGNIN_GIVE_UP without a sign-in (ONE line) — after which the
+    quiet hours are whole again (the poster asks for its own stop). Returns why it ended, else None."""
+    from thrift_agent import quiet
+    t = now or datetime.now(timezone.utc)
+    humansteps.confirm_show(db, at=t)
+    if not humansteps.pending(db):
+        return "cleared" if quiet.end_signin(db, "no human step left") else None
+    o = loads(db.kv_get(quiet.OVERRIDE)) or {}
+    try:
+        began = datetime.fromisoformat(str(o.get("at")))
+    except (TypeError, ValueError):
+        began = t
+    began = began if began.tzinfo else began.replace(tzinfo=timezone.utc)
+    if (t - began).total_seconds() < SIGNIN_GIVE_UP:
+        return None
+    left = sorted(humansteps.pending(db), key=humansteps._order)
+    back = quiet.clock(quiet.resume_at(t) or t)
+    notify.ops(humansteps.signin_closed_text(left, back), step=True)   # said while "signin now" still holds
+    quiet.end_signin(db, "30 minutes without a sign-in")
+    return "gave up"
+
+
 async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -> None:
     beat_live = not dry
     planned = None
@@ -938,10 +1090,15 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
         db.log(None, "error", f"repair_gone: {type(e).__name__}: {e}")
     while not stop.is_set():
         if quiet_hold(s, db, "any"):                         # WO54 §3: 8:30 – 2:00 PM nothing at all (its stop asked)
+            if signin_only(s, db):                           # WO69: "signin now" — its own end, nothing else
+                try:
+                    signin_tick(s, db)
+                except Exception as e:  # noqa: BLE001
+                    db.log(None, "error", f"signin tick: {type(e).__name__}: {e}")
             if until_idle and state.all_idle(sites):         # (the tests' end: nothing can start now)
                 stop.set()
                 return
-            await _rest(stop, HOUSEKEEPING)
+            await _rest(stop, min(HOUSEKEEPING, 15.0) if signin_only(s, db) else HOUSEKEEPING)
             continue
         try:
             if worker is not None:
@@ -988,6 +1145,8 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
                 jobs.check(db)
                 alarm.tick(db, hours_open=can_post(s, 0, 0)[0])
                 humansteps.tick(db, s=s)                      # WO56: "later" / "done", the reminders (12 h, 2:05 PM)
+                humansteps.backlog_tick(db)                   # WO69: ONE line once a sign-in's backlog is through
+                humansteps.confirm_show(db)                   # WO69: a "show" whose windows answered late
                 if not quiet_hold(s, db):                     # WO54 §3: no Chrome restart from 8:20
                     memory.tick(s, db, idle=state.all_idle(sites) and not runner._paused(db))   # WO52 §7
             if until_idle and state.all_idle(sites) and _nothing_left(s, db, sites, dry):

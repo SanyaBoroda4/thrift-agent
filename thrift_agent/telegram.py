@@ -140,12 +140,22 @@ def _pinned() -> str:
     return addr
 
 
-def post(token: str, method: str, data=None, files=None, timeout: float = TIMEOUT) -> httpx.Response:
+def signin_now() -> bool:
+    """WO69: inside the quiet hours with the owner's "signin now" holding — only a human step's own lines go."""
+    try:
+        from thrift_agent import notify, quiet
+        return quiet.signin(None, notify._db())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def post(token: str, method: str, data=None, files=None, timeout: float = TIMEOUT,
+         quiet_ok: bool = False) -> httpx.Response:
     """The one way to Telegram (the Bot and notify): retried 1, 2, 4 s later while the request never left the Mac;
     by a known address while DNS fails. Raises the last httpx error; a request that may have gone out (no answer) is
     raised at once — never sent twice. WO54 §3: inside the owner's quiet hours nothing but a read goes (QuietHours,
     before anything leaves); between 10 PM and 7 AM a message makes no sound (disable_notification)."""
-    if method not in READS and quiet_now():
+    if method not in READS and quiet_now() and not (quiet_ok and signin_now()):
         raise QuietHours(f"the owner's quiet hours: {method} not sent (it waits for them to end)")
     if method in NOTIFYING and isinstance(data, dict) and "disable_notification" not in data and _silent_now():
         data = {**data, "disable_notification": "true"}

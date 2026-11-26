@@ -20,6 +20,7 @@ DEFAULTS = {"enabled": True, "start": "08:30", "end": "14:00", "timezone": "Amer
 CLOSING = timedelta(minutes=10)          # 8:20: nothing new starts; work in hand finishes
 OVERRIDE = "quiet_override"              # kv
 POST_NOW = "post_now"
+SIGNIN = "signin"                        # WO69: "signin now" — inside the quiet hours, the sign-in windows only
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
@@ -131,7 +132,7 @@ def current(now: datetime | None = None, q: Quiet | None = None) -> tuple[dateti
 
 
 def _override(db, now: datetime, q: Quiet) -> str | None:
-    """The owner's override for the local day of `now` ("post_now"), else None."""
+    """The owner's override for the local day of `now` ("post_now" | "signin"), else None."""
     if db is None:
         return None
     try:
@@ -141,7 +142,42 @@ def _override(db, now: datetime, q: Quiet) -> str | None:
         return None
     if not isinstance(o, dict) or o.get("date") != now.astimezone(q.tz).date().isoformat():
         return None
-    return o.get("mode") if o.get("mode") == POST_NOW else None
+    return o.get("mode") if o.get("mode") in (POST_NOW, SIGNIN) else None
+
+
+def signin(now: datetime | None = None, db=None, s=None) -> bool:
+    """WO69: inside today's quiet hours with the owner's "signin now" holding — the quiet hours stay (nothing else
+    runs: no posting, no sweep, no check, no other Telegram line), but the poster opens the sign-in windows of the
+    pending human steps, and their own lines go (the confirmation, the ✅). Ends when the steps clear (`end_signin`)
+    or with the window."""
+    now, q = _now(now), cfg(s)
+    return current(now, q) is not None and _override(db, now, q) == SIGNIN
+
+
+def set_signin(db, now: datetime | None = None, s=None) -> str:
+    """The owner's "signin now" inside the quiet hours: the sign-in windows only, for today's window. A "post now"
+    already holding is kept (it lifts everything). Returns the local date."""
+    now, q = _now(now), cfg(s)
+    day = now.astimezone(q.tz).date().isoformat()
+    if _override(db, now, q) == POST_NOW:
+        return day
+    db.kv_set(OVERRIDE, json.dumps({"date": day, "mode": SIGNIN, "at": now.isoformat(timespec="seconds")}))
+    db.log(None, "quiet_override", {"mode": SIGNIN, "date": day})
+    return day
+
+
+def end_signin(db, why: str = "") -> bool:
+    """The sign-in windows' errand is over (every step cleared, or the owner's "quiet now"): the quiet hours whole
+    again — the processes ask for their own stop. True when a "signin now" was ended."""
+    try:
+        o = json.loads(db.kv_get(OVERRIDE) or "null")
+    except ValueError:
+        o = None
+    if not isinstance(o, dict) or o.get("mode") != SIGNIN:
+        return False
+    db.conn.execute("DELETE FROM kv WHERE key=?", (OVERRIDE,))
+    db.log(None, "quiet_override", {"mode": "signin_ended", "why": str(why)[:200]})
+    return True
 
 
 def lifted(now: datetime | None = None, db=None, s=None) -> bool:
@@ -289,7 +325,7 @@ def state(now: datetime | None = None, db=None, s=None) -> str:
     if _override(db, now, q) == POST_NOW and resume_at(now, q=q) is not None:
         return "lifted"
     if current(now, q) is not None:
-        return "quiet"
+        return "signin" if _override(db, now, q) == SIGNIN else "quiet"
     if resume_at(now, q=q) is not None:
         return "closing"
     return "open"

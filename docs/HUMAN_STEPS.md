@@ -17,23 +17,47 @@ Exactly these:
 Everything else the agent decides by itself.
 
 ## When one comes
-1. The private chat gets ONE message with a screenshot of the page, for example:
-   > 🔐 Vinted wants a person — a CAPTCHA (screenshot). 1 minute: connect to the Mac's screen (Screen Sharing,
-   > 100.109.116.57), reply **show**, solve it in the window that comes up, and that's it. Depop and Poshmark keep
-   > posting meanwhile.
+1. The private chat gets ONE message with a screenshot of the page and two buttons, **[🖥 Show on the Mac] [Later]**,
+   for example:
+   > 🔐 Vinted wants you to sign in (screenshot), since 6:09 PM. Nothing is on the Mac's screen until you tap Show.
+   > Held up there: 1 take-down (sold elsewhere — still for sale there), 3 items waiting to post. Connect to the Mac's
+   > screen (Screen Sharing, 100.109.116.57), tap Show (or reply show) and type the password or code yourself on the
+   > Mac's screen — the agent never types it. Depop and Poshmark keep posting meanwhile.
 
-   For a sign-in or a code: "Vinted wants you to sign in — reply **show** and type the password or code yourself on
-   the Mac's screen."
+   **Nothing is on the Mac's screen until you tap Show** (WO69: on 2026-11-26 the owner looked at the Mac and found no
+   window — that is by design: the agent's windows stay out of her way until asked for).
 2. Connect to the Mac's screen (VNC viewer → `100.109.116.57`, see the setup below).
-3. Reply **show** in the private chat: that one window comes to the front on the Mac, titled "Vinted — human step".
-4. Solve it / type the password or code yourself. That's all — the agent checks the page every 10 seconds and says
-   "✅ Vinted back — posting resumed" when it clears. ("done" is accepted, never needed.)
-5. **later** snoozes the reminder for 12 hours. Otherwise a reminder comes every 12 hours while it waits, and once at
-   2:05 PM after the quiet hours — never more.
+3. Tap **Show on the Mac** (or reply **show**): every site waiting comes up on the Mac's screen at once — full size,
+   or side by side when two wait — each in its own browser, titled "Vinted — sign in here" / "Poshmark — sign in
+   here". A page that was lost (a restart, the quiet hours) is opened fresh at the site's sign-in.
+4. Within about a minute ONE reply says what is really on the screen, with a picture: "✓ Poshmark and Vinted are open
+   on the Mac's screen now, side by side — sign in on both." — or plainly why not (the Mac's lid is closed, its
+   screen is locked, the quiet hours, a window that didn't come up: tap Show again).
+5. Type the password or code yourself (codes go to your email or phone). That's all — the agent checks the pages and
+   says "✅ Vinted back — posting resumed" per site; the site's backlog then goes first-things-first (take-downs,
+   then new listings and price drops) and ONE line says when it is through. ("done" is accepted, never needed.)
+6. **Later** snoozes the reminders for 12 hours. Otherwise ONE reminder (naming every site waiting and what each holds
+   up, with the same buttons) comes every 12 hours, and once at 2:05 PM after the quiet hours — never more.
 
 The page is held meanwhile: the agent's Chrome doesn't quit or tidy it away, and every other site keeps posting.
-**The quiet hours win:** from 8:30 AM to 2:00 PM the agent's Chrome is closed and the step waits until 2:00 PM (unless
-she says "post now").
+
+**In the quiet hours** (8:30 AM – 2:00 PM) nothing of the agent runs on the Mac. Tap Show anyway: within 2 minutes the
+answer comes — "Quiet hours until 2:00 PM. Reply **signin now** to open just the sign-in windows now (nothing else
+runs), or I'll open them at 2:00 PM." — with a **[🔑 Sign in now]** button. "signin now" starts only Poshmark's and the
+agent Chrome's sign-in windows (no posting, no sweeps, no other message); once every sign-in is done they close again
+until 2:00 PM (after 30 minutes without a sign-in too). "quiet now" closes them at once.
+
+**When Google Chrome updates itself, the agent's browsers may be signed out** (WO69, live: Chrome 157 → 158 on Sun
+Nov 23 5:39 PM; at each agent browser's first start under 158 Chrome couldn't decrypt what it had stored and dropped
+every cookie — Vinted and Depop signed out Sun 5:49 PM, Poshmark Wed 5:45 PM). The step's message then says "Likely
+cause: Google Chrome updated itself …" — tap Show and sign in, that's all. Likewise after changing a site's password
+(it signs out every other device, the agent's two browsers included).
+
+**When the Thrift Chrome loses the agent's extension** (live Wed Nov 25: Chrome rebuilt its extension list without
+it), Depop and Vinted can't post or show a sign-in; the private chat says so ("🧩 The Thrift Chrome lost the agent's
+extension …", also the answer to Show and `thrift doctor`). One step on the Mac: open the Thrift Chrome (its Dock
+icon, ⌘N) → `chrome://extensions` → **Developer mode** on → **Load unpacked** → ⌘⇧G → `~/thrift-agent/ext` → Select.
+Its saved token comes back with it (same folder, same id); the agent sees it within a minute.
 
 ## The one-time setup
 

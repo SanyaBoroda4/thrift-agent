@@ -605,7 +605,8 @@ def test_a_stop_page_stops_the_site_with_its_own_line(tmp_path, selectors, page,
     group, ops, photos = [], [], []
     monkeypatch.setattr(notify, "group", group.append)
     monkeypatch.setattr(notify, "say", ops.append)
-    monkeypatch.setattr(notify, "ops_photo", lambda path, caption: photos.append((path, caption)))
+    monkeypatch.setattr(notify, "ops", lambda text, **k: ops.append(text) or True)       # WO69: lines with buttons
+    monkeypatch.setattr(notify, "ops_photo", lambda path, caption, **k: photos.append((path, caption)))
     crosslist.block(db, "vinted", str(e.value), e.value.page, e.value.shot)
     if page == "block":
         assert group == [line] and photos[0][1].startswith("⛔ Vinted paused")   # WO51 (with the page's picture now)

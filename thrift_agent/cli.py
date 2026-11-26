@@ -379,6 +379,11 @@ def _telegram_iteration(s, db, bot, state: dict) -> None:
         return
     _safe_poll(s, db, bot, int(s.get("telegram.poll_timeout", 25)))
     _safe_pump(s, db)
+    try:                                                   # WO69: a "show" the poster never answered: answered here
+        from thrift_agent import humansteps
+        humansteps.overdue_show(db, s=s)
+    except Exception as e:  # noqa: BLE001
+        db.log(None, "error", f"overdue show: {type(e).__name__}: {e}")
     if started := alerts.scan_stuck(db):                   # the main thread waits on macOS's permission prompt
         alerts.inbox_trouble(db, f"inbox scan stuck since {started}", since=started)
     if (why := alerts.watcher_stalled(db)) and power.lid_closed() is not True:   # WO42: the watcher's heartbeat

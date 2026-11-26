@@ -364,6 +364,25 @@ ALLOWED = [
                       "reply show — or later", "captcha"),
     ("humansteps.py", "for 12 hours — it still waits; reply show when you're at a screen.", "captcha"),
     ("humansteps.py", " · reply show in the private chat", "record"),
+    # WO69: the same two waits, said plainly — nothing is on the Mac's screen until Show (a button too); the answers to
+    # her "show" (the quiet hours, the lid, the poster, a window that didn't come up) and "later" / "done"
+    ("humansteps.py", " Nothing is on the Mac's screen until you tap Show.", "sign-in"),
+    ("humansteps.py", "wants you to sign in{…}, since {…}.{…}{…}{…} Connect to the Mac's screen (Screen Sharing, {…}), "
+                      "tap Show (or reply show) and type the ", "sign-in"),
+    ("humansteps.py", "wants a person — {…}{…}, since {…}.{…}{…}{…} 1 minute: connect to the Mac's screen (Screen "
+                      "Sharing, {…}), tap Show (or reply show)", "captcha"),
+    ("humansteps.py", "still wants a person — {…}, since {…}.{…}{…} Connect to the Mac's screen (Screen Sharing, {…}) "
+                      "and tap Show (or reply ", "captcha"),
+    ("humansteps.py", "still want a person — {…}.{…}{…} Connect to the Mac's screen (Screen Sharing, {…}) and tap Show "
+                      "(or reply show)", "captcha"),
+    ("humansteps.py", "still wait{…}. Tap Show at {…} (or reply signin now to open them again).", "sign-in"),
+    ("humansteps.py", "Reply signin now to open just the sign-in windows now (nothing else runs)", "answer"),
+    ("humansteps.py", "The Mac's lid is closed, so nothing can come up on its screen.", "answer"),
+    ("humansteps.py", "The Mac's poster isn't running right now, so the sign-in windows can't be opened", "answer"),
+    ("humansteps.py", "for 12 hours — {…}; tap Show (or reply show) when you're at a screen.", "answer"),
+    ("humansteps.py", "couldn't open its sign-in window ({…}) — tap Show again in a minute.", "answer"),
+    ("humansteps.py", "couldn't open its sign-in window — {…}; then tap Show again.", "answer"),
+    ("quietctl.py", "is looked at again at {…} (or tap Sign in now).", "answer"),
     # corrections — shown with a decision made, never awaited
     ("approve.py", "To change: reply size … · brand …", "correction"),
     ("approve.py", " — my best reading; reply 'size …' to change it", "correction"),

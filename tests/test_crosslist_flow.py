@@ -188,8 +188,9 @@ def loop(monkeypatch, driver, verified_selectors):
     monkeypatch.setattr(notify, "group", lambda text: said.group.append(text))
     monkeypatch.setattr(notify, "group_photo", lambda path, caption: said.group.append(caption))
     monkeypatch.setattr(notify, "say", lambda text: said.ops.append(text))
-    monkeypatch.setattr(notify, "photo", lambda path, caption: said.ops.append(caption))
-    monkeypatch.setattr(notify, "ops_photo", lambda path, caption: said.ops.append(caption))
+    monkeypatch.setattr(notify, "photo", lambda path, caption, **k: said.ops.append(caption))
+    monkeypatch.setattr(notify, "ops_photo", lambda path, caption, **k: said.ops.append(caption))
+    monkeypatch.setattr(notify, "ops", lambda text, **k: said.ops.append(text) or True)   # WO69: buttons
     monkeypatch.setattr("thrift_agent.catalogs.refresh.due", lambda s, db, mp, now=None: False)
 
     def run(s, db, posters):
@@ -662,8 +663,9 @@ def quiet(monkeypatch):
     monkeypatch.setattr(notify, "group", lambda text: said.group.append(text))
     monkeypatch.setattr(notify, "group_photo", lambda path, caption: said.group.append(caption))
     monkeypatch.setattr(notify, "say", lambda text: said.ops.append(text))
-    monkeypatch.setattr(notify, "photo", lambda path, caption: said.ops.append(caption))
-    monkeypatch.setattr(notify, "ops_photo", lambda path, caption: said.ops.append(caption))
+    monkeypatch.setattr(notify, "photo", lambda path, caption, **k: said.ops.append(caption))
+    monkeypatch.setattr(notify, "ops_photo", lambda path, caption, **k: said.ops.append(caption))
+    monkeypatch.setattr(notify, "ops", lambda text, **k: said.ops.append(text) or True)   # WO69: buttons
     return said
 
 

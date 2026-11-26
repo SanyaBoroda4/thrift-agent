@@ -230,11 +230,22 @@ async def open_bridge(s: Settings, db: DB | None, ps: dict, watch: bool = True, 
         logged = bridge_mod.ext_event_logger(db)               # WO54: the extension's own events (the tidy) recorded
 
         def on_ext_event(ev: dict) -> None:      # WO56: a human step's held page, read every 10 s; a check that passed
+            ev = step_picture(s, ev)             # WO69: a shown window's picture to a file (never into the events)
             logged(ev)
             humansteps.on_ext_event(db, ev)
+
+        def shows() -> list:                     # WO56: the owner's "show" — WO69: each window's place on the screen,
+            humansteps.confirm_show(db)          #   and the one answer's time-out (checked every 15 s by the watch)
+            out = []
+            for mp in humansteps.take_show(db, list(ext)):
+                if extension_missing(s):         # WO69 §2.6: nothing could show it — the answer says what to do
+                    humansteps.show_result(db, mp, ok=False, why=humansteps.EXT_MISSING_WHY)
+                else:
+                    out.append((mp, *humansteps.slot(db, mp)))
+            return out
         b.on_ext_event = on_ext_event
         b.steps_source = lambda: humansteps.for_bridge(db)                    # WO56: the steps its Chrome holds
-        b.shows_source = lambda: humansteps.take_show(db, list(ext))          # ... and the owner's "show"
+        b.shows_source = shows
         try:
             b.shots_dir = s.path("failed") / "shots"                          # ... a stop page's picture, for its message
         except KeyError:                                                      # (settings without one: a test's, the CLI's)
@@ -256,7 +267,8 @@ async def open_bridge(s: Settings, db: DB | None, ps: dict, watch: bool = True, 
     def say(text: str) -> None:                  # once a window
         if db.kv_get(EXT_MISSING_SAID) != crosslist.window(db):
             db.kv_set(EXT_MISSING_SAID, crosslist.window(db))
-            notify.say(text)
+            # WO69 §2.6: when Chrome dropped the extension (its own registry says so), the line says exactly that
+            notify.say(humansteps.EXT_MISSING_LINE if extension_missing(s) else text)
 
     def start_chrome() -> None:                  # work waited 2 min for an extension that didn't come: asked again
         out = start_thrift_chrome(s)
@@ -276,6 +288,25 @@ async def open_bridge(s: Settings, db: DB | None, ps: dict, watch: bool = True, 
                                        say=say, state=state, restart_chrome=restart_chrome,
                                        quit_chrome=lambda why: quit_thrift_chrome(s), squeeze=squeeze))
     return b, task
+
+
+def step_picture(s: Settings, ev: dict) -> dict:
+    """WO69: the extension's `step_shown` carries its window's picture (image_b64, a JPEG): written beside the
+    evidence, the event keeps only its path. Any other event as it is."""
+    if ev.get("event") != "step_shown" or not ev.get("image_b64"):
+        return ev
+    out = {k: v for k, v in ev.items() if k != "image_b64"}
+    try:
+        import base64
+        d = s.path("failed") / "shots"
+        d.mkdir(parents=True, exist_ok=True)
+        ext = "png" if str(ev.get("image_type") or "") == "png" else "jpg"
+        path = d / f"{str(ev.get('site') or 'site')[:10]}-human-step-{datetime.now():%Y%m%d-%H%M%S}.{ext}"
+        path.write_bytes(base64.b64decode(str(ev["image_b64"])))
+        out["shot"] = str(path)
+    except Exception as e:  # noqa: BLE001 — the answer goes without its picture
+        out["shot_error"] = f"{type(e).__name__}: {e}"[:120]
+    return out
 
 
 def chrome_changed(db: DB, b, sites: list[str], kind: str, detail: dict) -> None:
@@ -305,6 +336,15 @@ def closed_line(db: DB, which: str, text: str, every: float = 6 * 3600) -> bool:
     db.kv_set(CLOSED_SAID, json.dumps(said))
     notify.say(text)
     return True
+
+
+def extension_missing(s: Settings) -> bool:
+    """WO69 §2.6: the Thrift Chrome's own extension registry no longer holds the agent's extension (live 2026-11-25:
+    Chrome rebuilt its extension list and dropped it). The Mac only; unknown counts as not missing."""
+    if not s.is_prod or sys.platform != "darwin":
+        return False
+    from thrift_agent import humansteps
+    return humansteps.extension_installed() is False
 
 
 def thrift_chrome_running() -> bool | None:

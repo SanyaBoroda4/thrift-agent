@@ -561,12 +561,12 @@ def _code(name: str) -> str:
     return "\n".join(line for line in _read(name).splitlines() if not line.lstrip().startswith("#"))
 
 
-def test_the_calendar_job_runs_the_tick_every_10_minutes_and_at_load():
+def test_the_calendar_job_runs_the_tick_every_2_minutes_and_at_load():      # WO69: was every 10
     job = plistlib.loads(_read("com.thriftagent.quiet.plist").replace("__HOME__", "/Users/x").encode())
     assert job["Label"] == "com.thriftagent.quiet"
     assert job["ProgramArguments"] == ["/bin/bash", "/Users/x/thrift-agent/deploy/quiet.sh", "tick"]
     assert job["RunAtLoad"] is True and "KeepAlive" not in job
-    assert job["StartCalendarInterval"] == [{"Minute": m} for m in (0, 10, 20, 30, 40, 50)]
+    assert job["StartCalendarInterval"] == [{"Minute": m} for m in range(0, 60, 2)]
     assert job["ProcessType"] == "Background"
 
 

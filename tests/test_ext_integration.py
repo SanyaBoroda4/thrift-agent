@@ -657,3 +657,59 @@ def test_the_order_sweep_waits_for_the_sites_listing_reads_in_its_own_window_and
     order_pages = [u for u in site.urls if "/my_orders" in u]
     form_pages = [i for i, u in enumerate(site.urls) if u.endswith("/items/new")]
     assert order_pages and form_pages and site.urls.index(order_pages[0]) > form_pages[0]   # the listing went first
+
+
+def test_wo69_show_with_the_held_page_gone_opens_the_sign_in_fresh_sized_titled_and_reports_back(tmp_path):
+    """WO69 (live 2026-11-26: the owner found no window on the Mac): the bridge's "show" for a step whose page is gone
+    (the Thrift Chrome was quit for the quiet hours) opens the site's page fresh in a window of its own, sized to its
+    place on the screen (here the right half: two sites side by side), titled "<Site> — sign in here", and reports
+    what it shows — focused or not, its state, its picture — for the owner's one answer."""
+    site = Site(vinted=LOGIN)
+    events = []
+
+    async def go():
+        b, pw, ctx, sw = await session(tmp_path, site)
+        try:
+            assert await connected(b)
+            b.steps_source = lambda: {"vinted": {"label": "Vinted — sign in here", "kind": "login",
+                                                 "since": "2026-11-25T23:09:00+00:00"}}
+            b.on_ext_event = events.append
+            b.sync_steps()
+            assert b.show("vinted", 1, 2)
+            for _ in range(300):
+                if any(e.get("event") == "step_shown" for e in events):
+                    break
+                await asyncio.sleep(0.1)
+            for _ in range(150):                    # its title: at once, or with the next 10-second reading
+                titles = await sw.evaluate("""async () => (await chrome.tabs.query({})).map((t) => t.title || "")""")
+                if any("Vinted — sign in here" in t for t in titles):
+                    break
+                await asyncio.sleep(0.1)
+            wins = await sw.evaluate("""async () => {
+              const ws = await chrome.windows.getAll({ populate: true });
+              return ws.map((w) => ({ left: w.left, width: w.width, state: w.state,
+                                      tabs: w.tabs.map((t) => ({ url: t.url, title: t.title })) }));
+            }""")
+            screen = await sw.evaluate("""async () => {   // the screen's area as Chrome's window manager has it
+              const w = await chrome.windows.create({ url: "about:blank", focused: false, state: "normal" });
+              await chrome.windows.update(w.id, { state: "maximized" });
+              await new Promise((r) => setTimeout(r, 800));
+              const m = await chrome.windows.get(w.id);
+              await chrome.windows.remove(w.id);
+              return [m.left || 0, m.width];
+            }""")
+            return wins, screen
+        finally:
+            await close(b, pw, ctx)
+    wins, screen = asyncio.run(go())
+    shown = [e for e in events if e.get("event") == "step_shown"]
+    assert shown and "error" not in shown[0], shown
+    ev = shown[0]
+    assert ev["site"] == "vinted" and ev["fresh"] is True and "focused" in ev and ev["image_type"] == "jpeg"
+    mine = [w for w in wins if any("vinted.com" in (t["url"] or "") for t in w["tabs"])]
+    assert len(mine) == 1                                              # a window of its own
+    assert any("Vinted — sign in here" in (t["title"] or "") for t in mine[0]["tabs"]), (mine, shown)   # titled
+    assert mine[0]["state"] == "normal", mine
+    half = screen[1] // 2                     # the right half of the screen's area (Chromium's minimum width aside)
+    assert abs(mine[0]["left"] - (screen[0] + half)) <= 16 and half - 16 <= mine[0]["width"] <= max(half, 520) + 16
+    assert site.clicks == []                                           # nothing pressed on the page
