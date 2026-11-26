@@ -141,6 +141,10 @@ const flush = async (n = 20) => { for (let i = 0; i < n; i++) await new Promise(
 
 async function connected(x) {
   await flush();
+  // WO70: on a loaded machine the worker opens its socket a little later (its files' hash first, a real timer):
+  // waited for (5 s at most) instead of read at once (live 2026-11-26, the full run: "Cannot set properties of
+  // undefined (setting 'readyState')")
+  for (let i = 0; i < 100 && !x.sockets.length; i++) await new Promise((r) => setTimeout(r, 50));
   const sock = x.sockets.at(-1);
   sock.readyState = 1;
   sock.onopen();
@@ -459,6 +463,11 @@ test("WO56b: at a Chrome start the hello carries THIS load's hash, never the las
   try {
     await x.chrome.runtime.onStartup.fire();
     await flush(40);
+    // WO70: the hash is real async work (fetch + crypto.subtle): waited for, not read after a fixed number of ticks
+    // (a loaded machine needs more than 40 — the full run of 2026-11-26)
+    for (let i = 0; i < 100 && x.stores.local.loaded_hash === "the-last-session"; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
     const mine = x.stores.local.loaded_hash;
     assert.notEqual(mine, "the-last-session", "this load's hash, recorded before anything asks for it");
     const sock = x.sockets.at(-1);
