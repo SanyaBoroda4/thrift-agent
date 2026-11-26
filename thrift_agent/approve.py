@@ -334,6 +334,8 @@ def queue(db: DB, lane: str | None = "real") -> list[tuple[str, str]]:
         if lane is not None and ("test" if b["test"] else "real") != lane:
             continue
         since = b["created_at"]
+        if b["status"] == "new" and db.kv_get(f"retry:{b['id']}") is not None:
+            since = "9999"                            # WO70: its model call to be tried again later — behind the rest
         if b["status"] == "regroup" and sheet_waited(db, b["id"]):
             since = "9999"                            # WO70: an unanswered photo sheet waits behind everything else
         entries.append(((since, b["n"], -1, b["id"]), kinds[b["status"]], b["id"]))
@@ -347,7 +349,10 @@ def queue(db: DB, lane: str | None = "real") -> list[tuple[str, str]]:
     for r in rows:
         if lane is not None and ("test" if r["test"] else "real") != lane:
             continue
-        entries.append(((r["deferred_at"] or r["since"], r["n"], r["seq"], r["id"]),
+        since = r["deferred_at"] or r["since"]
+        if r["status"] == "new" and db.kv_get(f"retry:{r['id']}") is not None:
+            since = "9999"                            # WO70: waiting to be tried again — never holds the cards behind
+        entries.append(((since, r["n"], r["seq"], r["id"]),
                         _item_kind(r["status"], loads(r["gate"]) or {}), r["id"]))
     return [(kind, ref) for _, kind, ref in sorted(entries)]
 

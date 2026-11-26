@@ -155,3 +155,68 @@ def test_the_heartbeat_carries_what_the_stall_nets_need(db):
     assert facts["memory"]["waiting"] == ["poshmark"]
     assert facts["ext"] == {"link": None, "installed": None}           # unknown off the Mac: never an alarm
     assert "deploy" not in facts and "battery" not in facts            # nothing read from this machine in a test
+
+
+# ---------------------------------------------------------------- the model's API away: tried again, never lost
+
+class Overloaded(Exception):
+    status_code = 529
+
+
+def test_a_share_the_models_api_refused_is_tried_again_later_never_failed_for_good(db, monkeypatch):
+    said = []
+    monkeypatch.setattr(cli.notify, "say", said.append)
+    monkeypatch.setattr(cli.alerts, "once", lambda db_, text: said.append(text))
+    bid = db.add_batch("/x/share", 6)
+    t0 = 1_800_000_000.0
+    monkeypatch.setattr(cli.time, "time", lambda: t0)
+
+    def boom():
+        raise Overloaded("Error code: 529 — overloaded")
+    cli._guard(db, bid, boom, lambda: db.set_batch(bid, status="failed"))
+    assert db.batch(bid)["status"] == "new" and said == []              # not failed, nothing said
+    assert cli.waiting_retry(db, bid, t0 + 60) and not cli.waiting_retry(db, bid, t0 + cli.RETRY_WAITS[0] + 1)
+    for n in range(1, len(cli.RETRY_WAITS)):                              # the next tries fail too
+        cli._guard(db, bid, boom, lambda: db.set_batch(bid, status="failed"))
+    assert db.batch(bid)["status"] == "new"
+    cli._guard(db, bid, boom, lambda: db.set_batch(bid, status="failed"))  # its tries spent: set aside, said once
+    assert db.batch(bid)["status"] == "failed"
+    assert any("couldn't be processed after 5 tries" in x for x in said)
+
+
+def test_a_retried_share_waits_behind_the_others_and_a_real_bug_still_fails_at_once(db, monkeypatch):
+    monkeypatch.setattr(cli.alerts, "once", lambda db_, text: None)
+    a, b = db.add_batch("/x/a", 6), db.add_batch("/x/b", 6)
+    cli._guard(db, a, lambda: (_ for _ in ()).throw(Overloaded("529")), lambda: db.set_batch(a, status="failed"))
+    assert [ref for _, ref in approve.processing_order(db)] == [b, a]   # the waiting one never holds the next
+    cli._guard(db, b, lambda: (_ for _ in ()).throw(KeyError("a bug")), lambda: db.set_batch(b, status="failed"))
+    assert db.batch(b)["status"] == "failed"                            # a bug isn't retried blindly
+    assert cli.transient(type("APIConnectionError", (Exception,), {})()) and not cli.transient(ValueError("x"))
+
+
+# ---------------------------------------------------------------- WO69's quiet logic, asked by WO70 §2
+
+def _ny(h, mi=0, d=26):
+    from zoneinfo import ZoneInfo
+    return datetime(2026, 11, d, h, mi, tzinfo=ZoneInfo("America/New_York")).astimezone(timezone.utc)
+
+
+@pytest.mark.quiet_on
+def test_signin_ends_with_the_quiet_window_at_2_pm_at_the_latest(db):
+    from thrift_agent import quiet, quietctl
+    quiet.set_signin(db, _ny(10, 40))
+    assert quiet.state(_ny(13, 59), db) == "signin" and quietctl.decide(_ny(13, 59), db, stopped=True) == "signin"
+    assert quiet.state(_ny(14, 0), db) == "open" and not quiet.signin(_ny(14, 0), db)
+    assert quietctl.decide(_ny(14, 0), db, stopped=True) == "start"          # 2:00 PM starts everything as always
+
+
+@pytest.mark.quiet_on
+def test_post_now_holds_until_midnight_and_the_tick_never_stops_a_poster_outside_the_quiet_hours(db):
+    from thrift_agent import quiet, quietctl
+    quiet.set_post_now(db, _ny(11, 40))
+    for h, mi in ((11, 41), (13, 59), (14, 2), (20, 0), (23, 59)):
+        assert quiet.state(_ny(h, mi), db) in ("lifted", "open")
+        assert quietctl.decide(_ny(h, mi), db) == "none"                     # never "stop" on a lifted day
+    assert quiet.state(_ny(8, 31, d=27), db) == "quiet"                      # the next day's window is quiet again
+    for h in (14, 16, 19, 22, 2, 7):                                         # an ordinary day, outside the window
+        assert quietctl.decide(_ny(h, d=28), db) in ("none", "start")

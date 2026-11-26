@@ -58,7 +58,8 @@ def _tick(s, db) -> int:
     reprocessing by an answer jumps ahead of the rest. Each is taken once per tick."""
     n = _scan_inbox(s, db)
     done: set[tuple[str, str]] = set()
-    while job := next((j for j in approve.processing_order(db) if j not in done), None):
+    while job := next((j for j in approve.processing_order(db) if j not in done and not waiting_retry(db, j[1])),
+                      None):
         done.add(job)
         kind, ref = job
         started = time.monotonic()                       # the Mac's clock that stops while it sleeps
@@ -192,11 +193,61 @@ def _guard(db, ref, fn, on_fail, slept=None) -> None:
         if alerts.icloud_busy(e):
             alerts.busy(db, ref, f"{type(e).__name__}: {e}")
             return
+        if transient(e) and retry_later(db, ref, f"{type(e).__name__}: {e}"):
+            return                                       # WO70: the model's API or the network away — tried again later
         on_fail()
         db.log(ref, "error", traceback.format_exc())
         alerts.once(db, f"❌ {ref}: {type(e).__name__}: {e}")
         return
     alerts.not_busy(db, ref)
+    retried(db, ref)
+
+
+RETRY_WAITS = (600, 1800, 3600, 7200)    # WO70: a share / item the model's API couldn't take: tried again these later
+RETRY_KEY = "retry:"                     # kv per ref: {"n", "next", "error", "first"}
+_TRANSIENT = ("APIConnectionError", "APITimeoutError", "RateLimitError", "InternalServerError", "OverloadedError",
+              "ServiceUnavailableError", "ConnectError", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout",
+              "RemoteProtocolError", "ReadError", "TimeoutError")
+_TRANSIENT_STATUS = (408, 409, 429, 500, 502, 503, 504, 529)
+
+
+def transient(e: BaseException) -> bool:
+    """An error that passes by itself: the model's API overloaded / rate-limited / down, the network away (WO70: a
+    share failed by one of those used to stay failed for good — "failed batches never retry by themselves")."""
+    if type(e).__name__ in _TRANSIENT:
+        return True
+    status = getattr(e, "status_code", None)
+    return isinstance(status, int) and status in _TRANSIENT_STATUS
+
+
+def retry_later(db, ref: str, error: str, now: float | None = None) -> bool:
+    """Leave `ref` as it is (still 'new') and take it again RETRY_WAITS later — up to len(RETRY_WAITS) times; False
+    when its tries are spent (the caller marks it failed: the one private line). Its wait sorts it behind the other
+    shares (`waiting_retry`): it never holds their cards."""
+    t = time.time() if now is None else now
+    st = loads(db.kv_get(RETRY_KEY + ref)) or {}
+    n = int(st.get("n") or 0)
+    if n >= len(RETRY_WAITS):
+        db.conn.execute("DELETE FROM kv WHERE key=?", (RETRY_KEY + ref,))
+        notify.say(f"❌ {ref} couldn't be processed after {n + 1} tries over {sum(RETRY_WAITS) / 3600:.1f} hours — the "
+                   f"model's API kept failing ({error[:160]}). It's set aside; `thrift requeue {ref}` takes it again.")
+        return False
+    db.kv_set(RETRY_KEY + ref, json.dumps({"n": n + 1, "next": t + RETRY_WAITS[n], "error": error[:300],
+                                           "first": st.get("first") or t}))
+    db.log(ref, "retry_later", {"try": n + 1, "in_s": RETRY_WAITS[n], "error": error[:300]})
+    return True
+
+
+def retried(db, ref: str) -> None:
+    """It went through: its retry record (if any) goes."""
+    if db.kv_get(RETRY_KEY + ref) is not None:
+        db.conn.execute("DELETE FROM kv WHERE key=?", (RETRY_KEY + ref,))
+        db.log(ref, "retry_done", None)
+
+
+def waiting_retry(db, ref: str, now: float | None = None) -> bool:
+    st = loads(db.kv_get(RETRY_KEY + ref)) or {}
+    return bool(st) and (time.time() if now is None else now) < float(st.get("next") or 0)
 
 
 def _tick_unless_worker(s, db) -> None:
