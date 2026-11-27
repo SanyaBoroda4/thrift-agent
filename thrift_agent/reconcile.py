@@ -63,7 +63,9 @@ def _ours(db: DB) -> list[dict]:
         if row is not None and (row["status"] == "posting" or state is not None or (
                 row["status"] == "failed" and str(row["error"] or "").startswith(crosslist.UNCONFIRMED))):
             clicked = postcheck.clicked_of(state, row)               # a click happened: only then "after our click"
-        out.append({"id": it["id"], "title": posh["title"], "price": it["owner_price"] or posh.get("price"),
+        from thrift_agent import relistcycle     # WO71: a 30-day relist on its way went up at HER price on Poshmark
+        out.append({"id": it["id"], "title": posh["title"],
+                    "price": relistcycle.price_for(db, it["id"], "poshmark") or it["owner_price"] or posh.get("price"),
                     "cover": (posh.get("photos") or [None])[0], "row": row, "clicked": clicked})
     return out
 

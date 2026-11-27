@@ -138,7 +138,7 @@ def post_share_fetched(req: func.HttpRequest) -> func.HttpResponse:
 # WO57: eBay, the fourth marketplace (thrift_api/ebay.py). eBay calls the account-deletion endpoint without a key, and
 # its consent redirects the owner's browser to the callback with eBay's own ?code= — which Azure would read as the
 # function key on a keyed route: those are ANONYMOUS (the callback is guarded by its single-use `state`). The link the
-# owner opens (/ebay/oauth/start) and the Mac's two routes keep the key.
+# owner opens (/ebay/oauth/start) and the Mac's routes (the token, the status, WO71's relist check) keep the key.
 
 @app.route(route="ebay/account-deletion", methods=["GET"], auth_level=ANONYMOUS)
 def get_ebay_account_deletion(req: func.HttpRequest) -> func.HttpResponse:
@@ -180,6 +180,13 @@ def get_ebay_token(req: func.HttpRequest) -> func.HttpResponse:
 @app.route(route="ebay/status", methods=["GET"], auth_level=FUNCTION)
 def get_ebay_status(req: func.HttpRequest) -> func.HttpResponse:
     return _respond(req, "/ebay/status")
+
+
+@app.route(route="ebay/relist-check", methods=["GET"], auth_level=FUNCTION)
+def get_ebay_relist_check(req: func.HttpRequest) -> func.HttpResponse:
+    """WO71: the Mac, before it ends one of its own eBay listings for a relist — the open Best Offers on it and the
+    month's free listings used (counts only; the Mac's key, as /ebay/token)."""
+    return _respond(req, "/ebay/relist-check")
 
 
 @app.timer_trigger(schedule="0 */15 * * * *", arg_name="timer", run_on_startup=False, use_monitor=True)

@@ -393,6 +393,15 @@ ALLOWED = [
     ("approve.py", "Reply with the brand, e.g. 'Zella', or 'no brand'", "answer"),
     ("approve.py", "Replies here act on an 'Unmatched sale' message", "answer"),
     ("approve.py", "I can't tell which item that is — reply 'no drop' to the item's own card", "answer"),
+    # WO71: the 30-day relist decides by itself (her own price on each site; a price she lowered by hand goes back
+    # up) and goes on without a word from her — "no relist" / "keep her lower price …" only change what it does
+    ("approve.py", "I can't tell which item that is — reply 'no relist' to the item's own card", "answer"),
+    ("approve.py", "Which item? Reply “keep her lower price” followed by words from its title", "answer"),
+    ("relistcycle.py", "Reply “no relist” to an item's card to keep it out.", "correction"),
+    ("relistcycle.py", "reply “keep her lower price” with the item's name to keep yours", "correction"),
+    # … and the two prices Alex had kept for her (2026-11-27: a card price she had corrected by hand?) — the relist
+    # goes on at her lower price whatever she answers
+    ("relistcycle.py", "Were they corrections? Reply “price <amount>” to the item's card", "correction"),
     ("approve.py", "Poshmark has no {…} under {…} — reply 'category {…} › …' with its name", "answer"),
     ("approve.py", "The sales tracker didn't answer — reply again in a minute", "answer"),
     ("approve.py", "Condition: reply 'condition nwt'", "answer"),

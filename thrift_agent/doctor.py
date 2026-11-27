@@ -175,6 +175,11 @@ def report(s: Settings, db: DB, now: datetime | None = None, api=None,
         out += humansteps.doctor_lines(db, now)
     except Exception as e:  # noqa: BLE001 — a part it can't read says so
         out.append(f"Human steps: unreadable now ({type(e).__name__})")
+    try:                                                           # WO71: the 30-day relist — its switch, who is due
+        from thrift_agent import relistcycle
+        out += relistcycle.doctor_lines(s, db, now)
+    except Exception as e:  # noqa: BLE001 — a part it can't read says so
+        out.append(f"30-day relist: unreadable now ({type(e).__name__})")
     from thrift_agent import jobs
     from thrift_agent import memory as mem
     if tops := mem.top_lines():                                    # WO52 §7: who holds the memory

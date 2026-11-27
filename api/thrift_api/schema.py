@@ -52,7 +52,8 @@ TABLES = (
         price DOUBLE PRECISION, sold_at TEXT, status TEXT NOT NULL, status_text TEXT, seen_json TEXT,
         last_seen TEXT NOT NULL, first_seen TEXT NOT NULL,
         PRIMARY KEY (marketplace, order_id))""",
-    # WO41: the Mac's price drops (one row per item, site and stage auto_1 | auto_2), mirrored by /sync
+    # WO41: the Mac's price drops, mirrored by /sync (one row per item, site and cut: stage auto_1 — WO71: one a
+    # cycle; auto_2 was WO41's second cut, in old rows only; owner: her own price)
     """CREATE TABLE IF NOT EXISTS price_changes (
         id TEXT PRIMARY KEY, item_id TEXT NOT NULL, marketplace TEXT NOT NULL, stage TEXT,
         old_price DOUBLE PRECISION, new_price DOUBLE PRECISION, pct DOUBLE PRECISION, status TEXT, attempts INTEGER,
@@ -85,7 +86,11 @@ COLUMNS = {
               "priced_at": "TEXT"},                                      # WO52 §5: the 2-hour net's clock
     "listings": {"price_live": "DOUBLE PRECISION", "price_read_at": "TEXT",
                  # WO45 §6/§7: the row's reason, the photos sent and the photos the site shows
-                 "error": "TEXT", "photos_sent": "INTEGER", "photos_live": "INTEGER", "photos_read_at": "TEXT"},
+                 "error": "TEXT", "photos_sent": "INTEGER", "photos_live": "INTEGER", "photos_read_at": "TEXT",
+                 # WO71: the listings this row held before (a relist deletes the listing and posts a new one: the row's
+                 # url / listing_id are overwritten) — JSON [{"listing_id", "url", "until"}], kept by /sync (core.sync),
+                 # so a late sale email or order that names the OLD listing still finds its item (match.py)
+                 "former": "TEXT"},
     "sales": {"drops": "INTEGER",               # WO41: the item's price drops made before it sold
               # 2026-11-11 (the owner: every cancelled sale is relisted): wanted | returning | done, why, when
               "relist": "TEXT", "relist_why": "TEXT", "relist_at": "TEXT",

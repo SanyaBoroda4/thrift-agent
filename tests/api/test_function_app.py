@@ -17,7 +17,8 @@ ROUTES = {("POST", "email"), ("POST", "samples"), ("POST", "heartbeat"), ("POST"
           # WO57: eBay
           ("GET", "ebay/account-deletion"), ("POST", "ebay/account-deletion"), ("GET", "ebay/oauth/start"),
           ("GET", "ebay/oauth/callback"), ("GET", "ebay/oauth/declined"), ("GET", "ebay/token"), ("GET", "ebay/status"),
-          ("GET", "ebay/privacy")}
+          ("GET", "ebay/privacy"),
+          ("GET", "ebay/relist-check")}       # WO71: the Mac's question before it ends an eBay listing for a relist
 # WO57: the four routes eBay itself must reach — its account-deletion endpoint (the check and the notices), the two
 # pages its consent sends the owner's browser back to, the privacy page. No other route is open without the function key.
 ANONYMOUS = {("GET", "ebay/account-deletion"), ("POST", "ebay/account-deletion"), ("GET", "ebay/oauth/callback"),

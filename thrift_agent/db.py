@@ -76,6 +76,16 @@ END;
 CREATE TRIGGER IF NOT EXISTS api_dirty_price_upd AFTER UPDATE ON price_changes WHEN NEW.dry = 0 BEGIN
   INSERT OR REPLACE INTO api_dirty VALUES ('price_change', NEW.id, strftime('%Y-%m-%dT%H:%M:%f', 'now'));
 END;
+CREATE TABLE IF NOT EXISTS relist_cycles (
+  item_id TEXT NOT NULL, cycle INTEGER NOT NULL, state TEXT NOT NULL, due_at TEXT, started_at TEXT, done_at TEXT,
+  base_price INTEGER, note TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (item_id, cycle)
+);
+CREATE TABLE IF NOT EXISTS relist_sites (
+  item_id TEXT NOT NULL, marketplace TEXT NOT NULL, cycle INTEGER NOT NULL, state TEXT NOT NULL,
+  old_url TEXT, old_listing_id TEXT, old_posted_at TEXT, old_price REAL, price INTEGER, sku TEXT, why TEXT,
+  skip_until TEXT, tries INTEGER NOT NULL DEFAULT 0, new_url TEXT, deleted_at TEXT, posted_at TEXT, said_at TEXT,
+  updated_at TEXT NOT NULL, PRIMARY KEY (item_id, marketplace, cycle)
+);
 CREATE TABLE IF NOT EXISTS photos (
   id INTEGER PRIMARY KEY AUTOINCREMENT, sha TEXT, capture TEXT, phash TEXT, colors TEXT, name TEXT,
   item_id TEXT, batch_id TEXT, seen_at TEXT NOT NULL
@@ -118,7 +128,8 @@ END;
 #        direct upload are one share): source icloud | azure | both, the photos expected and received, the time of
 #        each step (received → complete → grouped → carded), the outcome (carded | repeat | empty | same_share |
 #        failed | joined) with its reason; synced to thrift-api (its watchdog and the dashboard's Shares panel).
-# price_changes (WO41): one row per item, site and drop stage (auto_1 | auto_2; `dry` rows are the owner's dry runs,
+# price_changes (WO41): one row per item, site and cut (stage auto_1 — WO71: one a cycle; auto_2 was WO41's second,
+#        in old rows only; owner: her own price; `dry` rows are the owner's dry runs,
 #        never synced): pending → saving (the moment before the one Save) → done | unconfirmed (saved, the site's data
 #        not yet showing it: read again before anything else) | failed (3 attempts: the owner is asked) | skipped.
 # outbox: every Telegram message the agent sent that expects a reply (kind batch | condition | kids | item | owner_q),
@@ -138,10 +149,12 @@ MIGRATIONS = {"items": {"cover_hash": "TEXT", "owner_price": "INTEGER", "owner_c
                         "agent_size": "TEXT",            # WO58: the agent's own size for an item no photo shows one
               #                                            for (the card's ⭐) — listed at once; her tap replaces it
                         "all_live_at": "TEXT",           # WO41: the price-drop clock — live on every site since
-                        "drop_stage": "INTEGER",         # WO41: 0, 1, 2 — drops made (never a third)
-                        "last_drop_at": "TEXT",          # WO41: when the last stage started
-                        "next_drop_at": "TEXT",          # WO41: when the next stage is due (none after the second)
+                        "drop_stage": "INTEGER",         # WO71: 0, 1 — the cycle's one cut made (2: WO41's two; 0
+              #                                            again once the item is listed again: a new cycle)
+                        "last_drop_at": "TEXT",          # WO41: when the cut started
+                        "next_drop_at": "TEXT",          # WO71: when the cut is due (none once made, or past day 30)
                         "no_drop": "TEXT",               # WO41: the owner's 'no drop' (when she said it)
+                        "no_relist": "TEXT",             # WO71: the owner's 'no relist' (when she said it)
                         "test": "INTEGER",               # WO45 §2: a test share's item — its card goes to the private
               #                                            chat marked 🧪, the poster refuses it
                         "photos_expected": "INTEGER"},   # WO45 §6: the share's `done N` when the item was made from

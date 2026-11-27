@@ -1280,6 +1280,18 @@ def _route_ops(s: Settings, db: DB, update: dict) -> str:
             return _reply_unconfirmed(s, db, bot, row["ref"], text, mid)
         if row is not None and row["kind"] in ("refused", "skipped"):     # WO39: a refused form — 'retry'
             return _reply_skipped(s, db, bot, row["ref"], text, mid, kind=row["kind"])
+    from thrift_agent import relistcycle
+    if (keep := relistcycle.KEEP_LOWER.match(text)) is not None:        # WO71: a price she lowered by hand stays
+        from thrift_agent import crosslist
+        got = relistcycle.keep_lower(db, keep[1])
+        if isinstance(got, tuple):
+            bot.send_message(f"✓ {got[1]}: your lower price is kept at its 30-day relist "
+                             f"({', '.join(crosslist.LABEL.get(mp, mp) for mp in got[2])})", reply_to=mid)
+            return f"ops: keep lower price {got[0]}"
+        bot.send_message("Which item? Reply “keep her lower price” followed by words from its title — "
+                         + ("several items match those words" if got == "several" else
+                            "no item with a price lowered by hand matches"), reply_to=mid)
+        return "ops: keep lower price (no match)"
     if text.lower().strip(" /!.?") == "doctor":       # WO49: the health check, on the phone
         from thrift_agent import doctor
         bot.send_message(doctor.text(s, db), reply_to=mid)
@@ -1471,6 +1483,8 @@ def _route_message(s: Settings, db: DB, bot: Bot, msg: dict) -> str:
     kind, ref = row["kind"], row["ref"]
     if kind not in ("batch", "regroup") and _no_drop_reply(text):
         return _reply_no_drop(db, bot, ref, mid)
+    if kind not in ("batch", "regroup") and _no_relist_reply(text):     # WO71: out of the 30-day relist
+        return _reply_no_relist(db, bot, ref, mid)
     if kind == "batch":
         return _reply_batch(s, db, bot, ref, text, mid)
     if kind == "regroup":
@@ -1534,6 +1548,26 @@ def _owner_price(s: Settings, db: DB, bot: Bot, iid: str, amount: int, reply_to:
 def _no_drop_reply(text: str) -> bool:
     from thrift_agent import pricedrop
     return bool(pricedrop.NO_DROP.match(text or ""))
+
+
+def _no_relist_reply(text: str) -> bool:
+    from thrift_agent import relistcycle
+    return bool(relistcycle.NO_RELIST.match(text or ""))
+
+
+def _reply_no_relist(db: DB, bot: Bot, ref: str, mid: int | None) -> str:
+    """WO71: 'no relist' replied to an item's card (or any message of the item): it is never deleted and posted
+    again by the 30-day cycle; a relist under way stops for the sites not yet deleted."""
+    from thrift_agent import crosslist, relistcycle
+    iid = crosslist.split_ref(ref)[0]
+    if db.item(iid) is None:
+        bot.send_message("I can't tell which item that is — reply 'no relist' to the item's own card", reply_to=mid)
+        return f"no relist: unknown item {ref}"
+    called_off = relistcycle.exclude(db, iid)
+    bot.send_message(f"✓ No fresh listing for {crosslist.item_name(db, iid)} — its listings stay as they are"
+                     + (f" ({called_off} site{'s' if called_off != 1 else ''} of the relist under way called off)"
+                        if called_off else ""), reply_to=mid)
+    return f"no relist {iid}"
 
 
 def _reply_no_drop(db: DB, bot: Bot, ref: str, mid: int | None) -> str:

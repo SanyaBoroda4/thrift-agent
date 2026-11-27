@@ -131,6 +131,30 @@ async def relist_turn(s: Settings, db: DB, site: str, poster, ctx) -> bool:
         return True
 
 
+async def cycle_turn(s: Settings, db: DB, site: str, poster, ctx, dry: bool) -> bool:
+    """WO71: the site's next step of the 30-day relist (thrift_agent/relistcycle.py) — a practice run that was asked
+    for, a new listing that went live (the old one `relisted`, the card edited), or the next due listing looked at,
+    deleted and put back in line. On an idle turn only (after take-downs, new listings, edits and price drops), with
+    the take-downs' rules: never in the quiet hours, with PAUSE, the lid closed or a sign-in page; never in a dry
+    run."""
+    from thrift_agent import relistcycle
+    if dry or quiet_hold(s, db) or not may_take_down(s, db, site):
+        return False
+    shots = s.path("failed") / "shots"
+    try:
+        if await relistcycle.serve_record(s, db, site, poster, ctx):        # a page read for a reader to be written
+            return True
+        if await relistcycle.serve_practice(s, db, site, poster, ctx, shots=shots):
+            return True
+        return await relistcycle.run_one(s, db, site, poster, ctx, shots=shots)
+    except AccountBlocked as e:
+        crosslist.block(db, site, str(e), e.page, getattr(e, "shot", None))
+        return True
+    except Exception as e:  # noqa: BLE001 — never the worker's end
+        notify.say(f"❌ {crosslist.LABEL.get(site, site)} 30-day relist: {type(e).__name__}: {e}")
+        return True
+
+
 async def listing_edit(s: Settings, db: DB, site: str, poster, ctx, sites: list[str], dry: bool) -> bool:
     """WO43: the site's next due listing edit (a department / category change), before a price drop."""
     from thrift_agent import edits
@@ -829,6 +853,7 @@ async def _poshmark_turn(s, db, ps, ctx, dry, stage, state, awake, failures, mar
     if job is None:
         if (await listing_edit(s, db, "poshmark", ps["poshmark"], ctx, marketplaces, dry)     # edits: any hour
                 or await price_drop(s, db, "poshmark", ps["poshmark"], ctx, marketplaces, dry)  # drops: its own hours
+                or await cycle_turn(s, db, "poshmark", ps["poshmark"], ctx, dry)   # WO71: the 30-day relist
                 or await brand_recheck(s, db, ps["poshmark"], ctx, dry)):     # WO59: a lacking brand, weekly
             return True
         state.idle("poshmark")
@@ -1010,7 +1035,8 @@ async def _cross_turn(s, db, ps, mp, dry, state, awake, takedowns) -> bool:
         job = None                    # WO54 §4: at memory pressure no NEW listing (edits, take-downs go on)
     if job is None:
         if (await listing_edit(s, db, mp, poster, None, list(ps), dry)            # edits: any hour
-                or await price_drop(s, db, mp, poster, None, list(ps), dry)):      # drops: their own hours check
+                or await price_drop(s, db, mp, poster, None, list(ps), dry)        # drops: their own hours check
+                or await cycle_turn(s, db, mp, poster, None, dry)):                # WO71: the 30-day relist
             return True
         state.idle(mp)
         return False
@@ -1125,11 +1151,18 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
                 maybe_announce(s, db, iid)
             if not dry and s.get("price_drop.enabled", True):  # WO41: the stages that fell due; the day's one line
                 if planned is None or time.monotonic() - planned >= PLAN_EVERY:
-                    pricedrop.plan(db)
+                    from thrift_agent import relistcycle as cycle        # WO71: the cut waits for the cycle's switch
+                    pricedrop.plan(db, hold=not cycle.cuts_on(s))
                     planned = time.monotonic()
                     from thrift_agent import jobs
                     jobs.ok(db, "price_drops")                # WO52 §4
+                    if not quiet_hold(s, db):                 # WO71: today's items of the 30-day relist started
+                        from thrift_agent import relistcycle
+                        relistcycle.plan(s, db)
                 pricedrop.announce(s, db)
+                if not quiet_hold(s, db):
+                    from thrift_agent import relistcycle
+                    relistcycle.announce(s, db)               # WO71: the day's ONE "♻️ Fresh listings" line
             if not dry and photocheck.due(db) and not runner._paused(db) and not quiet_hold(s, db):   # WO45 §6, WO54
                 await photocheck.run(s, db, ps)
             if (not dry and isinstance(ps.get("poshmark"), runner.PoshmarkPoster)   # WO53 §7: the closet vs our records

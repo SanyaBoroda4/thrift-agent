@@ -34,6 +34,7 @@
       "Function.get_ebay_privacy.User": "Information",
       "Function.get_ebay_token.User": "Information",
       "Function.get_ebay_status.User": "Information",
+      "Function.get_ebay_relist_check.User": "Information",
       "Function.every_15_min.User": "Information",
       "Function.hourly.User": "Information",
       "Function.every_5_min.User": "Information",

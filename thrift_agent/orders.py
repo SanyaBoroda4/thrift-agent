@@ -176,6 +176,76 @@ async def probe_poshmark(ctx, max_orders: int = 8) -> dict:
     return out
 
 
+LINK_WORDS = frozenset({"sell", "shop", "sales", "offers", "bundles", "likes", "listing", "closet", "seller-hub",
+                        "order", "account", "feed", "create-listing", "edit-listing"})
+
+
+def link_shape(href: str) -> str:
+    """A link as a page probe keeps it: its path's first three parts when they are plain site words (LINK_WORDS), any
+    other part "*" — a closet's name, a buyer's, a listing's words never leave the page."""
+    from urllib.parse import urlsplit
+    parts = [x for x in urlsplit(href).path.split("/") if x]
+    return "/" + "/".join((x if x.lower() in LINK_WORDS else "*") for x in parts[:3]) + ("/…" if len(parts) > 3 else "")
+
+
+STATE_WORDS = frozenset({"status", "state", "type", "kind", "reason"})
+
+
+def shapes_only(obj: object, key: str = "") -> object:
+    """A scrubbed document reduced to its SHAPE for a page recording (WO71): keys, flags, numbers and list lengths
+    stay; a string stays only when its key's last word says what state a thing is in (STATE_WORDS, 40 characters) —
+    any other is "<str>": no title, no id, no handle (`scrub` keeps a "display_…" value: a display handle too)."""
+    if isinstance(obj, dict):
+        return {k: shapes_only(v, str(k)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [shapes_only(v, key) for v in obj]
+    if isinstance(obj, str):
+        words = words_of(key)
+        if obj.startswith("<") and obj.endswith(">"):
+            return obj
+        return mask(obj)[:40] if words and words[-1] in STATE_WORDS else "<str>"
+    return obj
+
+
+async def probe_page(ctx, url: str, wait_ms: int = 3000) -> dict:
+    """WO71: ONE page of Poshmark read in a NEW page of the poster's own browser (never its posting page), nothing
+    clicked — as `probe_poshmark` reads the sold orders: the page's own state and the JSON answers the page itself
+    receives, every document scrubbed (`scrub`: shapes, flags and counts; never a name or a person's words), and the
+    shapes of its links (`link_shape`). Closed after. For recording where a site keeps what the 30-day relist must
+    read before a delete (a buyer's bundle) — `thrift relist-cycle --record`."""
+    page = await ctx.new_page()
+    out: dict = {"site": "poshmark", "read_at": _now(), "captured": []}
+    pending: list[asyncio.Future] = []
+
+    async def grab(resp) -> None:
+        try:
+            if resp.request.resource_type not in ("xhr", "fetch") or "json" not in (resp.headers.get("content-type") or ""):
+                return
+            out["captured"].append({"url": shape(resp.url), "http": resp.status,
+                                    "json": shapes_only(scrub(await resp.json(), max_list=3))})
+        except Exception as e:  # noqa: BLE001 — a body that can't be read is only counted
+            out["captured"].append({"url": shape(resp.url), "error": type(e).__name__})
+
+    page.on("response", lambda resp: pending.append(asyncio.ensure_future(grab(resp))))
+    try:
+        resp = await page.goto(url)
+        await page.wait_for_load_state("domcontentloaded")
+        await page.wait_for_timeout(wait_ms)
+        out.update(url=link_shape(page.url), http=resp.status if resp else None)
+        try:
+            out["state"] = shapes_only(scrub(parse_state(await page.content()), max_list=3))
+        except ValueError as e:
+            out["state_error"] = str(e)
+        links: dict = {}
+        for href in await page.evaluate("() => [...document.querySelectorAll('a[href]')].map((a) => a.href)"):
+            links[link_shape(href)] = links.get(link_shape(href), 0) + 1
+        out["links"] = dict(sorted(links.items())[:200])
+        await asyncio.gather(*pending, return_exceptions=True)
+    finally:
+        await page.close()
+    return out
+
+
 def shape(url: str) -> str:
     """An address as the probe keeps it: host and path (long numbers masked), the query's keys only."""
     from urllib.parse import parse_qsl, urlsplit
@@ -191,14 +261,18 @@ CANDIDATES = {"depop": ["https://webapi.depop.com/presentation/api/v1/receipts/?
               "vinted": ["https://www.vinted.com/api/v2/my_orders?type=sold&status=all&page=1&per_page=20"]}
 
 
-async def probe_extension(poster, url: str, timeout: float = 150, known: list[str] | None = None) -> dict:
+async def probe_extension(poster, url: str, timeout: float = 150, known: list[str] | None = None,
+                          candidates: list[str] | None = None, read_own: bool = False) -> dict:
     """Section 1 on Depop / Vinted: the extension's "orders" job (ext/content/common.js T.orders) in the Thrift
     Chrome's "Orders" window — the page read, nothing clicked: the site's own JSON of the orders (CANDIDATES, scrubbed
     in the page), the order rows as drawn (links, status words), the status words and data-testids it shows. A row's
     title leaves the page only when it is one of `known` (our titles): anything else could be a person's name. {"error",
     "page"} when it couldn't."""
-    ev = await poster._job("orders", {"orders_url": url, "probe": True, "candidates": CANDIDATES.get(poster.name, []),
-                                      "known": known or []}, timeout)
+    job = {"orders_url": url, "probe": True, "known": known or [],
+           "candidates": candidates if candidates is not None else CANDIDATES.get(poster.name, [])}
+    if read_own:                                      # WO71's recording: no address named — the page's own same-site
+        job.pop("candidates")                         # JSON calls are read again instead (scrubbed in the page)
+    ev = await poster._job("orders", job, timeout)
     keep = ("url", "title", "resources", "documents", "status_texts", "testids", "links", "candidates", "rows",
             "message", "page", "stage", "event")
     out = {"site": poster.name, "read_at": _now(), **{k: ev.get(k) for k in keep if k in ev}}

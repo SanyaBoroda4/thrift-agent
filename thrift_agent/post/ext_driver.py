@@ -858,7 +858,12 @@ class ExtensionPoster(Poster):
                 "views": (item or {}).get("view_count"), "conversations": ev.get("conversations"),
                 "inbox_read": ev.get("inbox_read"), "inbox_error": ev.get("inbox_error"),
                 "inbox_keys": ev.get("inbox_keys"),
-                "reserved": bool((item or {}).get("is_reserved")), "hidden": bool((item or {}).get("is_hidden"))}
+                "reserved": bool((item or {}).get("is_reserved")), "hidden": bool((item or {}).get("is_hidden")),
+                # WO71: the listing's own title and state, when its newest conversation was, and how many of them
+                # end on an offer — the 30-day relist's look before any delete
+                "title": (item or {}).get("title"), "closed": bool((item or {}).get("is_closed")),
+                "draft": bool((item or {}).get("is_draft")), "latest": ev.get("conversations_latest"),
+                "offers": ev.get("conversation_offers")}
 
     async def vinted_practice_delete(self, url: str) -> dict:
         """The delete dialog opened on the listing page, recorded, and its Cancel pressed — never the delete."""

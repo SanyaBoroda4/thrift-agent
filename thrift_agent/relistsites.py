@@ -1,0 +1,410 @@
+"""WO71 — each site's side of the 30-day relist (thrift_agent/relistcycle.py): how a listing is LOOKED AT before its
+delete (the site's own data: is it ours, is it sold, is a buyer in the middle of it), how its delete is PRACTISED
+(the dialog opened, its buttons recorded, Cancel pressed) and how it is DELETED (the recorded dialog, pressed once,
+gone by the site's own data). Every press is the site driver's (post/poshmark.py, post/ext_driver.py,
+ebay/poster.py); this file only decides.
+
+A look answers {"state": "live" | "sold" | "gone" | "other", "ours": True | False, "busy": [why…], "unknown":
+[why…], "why", "until"}:
+- `ours` False: the site's listing at our recorded address doesn't show OUR title (another listing, or a title she
+  rewrote) — never deleted, reported once;
+- `busy`: an open offer, reserved / pending, a buyer's conversation in the last 3 days, in a bundle (Poshmark), a
+  Best Offer pending or the month's free listings used up (eBay) — the site is skipped for today (`until`: longer);
+- `unknown`: something that couldn't be read — never taken as "none": skipped for today too.
+
+`unread(db)`: why the site's buyers' interest can't be read AT ALL yet (a reader not recorded on the live site) —
+the cycle then deletes nothing there. Recorded 2026-11-27:
+- Poshmark's PUBLIC listing page carries `active_buyer_offer_count`, `comments` (each with its time and author) and
+  `inventory.status`; a buyer's BUNDLE is not in it (the seller's own pages hold it) — not recorded yet.
+- Vinted: the wardrobe JSON (reserved, hidden, closed, the title) and the inbox (a conversation is matched by the
+  listing's photos; its `updated_at`, and whether its last word names an offer).
+- Depop: its listing page says live / sold / gone, its /manage/ page the SKU (ours: the item's id); its offers and
+  messages are not recorded yet.
+- eBay: thrift-api's `GET /ebay/relist-check` (the Best Offers still open on the listing, the month's listings)."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+from thrift_agent.db import DB, loads
+
+INTEREST = timedelta(days=3)
+CANCEL_WORDS = ("cancel", "no", "keep", "keep listing", "go back", "back", "close", "never mind", "nevermind",
+                "not now")
+READERS = "relist_readers"               # kv: {site: {"at", "what"}} — an interest reader recorded on the live site
+
+
+def _when(value) -> datetime | None:
+    if value in (None, ""):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(float(value), timezone.utc)
+        t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError, OSError):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _fields(listing) -> dict:
+    """The fields the site's form was given for this listing (the row's `fields_json`), {} when none are kept."""
+    try:
+        return loads(listing["fields_json"]) or {}
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {}
+
+
+def recorded(db: DB, site: str) -> dict | None:
+    return (loads(db.kv_get(READERS)) or {}).get(site)
+
+
+def confirm_button(window: dict | None) -> str | None:
+    """The dialog's delete button as the practice run recorded it: the ONE button that isn't a cancel — None when the
+    record shows none or several (never a guess)."""
+    others = [b for b in (window or {}).get("buttons") or [] if b and str(b).strip().lower() not in CANCEL_WORDS]
+    return str(others[0]) if len(others) == 1 else None
+
+
+def practice_ok(window: dict | None, closed: bool, still_live: bool | None) -> tuple[bool, str | None]:
+    """A practice run passed: a dialog with exactly one delete button and a cancel, Cancel pressed and the dialog
+    gone, the listing still live after."""
+    buttons = [str(b) for b in (window or {}).get("buttons") or [] if b]
+    if not buttons:
+        return False, "no dialog came up"
+    if confirm_button(window) is None:
+        return False, f"its buttons aren't one delete and a cancel ({', '.join(buttons)})"
+    if not any(b.strip().lower() in CANCEL_WORDS for b in buttons):
+        return False, f"no cancel among its buttons ({', '.join(buttons)})"
+    if not closed:
+        return False, "Cancel didn't close the dialog"
+    if still_live is False:
+        return False, "the listing isn't live after the practice run"
+    return True, None
+
+
+class Adapter:
+    name = ""
+    needs_practice = True
+
+    def unread(self, db: DB) -> str | None:
+        return None
+
+    async def look(self, s, db, poster, ctx, listing, title: str, now: datetime) -> dict:
+        raise NotImplementedError
+
+    async def practice(self, s, db, poster, ctx, listing, shots) -> dict:
+        raise NotImplementedError
+
+    async def delete(self, s, db, poster, ctx, listing, record: dict, shots) -> dict:
+        raise NotImplementedError
+
+
+# ---------------------------------------------------------------- Poshmark
+
+def posh_details(url: str) -> dict | None:
+    """Poshmark's public listing page: its `listingDetails` (the page's own state) — {"gone": True} on 404 / 410, None
+    when it can't be read."""
+    import httpx
+
+    from thrift_agent import crosslist
+    from thrift_agent.harvest import parse_state
+    try:
+        r = httpx.get(url, headers={"User-Agent": crosslist.UA, "Accept": "text/html"}, timeout=20,
+                      follow_redirects=True, verify=crosslist._tls())
+    except httpx.HTTPError:
+        return None
+    if r.status_code in (404, 410):
+        return {"gone": True}
+    if r.status_code != 200:
+        return None
+    try:
+        d = (parse_state(r.text).get("$_listing_details") or {}).get("listingDetails") or {}
+    except ValueError:
+        return None
+    return d or None
+
+
+def posh_look(d: dict | None, title: str, now: datetime) -> dict:
+    """What Poshmark's own page says of the listing (pure: `d` is `posh_details`' answer)."""
+    from thrift_agent.postcheck import title_key
+    if d is None:
+        return {"state": "other", "why": "Poshmark's page couldn't be read", "unknown": ["its page couldn't be read"]}
+    if d.get("gone"):
+        return {"state": "gone", "why": "Poshmark's page answers 404 (the photo check settles it)"}
+    status = str((d.get("inventory") or {}).get("status") or "").lower()
+    if status in ("sold_out", "sold"):
+        return {"state": "sold"}
+    if status != "available":
+        return {"state": "other", "why": f"Poshmark shows it {status or 'in no state it names'}"}
+    out: dict = {"state": "live", "ours": title_key(d.get("title")) == title_key(title), "busy": [], "unknown": []}
+    if not out["ours"]:
+        out["why"] = f"its title there is “{str(d.get('title'))[:60]}”"
+    offers = d.get("active_buyer_offer_count")
+    if offers is None:
+        offers = (d.get("aggregates") or {}).get("active_buyer_offers")
+    if offers is None:
+        out["unknown"].append("its open offers aren't in Poshmark's data")
+    elif int(offers) > 0:
+        out["busy"].append(f"{int(offers)} open offer{'s' if int(offers) != 1 else ''}")
+    comments = d.get("comments") if isinstance(d.get("comments"), list) else None
+    count = d.get("comment_count")
+    if comments is None or (count and not comments):
+        out["unknown"].append("its comments aren't in Poshmark's data")
+    else:
+        seller = d.get("creator_id")
+        recent = [t for c in comments if isinstance(c, dict) and c.get("creator_id") != seller
+                  and (t := _when(c.get("created_at"))) is not None and now - t < INTEREST]
+        if recent:
+            out["busy"].append(f"a buyer's comment {max(recent).astimezone().strftime('%a %b %d')}")
+    return out
+
+
+class Poshmark(Adapter):
+    name = "poshmark"
+
+    def unread(self, db: DB) -> str | None:
+        if not recorded(db, "poshmark"):
+            return "whether it sits in a buyer's bundle can't be read yet (its seller pages aren't recorded)"
+        return None
+
+    async def look(self, s, db, poster, ctx, listing, title, now):
+        out = posh_look(await asyncio.to_thread(posh_details, listing["url"]), title, now)
+        if out.get("state") == "live" and hasattr(poster, "in_bundle"):
+            held = await poster.in_bundle(ctx, listing["url"])        # True | False | None (unreadable)
+            if held is None:
+                out["unknown"].append("its buyers' bundles couldn't be read")
+            elif held:
+                out["busy"].append("it is in a buyer's bundle")
+        elif out.get("state") == "live":
+            out["unknown"].append("its buyers' bundles can't be read")
+        return out
+
+    async def practice(self, s, db, poster, ctx, listing, shots):
+        got = await poster.delete_listing(ctx, listing["url"], practice=True, shots=shots)
+        live = await asyncio.to_thread(posh_details, listing["url"])
+        still = None if live is None else (not live.get("gone") and
+                                           str((live.get("inventory") or {}).get("status") or "").lower() == "available")
+        if got.get("gone") or still is False:
+            return {"ok": False, "window": got.get("window") or {}, "deleted": True,
+                    "why": "the listing was gone after the practice run", "shot": got.get("shot")}
+        ok, why = practice_ok(got.get("window"), bool(got.get("closed")), still)
+        return {"ok": ok, "why": why or got.get("error"), "window": got.get("window") or {}, "shot": got.get("shot")}
+
+    async def delete(self, s, db, poster, ctx, listing, record, shots):
+        text = confirm_button(record.get("window"))
+        if not text:
+            return {"gone": False, "dialog_differs": True, "error": "no recorded delete button"}
+        got = await poster.delete_listing(ctx, listing["url"], practice=False, expect=record.get("window"),
+                                          confirm_text=text, shots=shots)
+        if got.get("dialog_differs") or not got.get("pressed"):
+            return {"gone": bool(got.get("gone")), "dialog_differs": bool(got.get("dialog_differs")),
+                    "error": got.get("error")}
+        for _ in range(8):                               # Poshmark's public page may lag a moment behind the delete
+            d = await asyncio.to_thread(posh_details, listing["url"])
+            if d is not None and d.get("gone"):
+                return {"gone": True}
+            await asyncio.sleep(8)
+        return {"gone": False, "error": "Delete pressed, but Poshmark's public page still shows the listing"}
+
+
+# ---------------------------------------------------------------- Vinted
+
+def vinted_look(info: dict, title: str | list[str], now: datetime) -> dict:
+    """What Vinted's own data says (pure: `info` is ExtensionPoster.vinted_interest's answer; `title`: ours — the
+    item's title, and the one Vinted's form was given when its rules made that another)."""
+    from thrift_agent.post.ext_driver import same_title
+    if info.get("gone"):
+        return {"state": "gone", "why": "it isn't in Vinted's own list (the photo check settles it)"}
+    if info.get("closed"):
+        return {"state": "sold"}
+    if info.get("hidden") or info.get("draft"):
+        return {"state": "other", "why": "Vinted shows it hidden"}
+    out: dict = {"state": "live", "ours": True, "busy": [], "unknown": []}
+    titles = [t for t in ([title] if isinstance(title, str) else title) if t]
+    if info.get("title") is not None and not any(same_title(info.get("title"), t) for t in titles):
+        out.update(ours=False, why=f"its title there is “{str(info.get('title'))[:60]}”")
+    if info.get("reserved"):
+        out["busy"].append("it is reserved")
+    talks = info.get("conversations")
+    if talks is None:
+        out["unknown"].append(f"its conversations couldn't be read ({info.get('inbox_error') or 'not given'})")
+    elif int(talks) > 0:
+        # an offer is made in a conversation; one that ended weeks ago is nobody in the middle of it any more
+        latest = _when(info.get("latest"))
+        if latest is None:
+            out["unknown"].append("when its last conversation was isn't in Vinted's data")
+        elif now - latest < INTEREST:
+            what = "an offer in a conversation" if int(info.get("offers") or 0) > 0 else "a buyer's conversation"
+            out["busy"].append(f"{what} {latest.astimezone().strftime('%a %b %d')}")
+    return out
+
+
+class Vinted(Adapter):
+    name = "vinted"
+
+    async def look(self, s, db, poster, ctx, listing, title, now):
+        return vinted_look(await poster.vinted_interest(listing["url"]), [title, _fields(listing).get("title")], now)
+
+    async def practice(self, s, db, poster, ctx, listing, shots):
+        if shots is not None:
+            poster.shot = shots / f"{listing['item_id']}-vinted-{datetime.now():%Y%m%d-%H%M%S}-practice.png"
+        out = await poster.vinted_practice_delete(listing["url"])
+        after = await poster.vinted_interest(listing["url"])
+        ok, why = practice_ok(out.get("window"), bool(out.get("closed")), not after.get("gone"))
+        return {"ok": ok, "why": why, "window": out.get("window") or {}, "shot": out.get("shot")}
+
+    async def delete(self, s, db, poster, ctx, listing, record, shots):
+        from thrift_agent.post.base import PosterError
+        text = confirm_button(record.get("window"))
+        if not text:
+            return {"gone": False, "dialog_differs": True, "error": "no recorded delete button"}
+        if shots is not None:
+            poster.shot = shots / f"{listing['item_id']}-vinted-{datetime.now():%Y%m%d-%H%M%S}-relist-delete.png"
+        try:
+            return {"gone": bool(await poster.vinted_delete(listing["url"], text))}
+        except PosterError as e:
+            differs = "dialog has no" in str(e) or "no confirm text" in str(e)
+            return {"gone": False, "dialog_differs": differs, "error": str(e)[:300]}
+
+
+# ---------------------------------------------------------------- Depop
+
+def depop_ours(iid: str, skus: list[str] | None, url: str, titles: list[str]) -> dict:
+    """Is Depop's listing at our recorded address OURS (pure)? By the SKU its /manage/ page shows — the item's id, or
+    "<id>-r<n>" of a listing posted again; another SKU there → not ours. No SKU shown at all (a listing from before
+    the SKU was typed): its address must be made of our title's words. `skus` None: the page couldn't be read →
+    {"ours": None}. (The address alone is no test: of the 98 live Depop listings on 2026-11-27 nine addresses differ
+    from the title's words — Depop puts the brand first, writes "&" as "amp", and keeps the address of a title
+    since reworded.)"""
+    from thrift_agent.post.ext_driver import slug_matches
+    if skus is None:
+        return {"ours": None}
+    if any(str(x) == iid or str(x).startswith(f"{iid}-r") for x in skus):
+        return {"ours": True}
+    if skus:
+        return {"ours": False, "why": f"its SKU there is {', '.join(str(x) for x in skus[:3])}, not this item's"}
+    if any(t and slug_matches(url, t) for t in titles):
+        return {"ours": True}
+    return {"ours": False, "why": "it shows no SKU and its address isn't our title's"}
+
+
+class Depop(Adapter):
+    name = "depop"
+
+    def unread(self, db: DB) -> str | None:
+        if not recorded(db, "depop"):
+            return "its offers and messages can't be read yet (not recorded on the live site)"
+        return None
+
+    async def ours(self, poster, listing, title: str) -> dict:
+        first = str(_fields(listing).get("description") or "").split("\n")[0].strip()
+        skus = None
+        if hasattr(poster, "_sku_on"):                   # the driver's own read of /manage/ (WO35): (ok, the SKUs shown)
+            ok, shown = await poster._sku_on(poster.listing_address(listing["url"]) or listing["url"],
+                                             listing["item_id"])
+            skus = None if ok is None and not shown else list(shown)
+        return depop_ours(listing["item_id"], skus, listing["url"], [title, first])
+
+    async def look(self, s, db, poster, ctx, listing, title, now):
+        state = await poster.depop_state(listing["url"])
+        if state == "sold":
+            return {"state": "sold"}
+        if state != "live":
+            return {"state": "gone", "why": "Depop's page for it is gone (the photo check settles it)"}
+        out: dict = {"state": "live", "busy": [], "unknown": []}
+        out.update(await self.ours(poster, listing, title))
+        if out.get("ours") is None:                      # its manage page couldn't be read: never taken as ours
+            out["ours"] = True
+            out["unknown"].append("its SKU on Depop's manage page couldn't be read")
+        if hasattr(poster, "depop_interest"):
+            got = await poster.depop_interest(listing["url"])        # {"offers": n | None, "latest": iso | None, …}
+            if got.get("offers") is None:
+                out["unknown"].append(f"its offers couldn't be read ({got.get('error') or 'not given'})")
+            elif int(got["offers"]) > 0:
+                out["busy"].append(f"{int(got['offers'])} open offer{'s' if int(got['offers']) != 1 else ''}")
+            if got.get("messages") is None:
+                out["unknown"].append("its messages couldn't be read")
+            elif (latest := _when(got.get("latest"))) is not None and now - latest < INTEREST:
+                out["busy"].append(f"a buyer's message {latest.astimezone().strftime('%a %b %d')}")
+        else:
+            out["unknown"].append("its offers and messages can't be read")
+        return out
+
+    async def practice(self, s, db, poster, ctx, listing, shots):
+        if shots is not None:
+            poster.shot = shots / f"{listing['item_id']}-depop-{datetime.now():%Y%m%d-%H%M%S}-practice.png"
+        out = await poster.practice_delete(listing["url"])
+        ok, why = practice_ok(out.get("window"), bool(out.get("closed")), out.get("state_after") == "live")
+        return {"ok": ok, "why": why, "window": out.get("window") or {}, "shot": out.get("shot")}
+
+    async def delete(self, s, db, poster, ctx, listing, record, shots):
+        if shots is not None:
+            poster.shot = shots / f"{listing['item_id']}-depop-{datetime.now():%Y%m%d-%H%M%S}-relist-delete.png"
+        got = await poster.delist(listing["url"])            # True: deleted · None: gone already · "sold"
+        if got == "sold":
+            return {"gone": False, "sold": True}
+        return {"gone": got is True or got is None}
+
+
+# ---------------------------------------------------------------- eBay
+
+def ebay_look(live, check: dict | None, title: str, ours: bool, now: datetime) -> dict:
+    """What eBay's own data says (pure: `live` is the listing read by the Listing API, `check` thrift-api's
+    /ebay/relist-check answer or None when it couldn't be asked)."""
+    if live is None:
+        return {"state": "gone", "why": "eBay's Listing API doesn't return it (the photo check settles it)"}
+    if getattr(live, "was_sold", False) or (getattr(live, "sold", 0) or 0) > 0:
+        return {"state": "sold"}
+    if str(getattr(live, "status", "") or "").upper() != "ACTIVE":
+        return {"state": "other", "why": f"eBay shows it {getattr(live, 'status', None) or 'in no state it names'}"}
+    out: dict = {"state": "live", "ours": bool(ours), "busy": [], "unknown": []}
+    if not ours:
+        out["why"] = "its SKU isn't the item's"
+    if not check:
+        out["unknown"].append("thrift-api didn't answer about its offers")
+        return out
+    pending = check.get("pending_offers")
+    if pending is None:
+        out["unknown"].append(f"its Best Offers couldn't be read ({check.get('offers_error') or 'not given'})")
+    elif int(pending) > 0:
+        out["busy"].append(f"{int(pending)} Best Offer{'s' if int(pending) != 1 else ''} pending")
+    free = check.get("free") or {}
+    used, limit = free.get("used"), free.get("limit")
+    if used is None or not limit:
+        out["unknown"].append(f"this month's eBay listings couldn't be counted ({free.get('error') or 'not given'})")
+    elif int(used) >= int(limit):
+        out["busy"].append(f"this month's {int(limit)} free listings are used up — a new one would cost its fee")
+        first = (now.astimezone().replace(day=1, hour=0, minute=5, second=0, microsecond=0) + timedelta(days=32))
+        out["until"] = first.replace(day=1).astimezone(timezone.utc)
+    return out
+
+
+class Ebay(Adapter):
+    name = "ebay"
+    needs_practice = False                   # no dialog: eBay's endListing, used live by thrift-api at every sale
+
+    async def look(self, s, db, poster, ctx, listing, title, now):
+        from thrift_agent import sales
+        from thrift_agent.db import listing_id_from
+        lid = listing_id_from("ebay", listing["url"]) or listing["listing_id"]
+        live = await poster.client.read_one(str(lid))
+        check = None
+        api = sales.api()
+        if api is not None:
+            try:
+                check = await asyncio.to_thread(api.get, "/ebay/relist-check", {"listing_id": str(lid)})
+            except sales.ApiError:
+                check = None
+        return ebay_look(live, check, title, poster.ours(live, listing["item_id"]) if live is not None else False, now)
+
+    async def practice(self, s, db, poster, ctx, listing, shots):
+        return {"ok": True, "window": {}, "why": None}
+
+    async def delete(self, s, db, poster, ctx, listing, record, shots):
+        got = await poster.delist(listing["url"])            # True: ended · None: gone already · "sold"
+        if got == "sold":
+            return {"gone": False, "sold": True}
+        return {"gone": got is True or got is None, "error": None if got else "eBay didn't end it"}
+
+
+ADAPTERS: dict[str, Adapter] = {"poshmark": Poshmark(), "depop": Depop(), "vinted": Vinted(), "ebay": Ebay()}

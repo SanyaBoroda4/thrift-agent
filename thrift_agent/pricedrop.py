@@ -1,25 +1,43 @@
-"""WO41 — automatic price drops (the owner, 2026-10-17): an item live on all its sites for 30 days and not sold is 10%
-cheaper on every site; 30 days later, if it still hasn't sold, 10% again; then never again.
+"""WO71 — the 30-day cycle (the owner, 2026-11-27): an item live on all its sites for 14 days and not sold is 10%
+cheaper on every site — ONE cut, never a second; at day 30, still unsold, it is deleted on every site and posted again
+as a new listing at her own price, and the cycle starts over from the new listing. It replaces WO41's schedule (the
+owner, 2026-10-17: 10% at day 30, 10% again at day 60, then never); the mechanics of a cut are WO41's, unchanged. The
+relist itself is `thrift_agent/relistcycle.py`'s: this module makes the cut and says when the relist is due
+(`relist_due`).
 
-- The clock (`clock`): the moment the item was live on EVERY site it is meant to be on — the last site's posted_at
-  (hand-listed rows count with their recorded date; a backfilled item's clock is when it reached all three, not its old
-  Poshmark date). A site that never goes live (failed, skipped, a dry run): the clock starts 7 days after the item's
-  first live site. A relisted site (posted again after a drop was made there) starts a new clock (`plan`).
-- Who drops (`why_not`): live on its sites, not sold anywhere (no take-down, no listing sold / delisted — Hidden and Not
-  For Sale are 'delisted'), not excluded by the owner ('no drop'); on the site itself, for sale (Poshmark), not reserved
-  or hidden (Vinted), not sold (Depop) — read right before the change.
+- The clock (`clock`, `clock_of`): the moment the item was live on EVERY site it is meant to be on — the last site's
+  posted_at (hand-listed rows count with their recorded date; a backfilled item's clock is when it reached all three,
+  not its old Poshmark date). A site that never goes live (failed, skipped, a dry run): the clock starts 7 days after
+  the item's first live site. An eBay listing the backfill added later never moves it (WO57 §5).
+- The cut (`plan`): due `CUT_AFTER` (14 days) after the clock, one row per live site, once a cycle
+  (`items.drop_stage` 0 → 1, taken in ONE statement). An item already 30 days past its clock with no cut gets none —
+  the relist is what is due, and a cut hours before a new listing at her full price would be pointless (the roll-out:
+  most live items were older than 30 days). An item that had WO41's cut(s) gets no further one until it is listed
+  again.
+- A new cycle (`_relisted`): a site posted again after its cut was made (the listing's posted_at is later than the
+  site's latest cut row — the 30-day relist does that on every site) → `drop_stage` back to 0; the clock is the new
+  listings' own, the cut comes 14 days after it, the relist 30. A listing is never cut twice (`_uncut`): a cycle's
+  rows go only to the sites whose present listing has had no automatic cut.
+- Who is cut (`why_not`): for sale on its sites by our records (`not_for_sale`: live, not sold anywhere — no
+  take-down, no listing sold / delisted; Hidden and Not For Sale are 'delisted'), not excluded by the owner ('no
+  drop'); on the site itself, for sale (Poshmark), not reserved or hidden (Vinted), not sold (Depop) — read right
+  before the change.
+- The relist's date (`relist_due`): the clock + `RELIST_AFTER` (30 days), for an item still for sale on its sites
+  (`not_for_sale`). Her 'no drop' stops the cut, never the relist (her word for that is 'no relist', relistcycle's).
 - The price (`dropped`): per site, from that site's own live price (read before the change — a price she changed by
   hand counts), whole dollars rounded DOWN from 90% ($25 → $22, $95 → $85, $110 → $99): every cut is 10% or more (a
   Poshmark drop of 10% notifies the likers). A site under `price_drop.floor` (off by default) or its own minimum is
-  skipped for that stage — never a smaller cut. Nothing else on the listing changes.
+  skipped — never a smaller cut. Nothing else on the listing changes.
 - The work (`run_one`, from each site worker on an idle turn, at any hour outside the owner's quiet hours (WO54) —
-  take-downs and new listings first): one row per item, site and stage; the price read, the edit page filled, the ONE
+  take-downs and new listings first): one row per item, site and cycle; the price read, the edit page filled, the ONE
   Save, the site's own data
   read until it shows the new price. Unclear → `unconfirmed`: read again before anything else, never a second Save
   without that read. A failure is tried again the next window (6 hours later); 3 → the owner is asked in the private
   chat. A sale that arrives mid-drop (GET /tasks asked once more right before the Save) stops it.
-- The group (`announce`): ONE line a day once the day's drops are done — "🔻 Prices down 10% today: … $25 → $22 · …"
-  ("(last drop)" on a second drop); nothing on a day without drops."""
+- The group (`announce`): ONE line a day once the day's drops are done — "🔻 Prices down 10% today: … $25 → $22 · …";
+  nothing on a day without drops. No "(last drop)" any more: there is only one cut.
+- Old records: WO41's second cut is stage `auto_2` in `price_changes` (`CUTS`). It is never made again; the rows stay
+  as they are, are synced and shown like any other."""
 from __future__ import annotations
 
 import re
@@ -33,8 +51,11 @@ from thrift_agent.config import Settings
 from thrift_agent.db import DB
 from thrift_agent.ebay import prices as ebay_prices
 
-STAGES = ("auto_1", "auto_2")            # never a third
-AFTER = timedelta(days=30)                # live on all sites → drop 1; drop 1 → drop 2
+STAGES = ("auto_1",)                      # WO71: ONE cut a cycle — never a second
+CUTS = ("auto_1", "auto_2")               # every automatic cut a record may carry: auto_2 was WO41's second cut (day
+#                                           60) — in old rows only, never made again
+CUT_AFTER = timedelta(days=14)            # live on all sites → the cut
+RELIST_AFTER = timedelta(days=30)         # live on all sites → deleted everywhere and listed again (relistcycle.py)
 NEVER_LIVE = timedelta(days=7)            # a site that never goes live: the clock starts this long after the first
 RETRY_AFTER = timedelta(hours=6)          # a failed attempt: tried again the next window
 RECHECK_AFTER = timedelta(minutes=5)      # saved, the site's data not showing it yet: read again
@@ -44,6 +65,7 @@ SITE_MIN = {"poshmark": 3, "depop": 1, "vinted": 1, "ebay": 1}    # each site's 
 OPEN = ("pending", "saving", "unconfirmed")
 SAID = "price_drop_said"                  # kv: the local day the group's line went out
 NO_DROP = re.compile(r"^\s*no[\s-]*(price[\s-]*)?drops?\s*[.!]?\s*$", re.I)
+NO_DROP_SAID = "the owner said no drop"   # the one reason that stops a cut alone: never the relist, never her price
 
 
 def _now() -> datetime:
@@ -101,15 +123,26 @@ def clock(rows, now: datetime | None = None) -> datetime | None:
     return start if now >= start else None
 
 
-def why_not(db: DB, it, rows=None) -> str | None:
-    """Why the item gets no drop now (None: it may drop) — from our own records; the site is read before the change."""
+def clock_of(db: DB, iid: str, rows, now: datetime | None = None,
+             backfilled: set[str] | None = None) -> datetime | None:
+    """The item's clock as the cut (`plan`) and the relist's date (`relist_due`) both read it: `clock` over its
+    listings, an eBay listing the backfill added later left out — WO57 §5: it never moves the clock. `backfilled`: the
+    backfill's items when the caller already holds them (`plan`, once for all items)."""
+    if backfilled is None:
+        from thrift_agent.ebay import backfill as ebay_backfill
+        backfilled = ebay_backfill.items(db)
+    return clock([r for r in rows if not (r["marketplace"] == "ebay" and iid in backfilled)], now)
+
+
+def not_for_sale(db: DB, it, rows=None) -> str | None:
+    """Why the item isn't for sale on its sites by our own records (None: it is) — not posted, sold, taken down, live
+    nowhere. It stops a cut, her own price change and the 30-day relist alike. Her 'no drop' is not here: that stops
+    the cut alone (`why_not`)."""
     if it is None:
         return "no such item"
     rows = rows if rows is not None else db.listings_for(it["id"])
     if it["status"] != "posted":
         return f"the item is {it['status']}"
-    if it["no_drop"]:
-        return "the owner said no drop"
     # WO56 §0.3: a listing merely gone from one site (its own data: 404, removed — "gone from …") is no sale and no
     # take-down: the item is still for sale on its other sites, and drops there
     if [r for r in rows if r["status"] == "sold" or (r["status"] == "delisted"
@@ -122,22 +155,68 @@ def why_not(db: DB, it, rows=None) -> str | None:
     return None
 
 
+def why_not(db: DB, it, rows=None) -> str | None:
+    """Why the item gets no cut now (None: it may be cut) — from our own records; the site is read before the change.
+    `not_for_sale`'s reasons first, then the one that is the cut's alone: her 'no drop'."""
+    if why := not_for_sale(db, it, rows):
+        return why
+    return NO_DROP_SAID if it["no_drop"] else None
+
+
+def relist_due(db: DB, it, rows=None, now: datetime | None = None) -> datetime | None:
+    """WO71: the moment the item is due for its 30-day relist (deleted on every site, posted again as a new listing at
+    her own price — `thrift_agent/relistcycle.py` does it; this is only the date): its clock + `RELIST_AFTER`, the
+    same clock the cut counts from (`clock_of`). Past or still to come — the caller compares it with its own now.
+    None while there is no clock yet, and for an item that isn't for sale on its sites (`not_for_sale`: sold, taken
+    down, not posted). Her 'no drop' never stops it: that word is about the cut. Nothing is written. Once the item is
+    live again as new listings their posted_at are its clock, so the next date follows by itself."""
+    if it is None:
+        return None
+    rows = rows if rows is not None else db.listings_for(it["id"])
+    if not_for_sale(db, it, rows):
+        return None
+    start = clock_of(db, it["id"], rows, now)
+    return start + RELIST_AFTER if start is not None else None
+
+
+def _last_cut(db: DB, iid: str, site: str) -> datetime | None:
+    """When the item's latest automatic cut on the site was planned (WO71's one, WO41's two; never a dry run, never
+    her own price) — None: never one there."""
+    made = [t for (at,) in db.conn.execute(
+        f"SELECT created_at FROM price_changes WHERE item_id=? AND marketplace=? AND dry=0 AND stage IN "
+        f"({','.join('?' * len(CUTS))})", (iid, site, *CUTS)).fetchall() if (t := _t(at))]
+    return max(made) if made else None
+
+
+def _uncut(db: DB, iid: str, r) -> bool:
+    """The site's present listing has had no automatic cut: none was ever planned there, or the last one before this
+    listing was posted. A listing is never cut twice, whatever the clock says (one site posted again by itself beside
+    a site that never went live keeps the item's old clock: only the new listing gets the new cycle's row)."""
+    posted, made = _t(r["posted_at"]), _last_cut(db, iid, r["marketplace"])
+    return made is None or (posted is not None and posted > made)
+
+
 def _relisted(db: DB, iid: str, rows) -> bool:
-    """A site posted again after a drop was made there (a new listing after a delete): a new clock."""
+    """A site posted again after its cut was made (a new listing after a delete — the 30-day relist does that on every
+    site): a new cycle. The site's LATEST cut is the one compared — WO41 compared the first ever made there, so from
+    the second cycle on the new cycle's own cut read as one more relist, on every plan."""
     for r in rows:
         posted = _t(r["posted_at"])
         if r["status"] != "posted" or posted is None:
             continue
-        made = db.conn.execute("SELECT MIN(created_at) FROM price_changes WHERE item_id=? AND marketplace=? AND dry=0 "
-                               "AND stage IN (?, ?)", (iid, r["marketplace"], *STAGES)).fetchone()[0]
-        if made and posted > _t(made):
+        made = _last_cut(db, iid, r["marketplace"])
+        if made and posted > made:
             return True
     return False
 
 
-def plan(db: DB, now: datetime | None = None, item: str | None = None, force: bool = False) -> list[str]:
-    """Every live item's clock, stage and next date brought up to date; a stage that is due (or `force`d — `thrift
-    price-drop --now`) gets one row per live site. Returns 'item:stage' for each stage started."""
+def plan(db: DB, now: datetime | None = None, item: str | None = None, force: bool = False,
+         hold: bool = False) -> list[str]:
+    """Every live item's clock, stage and cut date brought up to date; a cut that is due (or `force`d — `thrift
+    price-drop --now`, whatever the day) gets one row per live site. Returns 'item:stage' for each cut started.
+    `items.next_drop_at` is the cut's date while one is still to come, else None. `hold`: the dates are kept up to
+    date and NO cut is started (her own `--now` aside) — the day-14 schedule waits for the 30-day cycle's switch
+    (`relistcycle.cuts_on`): installing the code changes no price on any site."""
     now = now or _now()
     started = []
     from thrift_agent.ebay import backfill as ebay_backfill
@@ -150,27 +229,32 @@ def plan(db: DB, now: datetime | None = None, item: str | None = None, force: bo
             stage = 0
             db.set_item(iid, drop_stage=0, last_drop_at=None)
             db.log(iid, "price_drop_clock", {"why": "relisted: a new clock"})
-        # WO57 §5: an eBay listing added later by the backfill never moves the clock (it isn't reset)
-        start = clock([r for r in rows if not (r["marketplace"] == "ebay" and iid in backfilled)], now)
-        last = _t(it["last_drop_at"])
+        start = clock_of(db, iid, rows, now, backfilled)
         blocked = why_not(db, it, rows)
-        if stage >= len(STAGES) or start is None or blocked:
-            nxt = None
-        else:
-            nxt = start + AFTER if stage == 0 else (last or start) + AFTER
-        _set(db, iid, all_live_at=_iso(start), next_drop_at=_iso(nxt))
-        if nxt is None or (now < nxt and not force):
+        cut = None if stage >= len(STAGES) or start is None or blocked else start + CUT_AFTER
+        # day 30 reached with no cut made (the roll-out; a cut that kept being put off): the relist is what is due —
+        # a cut hours before a new listing at her full price would be pointless
+        late = cut is not None and now >= start + RELIST_AFTER
+        _set(db, iid, all_live_at=_iso(start), next_drop_at=_iso(None if late else cut))
+        if cut is None or not (force or (not late and now >= cut)):
             continue
+        if hold and not force:
+            continue                                   # due, and waiting for the cycle's switch
         name = STAGES[stage]
-        live = [r for r in rows if r["status"] == "posted" and r["url"]]
+        live = [r for r in rows if r["status"] == "posted" and r["url"] and _uncut(db, iid, r)]
+        stamp = now.astimezone(timezone.utc).strftime("%y%m%d%H%M%S")     # one row per item, site and cycle
         with db.tx() as c:
-            for r in live:
+            # the cycle's cut is taken in ONE statement: a second plan beside this one (the CLI's, the poster's) finds
+            # the stage moved and adds nothing
+            took = c.execute("UPDATE items SET drop_stage=?, last_drop_at=?, next_drop_at=NULL, updated_at=? WHERE id=? "
+                             "AND COALESCE(drop_stage, 0)=?", (stage + 1, _iso(now), _iso(_now()), iid, stage)).rowcount
+            for r in live if took else ():
                 c.execute("INSERT OR IGNORE INTO price_changes (id, item_id, marketplace, stage, status, due_at, "
                           "created_at, updated_at) VALUES (?,?,?,?,'pending',?,?,?)",
-                          (f"pc_{iid}_{r['marketplace']}_{name}", iid, r["marketplace"], name, _iso(nxt), _iso(now),
-                           _iso(now)))
-            c.execute("UPDATE items SET drop_stage=?, last_drop_at=?, next_drop_at=?, updated_at=? WHERE id=?",
-                      (stage + 1, _iso(now), _iso(now + AFTER) if stage + 1 < len(STAGES) else None, _iso(_now()), iid))
+                          (f"pc_{iid}_{r['marketplace']}_{name}_{stamp}", iid, r["marketplace"], name, _iso(cut),
+                           _iso(now), _iso(now)))
+        if not (took and live):
+            continue
         db.log(iid, "price_drop_due", {"stage": name, "sites": [r["marketplace"] for r in live], "forced": force})
         started.append(f"{iid}:{name}")
     return started
@@ -244,8 +328,8 @@ def _set(db: DB, iid: str, **values) -> None:
 
 
 def dry_rows(db: DB, iid: str) -> list[str]:
-    """`thrift price-drop --dry-run <item>`: a dry run on each live site — the edit page filled with the next stage's
-    price, never saved, screenshots kept. Done by the running poster."""
+    """`thrift price-drop --dry-run <item>`: a dry run on each live site — the edit page filled with the price a cut
+    would give, never saved, screenshots kept. Done by the running poster."""
     it = db.item(iid)
     if it is None:
         raise ValueError(f"unknown item {iid}")
@@ -261,9 +345,10 @@ def dry_rows(db: DB, iid: str) -> list[str]:
 
 
 def exclude(db: DB, iid: str) -> int:
-    """The owner's 'no drop': this item never drops; its open drops are called off. Returns how many."""
+    """The owner's 'no drop': this item never drops; its open drops are called off. Returns how many. (Its 30-day
+    relist goes on: `relist_due`.)"""
     db.set_item(iid, no_drop=_iso(_now()), next_drop_at=None)
-    return cancel(db, iid, "the owner said no drop")
+    return cancel(db, iid, NO_DROP_SAID)
 
 
 def cancel(db: DB, iid: str, why: str) -> int:
@@ -371,12 +456,18 @@ async def apply(s: Settings, db: DB, row, poster, ctx, sites: list[str]) -> str:
     listing = db.listing(iid, site)
     dry = bool(row["dry"])
     owner = row["stage"] == OWNER                       # her own price: no floor, no 'no drop', no hand-change rule
-    why = why_not(db, it) if not dry else None
-    if why and not (owner and why == "the owner said no drop"):
+    stops = not_for_sale if owner else why_not          # … so her 'no drop' stops a cut, never her own price
+    if why := (stops(db, it) if not dry else None):
         _skip(db, row, why)
         return "skipped"
     if listing is None or listing["status"] != "posted" or not listing["url"]:
         _skip(db, row, "not live on this site")
+        return "skipped"
+    # WO71: a cut planned for a listing that was deleted and posted again since (the 30-day relist) is never made on
+    # the new listing — its own cut comes with its own cycle, 14 days after it
+    posted, made = _t(listing["posted_at"]), _t(row["created_at"])
+    if row["stage"] in CUTS and posted and made and posted > made:
+        _skip(db, row, "the listing was posted again after this cut was planned")
         return "skipped"
     url = listing["url"]
     from thrift_agent.post.base import AccountBlocked
@@ -440,7 +531,9 @@ async def apply(s: Settings, db: DB, row, poster, ctx, sites: list[str]) -> str:
             sales.fetch_tasks(db, sites, force=True)
         except Exception:  # noqa: BLE001 — the API away: our own records decide
             pass
-        if why := why_not(db, db.item(iid)):
+        # WO71: the same reasons as at the row's start — her price for a 'no drop' item was let in there and stopped
+        # here ("stopped before Save: the owner said no drop"), so it never reached a site
+        if why := stops(db, db.item(iid)):
             _skip(db, row, f"stopped before Save: {why}")
             return False
         _update(db, row["id"], status="saving")
@@ -548,8 +641,7 @@ def announce(s: Settings, db: DB, now: datetime | None = None) -> str | None:
         else:
             prices = ", ".join(f"{crosslist.LABEL.get(r['marketplace'], r['marketplace'])} ${r['old_price']:g} → "
                                f"${r['new_price']:g}" for r in mine)
-        last = " (last drop)" if any(r["stage"] == STAGES[-1] for r in mine) else ""
-        parts.append(f"{short_name(db, iid)} {prices}{last}")
+        parts.append(f"{short_name(db, iid)} {prices}")          # WO71: one cut a cycle — no "(last drop)" any more
         seen.extend(r["id"] for r in mine)
     text = f"🔻 Prices down {PERCENT}% today: " + " · ".join(parts) + "."
     notify.group(text)
@@ -562,17 +654,33 @@ def announce(s: Settings, db: DB, now: datetime | None = None) -> str | None:
 
 # ---------------------------------------------------------------- what is due, for the owner
 
+def _when(t: datetime, now: datetime) -> str:
+    return f"{t:%Y-%m-%d}" + (" (due now)" if t <= now else f" (in {(t - now).days} days)")
+
+
 def listing_text(db: DB, now: datetime | None = None) -> list[str]:
-    """`thrift price-drop --list`: each live item's clock, stage and next drop, the soonest first."""
+    """`thrift price-drop --list`: each live item's clock, its cut (its date, made, or why none) and its 30-day
+    relist's date (`relist_due`), the item with the soonest date first."""
     now = now or _now()
     out = []
-    for it in db.conn.execute("SELECT * FROM items WHERE status='posted' ORDER BY next_drop_at IS NULL, next_drop_at"):
-        stage = int(it["drop_stage"] or 0)
-        why = why_not(db, it)
-        nxt = _t(it["next_drop_at"])
-        when = (f"next drop {nxt:%Y-%m-%d}" + (" (due now)" if nxt <= now else f" (in {(nxt - now).days} days)")
-                if nxt else ("no more drops" if stage >= len(STAGES) else f"no drop: {why or 'not live on all sites yet'}"))
-        since = _t(it["all_live_at"])
-        out.append(f"{it['id']} {crosslist.item_name(db, it['id'])} — drops done {stage}/2"
-                   + (f", live on all since {since:%Y-%m-%d}" if since else "") + f" — {when}")
-    return out
+    items = db.conn.execute("SELECT * FROM items WHERE status='posted' ORDER BY created_at, rowid").fetchall()
+    for n, it in enumerate(items):                           # the oldest item first among equal dates
+        rows = db.listings_for(it["id"])
+        nxt, made, since = _t(it["next_drop_at"]), _t(it["last_drop_at"]), _t(it["all_live_at"])
+        relist = relist_due(db, it, rows, now)
+        if nxt:
+            cut = f"cut {_when(nxt, now)}"
+        elif int(it["drop_stage"] or 0) >= len(STAGES):
+            cut = "cut made" + (f" {made:%Y-%m-%d}" if made else "")
+        elif why := why_not(db, it, rows):
+            cut = f"no cut: {why}"
+        elif since is None:
+            cut = "no cut: not live on all sites yet"
+        else:
+            cut = "no cut: past day 30 — the relist comes first"
+        text = (f"{it['id']} {crosslist.item_name(db, it['id'])}"
+                + (f" — live on all since {since:%Y-%m-%d}" if since else "") + f" — {cut}"
+                + (f" · relist {_when(relist, now)}" if relist else ""))
+        soonest = min((t for t in (nxt, relist) if t), default=None)
+        out.append((soonest is None, soonest or now, n, text))
+    return [text for *_, text in sorted(out)]

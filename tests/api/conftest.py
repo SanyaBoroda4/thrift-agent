@@ -20,7 +20,8 @@ def api_env(monkeypatch):
 
 
 EBAY_ENV = ("EBAY_ENV", "EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET", "EBAY_RUNAME", "EBAY_SCOPES", "EBAY_VERIFICATION_TOKEN",
-            "EBAY_DELETION_ENDPOINT", "EBAY_TOKEN_KEY", "EBAY_START_LINK", "EBAY_API")
+            "EBAY_DELETION_ENDPOINT", "EBAY_TOKEN_KEY", "EBAY_START_LINK", "EBAY_API",
+            "EBAY_FREE_LISTINGS")                                         # WO71: the month's free listings (ebay.free_limit)
 
 
 @pytest.fixture(autouse=True)

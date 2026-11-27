@@ -8,7 +8,11 @@ API tells what the Mac didn't.
 
 WO54 §3: the owner's quiet hours (8:30 AM – 2:00 PM; quiet.py, from the Mac's heartbeat) — the Mac runs nothing then,
 on purpose. No net here judges it while it is quiet or starting back (quiet.settling), and every "this long" is the
-Mac's working time (quiet.aged: the quiet hours don't count): an item priced at 8:00 AM is not 2 h old until 3:30 PM."""
+Mac's working time (quiet.aged: the quiet hours don't count): an item priced at 8:00 AM is not 2 h old until 3:30 PM.
+
+WO71: a listing row in the Mac's relist cycle (its reason starts with "relisting:" — the old listing deleted, the new
+one on its way) is no site missing and never a repost (`relisting`, KEEP_REASONS); the 9 PM line says how many items
+were relisted that day (`relisted_line`, from the heartbeat's `relists`)."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -36,8 +40,18 @@ KEEP_REASONS = ("no size on the item", "shared again", "already live", "sold", "
                 "unconfirmed publish", "mismatch", "retried by the safety net", "skipped: already",
                 "refused the form",
                 "waiting for the brand",
-                "isn't the item's family")   # the Mac's own re-check settles a refused form (WO39; live 2026-10-20 the net
-#                                       re-queued the Tory Burch before that re-check could run)
+                "isn't the item's family",   # the Mac's own re-check settles a refused form (WO39; live 2026-10-20 the net
+                #                              re-queued the Tory Burch before that re-check could run)
+                "relisting:")                # WO71: a row of the relist cycle — the Mac's own, never a repost
+# WO71 (the owner, 2026-11-27): an item unsold 30 days after it is live everywhere is deleted on every site and posted
+# again as a new listing. While that runs the Mac's row is queued with no address and this reason first ("relisting:
+# cycle 1 — the old listing was deleted, the new one is on its way") — on purpose: no net here calls it missing.
+RELISTING = "relisting:"
+
+
+def relisting(row: dict | None) -> bool:
+    """The listing row is in the Mac's relist cycle (its reason starts with "relisting:")."""
+    return str((row or {}).get("error") or "").strip().lower().startswith(RELISTING)
 
 
 def _mac_online(db: Database, now: datetime) -> bool:
@@ -252,7 +266,10 @@ def not_live(db: Database, now: datetime | None = None, mode: str | None = None,
                 sites = util.SITES                            # WO57: eBay is on, and this item is its to list
             if any((listings.get(mp) or {}).get("status") in ("sold", "delisted") for mp in sites):
                 continue                                      # sold or taken down somewhere: not this net's
-            missing = [mp for mp in sites if (listings.get(mp) or {}).get("status") != "posted"]
+            # WO71: a site whose row is being relisted (the old listing deleted, the new one on its way) was live and
+            # will be again — not missing; a new listing that then fails loses that reason for its own, and is named
+            missing = [mp for mp in sites if (listings.get(mp) or {}).get("status") != "posted"
+                       and not relisting(listings.get(mp))]
             if not missing:
                 continue
             parts = []
@@ -474,11 +491,44 @@ def questions_line(db: Database, day: str) -> str:
                                           "size, a tap changes it)" if n else "") + ".")
 
 
+def relists(db: Database) -> dict:
+    """WO71: the Mac's last word on its relist cycle (its heartbeat's `relists`: {"today": the items relisted today,
+    "running": the cycles under way}) — the whole numbers it names, for GET /health; {} when it says nothing."""
+    got = _beat_info(db).get("relists")
+    got = got if isinstance(got, dict) else {}
+    return {key: got[key] for key in ("today", "running")
+            if isinstance(got.get(key), int) and not isinstance(got.get(key), bool) and got[key] >= 0}
+
+
+def relisted_line(db: Database, day: str) -> str:
+    """WO71 (the owner, 2026-11-27: unsold after 30 days → deleted everywhere and posted again as a new listing):
+    " · 7 relisted" for the 9 PM line, from the Mac's heartbeat (`relists.today`) — nothing when it is 0 or absent, or
+    when the heartbeat isn't today's (the `day` it names when it names one, else the day it was sent: a Mac silent
+    since yesterday says nothing of today)."""
+    row = db.one("SELECT last_seen, info FROM heartbeats WHERE source = 'mac'")
+    info = core._loads(row["info"]) if row and row["info"] else None
+    got = (info or {}).get("relists")
+    if not isinstance(got, dict):
+        return ""
+    if got.get("day") is not None:
+        if str(got["day"]) != day:
+            return ""
+    else:
+        seen = parse_time(row["last_seen"])
+        if seen is None or deadlines.local(seen).date().isoformat() != day:
+            return ""
+    n = got.get("today")
+    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+        return ""
+    return f" · {n} relisted"
+
+
 def evening_line(db: Database, now: datetime | None = None, mode: str | None = None) -> str | None:
     """§9, once a local day in the 21:00 hour: "📊 Today: 7 shares → 8 items, 7 live on all 3 sites with all photos,
     1 waiting for a size." to the private chat. Returns the line, or None when it isn't the hour or it went already.
     WO70 §3: its second line counts the day — "Today: 14 shared · 14 priced · 13 posted on Poshmark, 13 eBay, 9 Depop,
-    0 Vinted (signed out) · 1 waiting" (stalls.today_line) — before the sites line."""
+    0 Vinted (signed out) · 1 waiting" (stalls.today_line) — before the sites line.
+    WO71: "… with all photos · 7 relisted." on a day the Mac relisted items (`relisted_line`)."""
     now, mode = (util.aware(now) if now else util.utcnow()), mode or util.mode()
     local = deadlines.local(now)
     if local.hour != EVENING_HOUR or mode == "off":
@@ -519,7 +569,8 @@ def evening_line(db: Database, now: datetime | None = None, mode: str | None = N
     from .stalls import today_line
     text = (f"{head}: {len(shares)} share{'s' if len(shares) != 1 else ''} → {len(item_ids)} item"
             f"{'s' if len(item_ids) != 1 else ''}, {live_all} live on all {len(sites)} sites with all photos"
-            + (f", {n_wait} waiting for a size" if n_wait else "") + "." + questions_line(db, day)
+            + (f", {n_wait} waiting for a size" if n_wait else "") + relisted_line(db, day) + "."
+            + questions_line(db, day)
             + _cleanup_today(db, day)
             + "\n" + today_line(db, day, now)          # WO70 §3: shared · priced · posted per site · waiting
             + sites_line(db, day, now))

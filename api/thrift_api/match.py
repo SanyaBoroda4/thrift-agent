@@ -8,9 +8,17 @@
    the same length of ours;
 3. else no item: unmatched. Two different items equally close is also unmatched.
 
-WO57: an eBay sale is ours by rule 1 only (the SKU, or the listing id the mirror holds) — never by its title."""
+WO57: an eBay sale is ours by rule 1 only (the SKU, or the listing id the mirror holds) — never by its title.
+
+WO71 (the owner, 2026-11-27: an item unsold after 30 days is deleted on every site and posted again as a new listing):
+the Mac's row passes posted (listing A) → queued (no address) → posted (listing B), and /sync overwrites A. A sale of A
+— it sold seconds before its delete, its email or order came minutes later — must still find the item: /sync keeps
+the addresses a row held before (`listings.former`, core.sync) and rule 1 reads them when no row holds the id now;
+rule 2 takes a row that was live under an earlier listing with the delisted ones; a SKU "<item id>-r<n>" (a listing
+posted again: Depop refuses the same SKU twice) is its item's."""
 from __future__ import annotations
 
+import json
 import re
 from difflib import SequenceMatcher
 
@@ -20,6 +28,10 @@ from .emails import listing_id_from_url
 THRESHOLD = 0.9
 LIVE = ("posted",)
 WAS_LIVE = ("delisting", "delisted", "sold")
+# WO71: … and a row of any status that held a listing before (mid-relist: queued, its old listing deleted moments ago)
+HAD_A_LISTING = "COALESCE(l.former, '') <> ''"
+RELISTED_SKU = re.compile(r"-r\d+$")      # "<item id>-r<n>": the SKU of a listing posted again (the Mac's relist)
+FORMER_KEPT = 12                          # the earlier listings remembered per row (the newest ones)
 
 
 def norm_title(text: object) -> str:
@@ -50,35 +62,75 @@ def best(title: object, candidates: list[tuple[str, object]]) -> tuple[str | Non
     return (keys.pop(), False) if len(keys) == 1 else (None, True)
 
 
+def base_sku(sku: object) -> str:
+    """"i_261001_abc123-r2" → "i_261001_abc123" (WO71: a listing posted again carries its item's id with "-r<n>");
+    any other SKU as it is."""
+    return RELISTED_SKU.sub("", str(sku or "").strip())
+
+
 def item_for_sku(db: Database, sku: str | None) -> str | None:
     if not sku:
         return None
-    row = db.one("SELECT id FROM items WHERE id = ?", (sku,)) or \
-        db.one("SELECT item_id AS id FROM listings WHERE item_id = ? OR sku = ? ORDER BY item_id LIMIT 1", (sku, sku))
-    return row["id"] if row else None
+    for wanted in dict.fromkeys((sku, base_sku(sku))):       # as written first, then without a relist's "-r<n>"
+        if not wanted:
+            continue
+        row = db.one("SELECT id FROM items WHERE id = ?", (wanted,)) or \
+            db.one("SELECT item_id AS id FROM listings WHERE item_id = ? OR sku = ? ORDER BY item_id LIMIT 1",
+                   (wanted, wanted))
+        if row:
+            return row["id"]
+    return None
+
+
+def listing_ids(marketplace: str, listing_id: object = None, url: object = None) -> set[str]:
+    """What names one listing: its stored id and the id in its stored address, lower-cased."""
+    return {str(x).lower() for x in (listing_id, listing_id_from_url(marketplace, url if isinstance(url, str) else None))
+            if x}
+
+
+def former(raw: object) -> list[dict]:
+    """`listings.former` read: [{"listing_id", "url", "until"}] — the listings a row held before (WO71); [] for
+    anything else."""
+    try:
+        value = json.loads(raw) if isinstance(raw, str) and raw else []
+    except ValueError:
+        return []
+    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
+
+
+def former_ids(marketplace: str, raw: object) -> set[str]:
+    """The ids of every listing the row held before."""
+    ids: set[str] = set()
+    for entry in former(raw):
+        ids |= listing_ids(marketplace, entry.get("listing_id"), entry.get("url"))
+    return ids
 
 
 def item_for_listing(db: Database, marketplace: str, listing_id: str | None = None,
                      listing_url: str | None = None) -> str | None:
-    """The item whose listing on `marketplace` has this id (the stored id, or the id in the stored address)."""
-    wanted = {str(x).lower() for x in (listing_id, listing_id_from_url(marketplace, listing_url)) if x}
+    """The item whose listing on `marketplace` has this id (the stored id, or the id in the stored address). WO71: when
+    no row holds it now, the item whose row held it BEFORE (a listing deleted for its relist) — a listing live now
+    always wins over an old one of the same name."""
+    wanted = listing_ids(marketplace, listing_id, listing_url)
     if not wanted:
         return None
-    found = set()
-    for row in db.query("SELECT item_id, listing_id, url FROM listings WHERE marketplace = ?", (marketplace,)):
-        ids = {str(x).lower() for x in (row["listing_id"], listing_id_from_url(marketplace, row["url"])) if x}
-        if ids & wanted:
-            found.add(row["item_id"])
+    now, before = set(), set()
+    for row in db.query("SELECT item_id, listing_id, url, former FROM listings WHERE marketplace = ?", (marketplace,)):
+        if listing_ids(marketplace, row["listing_id"], row["url"]) & wanted:
+            now.add(row["item_id"])
+        elif row["former"] and former_ids(marketplace, row["former"]) & wanted:
+            before.add(row["item_id"])
+    found = now or before
     return found.pop() if len(found) == 1 else None
 
 
 def item_for_title(db: Database, marketplace: str, title: str | None) -> str | None:
     if not norm_title(title):
         return None
-    for statuses in (LIVE, WAS_LIVE):
+    for statuses, also in ((LIVE, ""), (WAS_LIVE, f" OR {HAD_A_LISTING}")):
         marks = ", ".join("?" * len(statuses))
         rows = db.query("SELECT l.item_id, i.title FROM listings l JOIN items i ON i.id = l.item_id "
-                        f"WHERE l.marketplace = ? AND l.status IN ({marks})", (marketplace, *statuses))
+                        f"WHERE l.marketplace = ? AND (l.status IN ({marks}){also})", (marketplace, *statuses))
         item, ambiguous = best(title, [(row["item_id"], row["title"]) for row in rows])
         if item or ambiguous:
             return item
@@ -105,8 +157,8 @@ def item_for_words_and_price(db: Database, marketplace: str, title: str | None, 
         return None
     found = set()
     for row in db.query("SELECT l.item_id, l.price AS lprice, i.title, i.price AS iprice FROM listings l JOIN items i "
-                        "ON i.id = l.item_id WHERE l.marketplace = ? AND l.status IN ('posted', 'delisting', 'delisted', "
-                        "'sold')", (marketplace,)):
+                        "ON i.id = l.item_id WHERE l.marketplace = ? AND (l.status IN ('posted', 'delisting', 'delisted', "
+                        f"'sold') OR {HAD_A_LISTING})", (marketplace,)):
         theirs = _words(row["title"])
         prices = {round(float(p)) for p in (row["lprice"], row["iprice"]) if p not in (None, "")}
         if theirs and len(want & theirs) / len(want) >= WORDS_SHARE and sold in prices:

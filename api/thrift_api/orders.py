@@ -22,7 +22,12 @@ Depop sales without an order id sold within 3 days of each other, so none of the
 order now goes to the one candidate sold within CLOSE (30 minutes) of it (the receipt and its sale email were 8–12
 seconds apart). A sale recorded twice — Vinted's "You sold" email, and its label email six days later (beyond the
 email pair's 3 days), the order tied to the label's row — is folded together once the order is tied: the twin (same
-site, same title, no order id, sold within CLOSE of the ORDER) is kept as 'merged' (`fold_twin`)."""
+site, same title, no order id, sold within CLOSE of the ORDER) is kept as 'merged' (`fold_twin`).
+
+WO71 (an item unsold after 30 days is deleted everywhere and posted again as a new listing): an order may name the
+listing the item's row held BEFORE its relist — the item is found by it all the same (match.item_for_listing), a SKU
+"<item id>-r<n>" is its item's, and the listing an order names is kept on a sale whose email named none
+(`note_listing`): when it was the old one that sold, the new one comes down with the other sites'."""
 from __future__ import annotations
 
 import json
@@ -135,6 +140,8 @@ def _one(db: Database, mp: str, order: dict, seen_at: datetime, now: datetime, m
             db.execute("UPDATE sales SET order_id = ? WHERE id = ?", (order["order_id"], sale["id"]))
         if action == "linked" and order["ship_by"] is not None:       # WO57: the site's own ship-by day wins
             core._fill_sale(db, sale, {"ship_by_stated": order["ship_by"]})
+        if action == "linked":
+            note_listing(db, mp, order, sale)                         # WO71: which of the item's listings sold
         if mp == util.EBAY and sale.get("payment") == "unpaid" and order["status"] != "cancelled":
             # WO68: eBay's Fulfillment API shows only paid orders — this one was unpaid: paid now, the notes and the
             # cancel stop, "✅ Paid on eBay: … — ship by …" (eBay's own day)
@@ -154,6 +161,23 @@ def _one(db: Database, mp: str, order: dict, seen_at: datetime, now: datetime, m
     core._ebay_kick(db, now, mode)            # WO57: an eBay take-down made here is done by thrift-api itself, at once
     return {"order_id": order["order_id"], "status": order["status"], "sale_id": sale["id"],
             "action": f"{action}{', ' + changed if changed else ''}"}
+
+
+def note_listing(db: Database, mp: str, order: dict, sale: dict) -> bool:
+    """WO71: the order names the listing that sold and the sale's email named none (Poshmark's gives a title only) —
+    kept on the sale when it is one the item's row on this site holds or held before: after a relist that says WHICH of
+    its two listings sold, and when it was the old one the take-downs that follow take the new one down too
+    (core._posted_again). An id our records never held (Depop's receipts give its own product number) is left out."""
+    named = str(order.get("listing_id") or "").strip()
+    if not named or sale.get("listing_id") or not sale.get("item_id"):
+        return False
+    row = db.one("SELECT listing_id, url, former FROM listings WHERE item_id = ? AND marketplace = ?",
+                 (sale["item_id"], mp))
+    if row is None or named.lower() not in (match.listing_ids(mp, row["listing_id"], row["url"])
+                                            | match.former_ids(mp, row["former"])):
+        return False
+    return bool(db.execute("UPDATE sales SET listing_id = ? WHERE id = ? AND (listing_id IS NULL OR listing_id = '')",
+                           (named, sale["id"])))
 
 
 def find_sale(db: Database, mp: str, order: dict) -> tuple[dict | None, bool | list]:

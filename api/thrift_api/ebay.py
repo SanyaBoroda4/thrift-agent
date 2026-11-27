@@ -23,7 +23,8 @@ while the Mac sleeps or keeps its quiet hours is here:
 Settings (all optional — without EBAY_CLIENT_ID the whole eBay side is off and nothing here calls anyone):
 EBAY_ENV (production | sandbox), EBAY_CLIENT_ID, EBAY_CLIENT_SECRET, EBAY_RUNAME, EBAY_SCOPES, EBAY_VERIFICATION_TOKEN,
 EBAY_DELETION_ENDPOINT, EBAY_TOKEN_KEY, EBAY_START_LINK, EBAY_API (listing | inventory), EBAY_SELLER (the shop's eBay
-username: a consent given with another account is refused).
+username: a consent given with another account is refused), EBAY_FREE_LISTINGS (the account's free listings a month:
+250 when unset — WO71, `free_limit`).
 
 `SENDER(method, url, headers, body, timeout) -> (status, bytes)` is the one way out to eBay (urllib; the tests replace
 it). Nothing here logs or raises a token, a key, a secret, a response body or a buyer's data: a failure is its HTTP
@@ -678,6 +679,13 @@ def site_mark(db: Database, now: datetime) -> str:
     return f"eBay ✗ {wrong}"
 
 
+def free_limit() -> int:
+    """eBay's free listings a month for this account: 250, unless EBAY_FREE_LISTINGS says another whole number (a store
+    subscription changes it). The fee file the Mac reads (data/ebay_fees.json) isn't deployed with the Function."""
+    said = _env("EBAY_FREE_LISTINGS")
+    return int(said) if said.isdigit() else FREE_LISTINGS
+
+
 def free_line(db: Database, now: datetime) -> str:
     """" eBay: 12 of 250 free listings used this month." from the Mac's heartbeat, when it says so for this month."""
     info = beat(db)
@@ -687,7 +695,7 @@ def free_line(db: Database, now: datetime) -> str:
     month = str(info.get("free_month") or "")
     if month and month != deadlines.local(now).strftime("%Y-%m"):
         return ""
-    return f" eBay: {used} of {FREE_LISTINGS} free listings used this month."
+    return f" eBay: {used} of {free_limit()} free listings used this month."
 
 
 # --- the orders (read only) ------------------------------------------------------------------------------------------

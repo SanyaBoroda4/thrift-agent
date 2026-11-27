@@ -1754,6 +1754,34 @@ shipping choice were found only by her 12 items). `thrift_agent/formcheck.py`:
   dress start "for Love & Lemons" (Oct 18; eBay's is right), and an item `ready` since Oct 27 with no listing rows
   (`i_261020_11037a`) — both older than eBay, left as they are.
 
+## The 30-day cycle (WO71, 2026-11-27)
+The owner: "if the item is not sold for one month I want agent to delete and relist as a new one using initial price
+without the discount" — −10% at day 14 (one cut, never a second; WO41's was day 30 and day 60), deleted on every site
+and posted again as new at her own price at day 30. Built on the PC on 2026-11-27 (the session that began it at
+2:45 AM stopped mid-way; resumed 7:39 AM); what the Mac's own records showed that day (a read-only export at
+7:42 AM: 135 live items, 507 listings, 251 price changes) and what it changed in the design:
+- **61 items were past day 30** (36 not yet; 37 sold or taken down) — a week at ten a day.
+- **Every hand price of hers was set on the sites, none by a reply** (0 `owner` rows among 251 price changes): her
+  own price on a site is read from the site's prices — the price recorded right before each cut of the agent's, and
+  the price it shows now. 16 listings carried a price she had lowered by hand (the Polo tee on Vinted at $6, card
+  $85; the biker shorts on Poshmark at $15, card $95), 4 one she had raised (the J. Crew sweater pants: card $35,
+  Poshmark $75, Depop $55, Vinted $50; the Zadig & Voltaire bag: Poshmark $220, card $150).
+- **eBay's base was each item's Poshmark price on the day of its backfill** — so eBay's own price follows her price
+  ON POSHMARK at a relist, not the card's (`relistcycle._own_ebay`): by the card the $75 sweater pants would have
+  gone back up on eBay at the formula of $35.
+- **All 98 eBay listings were younger than 30 days** (the backfill began Nov 11; nine went up that very morning): a
+  listing not a month old itself stays for this cycle (`relistcycle.stays`) — the first roll-out posts no eBay
+  listing again.
+- **Nine of the 98 Depop addresses aren't made of the title's words** (Depop puts the brand first — "mng-mango-mango-
+  satin…" —, writes "&" as "amp", "H&M" as "hm", and keeps the address of a title reworded since —
+  "bcbgmaxazria-new-black…"): "ours" on Depop is the SKU on its /manage/ page (`relistsites.depop_ours`), the
+  address only for a listing that shows no SKU.
+- A cycle that closed with nothing posted again (a site shows the item sold before our records do) was started again
+  at the very next plan — found by its test before it ever ran; `AGAIN_AFTER` (7 days).
+- Not recorded on the live sites yet when this was written: Poshmark's and Depop's delete dialogs (their practice
+  runs), Poshmark's "in a buyer's bundle", Depop's offers and messages. Vinted's delete dialog was recorded on
+  2026-11-01 (WO52's repost): "Delete item? …" [Cancel] [Delete].
+
 # Part 2 — the core sections as they stood on 2026-11-01
 
 ## (Preamble)

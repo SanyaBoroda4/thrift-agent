@@ -40,7 +40,9 @@ official API with no browser, LIVE since 2026-11-11** (the section "eBay — the
    or confirm control.
 4. **Idempotent posting, never retry blind.** Row → `posting` before Poshmark's form opens / at the extension's ONE
    go-ahead. A `posting` row after a crash is never retried; it is reconciled against the closet / the site's own data.
-   One item posts once per marketplace, ever. An unconfirmed publish is "verifying" (WO53): reposted only with proof —
+   One item posts once per marketplace, ever — a new listing of it only by the owner's own rules (a cancelled sale's
+   relist; WO71's 30-day cycle), and only after the old one is GONE by the site's own data: never two live listings
+   of one item on a site. An unconfirmed publish is "verifying" (WO53): reposted only with proof —
    two reads of the site's own data that show it absent, 10+ minutes apart, the last 30+ minutes after the click
    (unreadable is never absent) — once, after one last look; never a question, never a failure (no pause).
 5. **Stop, don't guess.** Logged out / CAPTCHA / block / verification page → that site stops, never a workaround; a
@@ -559,20 +561,104 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   `pricedrop.owner_price`: one `price_changes` row per live site (stage `owner`, no floor), `items.owner_price` and
   `listings.price` follow, ONE private line when the sites show it. A site price that differs from ours is her hand
   change: event `price_differs`, never undone.
-- **Automatic drops** (`pricedrop.py`, `price_drop.enabled`, `price_drop.floor`): 30 days after the item is live on ALL
-  its sites (`items.all_live_at`; a site never live → 7 days after the first) and unsold → 10% off on every site; 30
-  days later 10% again; never a third (`items.drop_stage`, `last_drop_at`, `next_drop_at`; a relist restarts the clock).
-  Not for an item with a listing sold / delisted, a take-down, or her 'no drop' (`items.no_drop`,
-  `approve._reply_no_drop`). New price per site from that site's live price (`read_price`), whole dollars down from 90%
+- **The automatic cut** (WO71, the owner 2026-11-27; `pricedrop.py`, `price_drop.enabled`, `price_drop.floor`): ONE
+  10% cut on every site 14 days (`CUT_AFTER`) after the item is live on ALL its sites (`items.all_live_at`,
+  `clock_of`; a site never live → 7 days after the first; a backfilled eBay listing never moves it) and unsold —
+  never a second (`STAGES = ("auto_1",)`; WO41's schedule was 30 days, then 30 more: its `auto_2` rows stay in
+  `price_changes`, never made again); at day 30 (`relist_due` = the clock + `RELIST_AFTER`) the item is due for its
+  relist (the 30-day cycle, below), and the new listings start the next cycle (`_relisted`: `drop_stage` back to 0;
+  a listing is never cut twice, `_uncut`). An item already past day 30 with no cut gets none — the relist is what is
+  due. **The cut waits for the cycle's switch** (`relistcycle.cuts_on` → `pricedrop.plan(hold=…)`: until
+  `relist_cycle.enabled` + `.start` no NEW cut is started — the install changes no price; the dates are kept up to
+  date; `price_drop.alone: true` lets the cut run without the relist; her own `thrift price-drop --now` is hers). Not for an item with a listing sold / delisted, a take-down (`not_for_sale`), or her 'no drop'
+  (`items.no_drop`, `approve._reply_no_drop` — it stops the cut, never the relist nor her own "price 35"). New
+  price per site from that site's live price (`read_price`), whole dollars down from 90%
   ($25 → $22, $95 → $85); under the floor or `SITE_MIN` (Poshmark $3, Depop / Vinted $1) → skipped. Done by each site
   worker on an idle turn inside the hours (`parallel.price_drop`, `run_one`): Poshmark `set_price` (the edit page's price
   dialog, Smart Sell off, Update → List This Item for this edit, the public page until it shows it); Depop / Vinted the
   extension's "price" job (`T.priceSet`; the page's price must be the one read; Depop's blank fields refilled from
   `fields_json`, `depop.js refill`), Save once. Right before Save, GET /tasks once more (a sale stops it). `saving` →
   `done` | `unconfirmed` (read again 5 min later; never saved twice blind) | `failed` (retried 6 h later, 3 → one private
-  line). ONE group line a day: "🔻 Prices down 10% today: … $25 → $22 · … (last drop)." (kv `price_drop_said`).
-  Records: `price_changes` (stage auto_1 | auto_2 | owner | dry; dry never synced). `thrift price-drop --list | --skip
-  <item> | --dry-run <item> | --now <item>`.
+  line). ONE group line a day: "🔻 Prices down 10% today: … $25 → $22 · …" (kv `price_drop_said`).
+  Records: `price_changes` (stage auto_1 | auto_2 (old) | owner | dry; dry never synced; one row per item, site and
+  cycle). `thrift price-drop --list` (each item's cut and its relist's date) `| --skip <item> | --dry-run <item> |
+  --now <item>`.
+- **The 30-day cycle's relist (WO71** — the owner, 2026-11-27: "if the item is not sold for one month I want agent to
+  delete and relist as a new one using initial price without the discount"; `thrift_agent/relistcycle.py`,
+  `relistsites.py`, tables `relist_cycles` / `relist_sites`, tests `tests/test_wo71_*.py`). **OFF until the owner has
+  seen the roll-out plan: `relist_cycle.enabled` / `.start` in the repo's `config/settings.yaml` (never the Mac's
+  local settings); nothing is planned before `start`.**
+  - **Who** (`due`): an item past day 30 of its clock, for sale on its sites (`pricedrop.relist_due`), not a test
+    item, not excluded by her "no relist" (a reply to its card: `items.no_relist`, `approve._reply_no_relist`), no
+    cycle under way, none started in the last 7 days (`AGAIN_AFTER`: a cycle that closed with nothing posted again —
+    a site showed it sold before our records did — never restarts at once). **Ten ITEMS a New York day**
+    (`relist_cycle.per_day`), the longest overdue first (`plan`, from the housekeeping).
+  - **Which listings** (`start`, `stays`): every site the item is live on, except a listing she made by hand ("listed
+    by hand": hers, never touched) and one that is itself younger than 30 days (`LISTING_AGE` — an eBay listing the
+    backfill added weeks later: it stays as it is and goes with the item's next cycle).
+  - **Her own price, per site** (`own_price`): her approved price (`items.owner_price`); a HIGHER price she set on
+    that site by hand is kept (`hand_raise`); a LOWER one of hers is a discount too and goes back up (`hand_cut`:
+    each is named in the roll-out plan) unless she says "keep her lower price <words of the title>" in the private
+    chat (kv `relist_keep_lower`); never a price the agent dropped. Read from the site's own prices: the price
+    `price_changes` recorded right before each cut of ours and `listings.price_live` (live 2026-11-27: every hand
+    change of hers was made on the sites, none by a reply; her "price 35" in Telegram is her newest word and
+    supersedes what she did by hand before it). eBay's is never typed: the WO57 formula from her own price ON
+    POSHMARK (`_own_ebay`; the backfill had taken each item's Poshmark price of that day). From the second cycle on
+    only the present listing's own history counts (`_standing`: what it went up at last time).
+  - **The gate** (`ready`, `not_ready`): a site's listings are deleted only once its delete dialog has a PRACTICE RUN
+    recorded on the current form (`thrift relist-cycle --practice <site>` → the running poster opens the dialog on an
+    overdue listing, records its buttons, presses Cancel, reads the listing still live; kv `relist_practice`; eBay
+    needs none: an API call) and its buyers' interest is readable (`relistsites.<Site>.unread`). **While ANY site
+    isn't ready nothing is started on any** (an item is never relisted on half its sites), said once a day privately.
+  - **A site's turn** (`run_one` from `parallel.cycle_turn`: the site's own worker on an idle turn after take-downs,
+    new listings, edits and price drops; never in the quiet hours, with PAUSE, the lid closed, a sign-in page, or in a
+    dry run): the look (`relistsites`: the site's own data) — OURS (Poshmark: our title on its public page; Vinted:
+    our title in its wardrobe data; Depop: the SKU on its /manage/ page — the address alone is no test; eBay: the
+    SKU), not sold (sold → the whole item stops: a sale is never a relist), and nobody in the middle of it (an open
+    offer, reserved, a buyer's comment / conversation in the last 3 days, in a bundle, a Best Offer pending; eBay
+    also: the month's free listings used up) → that site waits until tomorrow 2:05 PM; **unreadable is never
+    "none"** — it waits too. Then the delete: the dialog must show exactly the recorded buttons (else Cancel, the
+    practice record taken back, ONE private line), the ONE recorded button pressed ONCE (Poshmark
+    `PoshmarkPoster.delete_listing`; Vinted `vinted_delete`; Depop `delist`; eBay `endListing`), then GONE by the
+    site's own data — and only then the `listings` row back to `queued` (no address, error "relisting: cycle n — …",
+    Depop's next SKU `<item>-r<n>` — ONE counter with the cancelled-sale relists, `relist.next_depop_sku`; Poshmark:
+    the item `ready` again). The normal queue posts the new listing at her own price (`relistcycle.price_for` in
+    `runner.next_job` / `cross_render_of` / `_run_cross`), reads it back and confirms it — never two live listings
+    of one item on a site. Right before the delete GET /tasks is asked once more (a sale that just arrived stops
+    the item). A delete not confirmed gone (`relist_sites.deleted_at` remembers the press): looked at again 30 min
+    later (`RETRY`) — gone by then → that was our delete, the row goes back in line (never left deleted and
+    unposted); still there → pressed again, three times in all, then ONE private line and the listing stays; a page
+    that says neither gone nor for sale → ONE private line, nothing more there.
+  - **After** (`follow`): the old listing's record `relisted` with both addresses, the ✅ card edited
+    (`crosslist.refresh_card`), the cycle `done` once every site is settled — the cut's stage back to 0, the clock
+    restarts with the new listings' `posted_at`. ONE silent group line a day once the day's items are settled (or at
+    8 PM): "♻️ Fresh listings today (her prices): <name> — Poshmark $40 · Depop $40; … (links on the cards)."
+    (`announce`, kv `relist_said`); the heartbeat's `relists` {today, running}.
+  - **thrift-api's side** (`api/thrift_api/relistcheck.py`, `tests/api/test_api_wo71.py`): `GET /ebay/relist-check
+    ?listing_id=` (the Mac's key; counts only — `pending_offers` from the Trading API's GetBestOffers, `free` {used:
+    GetSellerList since the month's first instant Pacific; limit 250 or `EBAY_FREE_LISTINGS`}; what can't be read is
+    null, never 0 — **its element names and the "no offers" code 20136 are assumed, not yet verified on production**);
+    `/sync` keeps the listings a row held before (`listings.former`, `core._keep_former`), so a late sale of the OLD
+    listing still finds its item (`match.item_for_listing`; the title rules take a row that held a listing; a SKU
+    `<item>-r<n>` is its item's) and, when the item is already up again on that site, the new listing comes down too
+    (`core._posted_again`: the one take-down on the sale's OWN site, only when the old listing was replaced within a
+    day of the sale); a row whose reason starts "relisting:" is no missing site and never a repost
+    (`watch.KEEP_REASONS`, `not_live`, `stalls.priced_unposted`); the 9 PM line says " · N relisted"
+    (`watch.relisted_line`, the heartbeat's `relists` {today, day, running}) and its "posted on <Site>" counts leave
+    relists out; the dashboard shows the new listing's own price and "live since"; a sale whose item came back to her
+    and was relisted ("back <words>": `relist` wanted / done) no longer holds the item as sold
+    (`core.NOT_RELISTED`: before, its relisted rows would have been skipped as "sold" and taken down again).
+  - `thrift relist-cycle --plan [--send]` (the roll-out plan: who is due, the first day's items and prices, each hand
+    price, the sites not ready; `--send`: to the private chat, refused in the quiet hours) `| --status | --practice
+    <site> [--item <item>]`.
+  - **Not built yet (the gate is closed on both, so nothing is deleted):** Poshmark's "in a buyer's bundle" reader
+    (`PoshmarkPoster.in_bundle`) and Depop's offers / messages reader (`ExtensionPoster.depop_interest`) — each to be
+    recorded on the live site first (kv `relist_readers`). **The recording instrument** (`thrift relist-cycle
+    --record poshmark|depop|vinted --url <address> [--candidate <JSON address>]` → `relistcycle.serve_record`, the
+    site's own worker on an idle turn): ONE page of the site READ with WO38's order probe (Poshmark
+    `orders.probe_page` in its own browser; Depop / Vinted the extension's read-only "orders" job) — nothing clicked,
+    typed or pictured; only the site's own host, never `/news/…`; kept beside the DB in `relist_probe/<site>-<time>
+    .json` as SHAPES only (`orders.shapes_only`: keys, flags, counts, state words — no title, id, handle or name).
 
 ## Telegram
 - **The bot** (`telegram.py`, `approve.py`, `notify.py`): long polling (`getUpdates`) on the worker's own Telegram thread
@@ -1549,7 +1635,7 @@ backfill waits for its plan (`--not-before`).**
   item holds, our title and price; queued for the running poster) · `pause <site>` / `resume <site> [--dry]` · `canary
   [--check <site|all> | --make [<item>]]` · `crosslist …` (see Cross-listing) · `catalogs check | refresh` ·
   `recategorize <item> "<path>" --dry-run|--now` · `titles --review [--send] | --apply` · `brand-fix <item> …` ·
-  `cover-fix <item> …` · `price-drop --list | --skip | --dry-run | --now <item>` · `login --site poshmark|vinted|depop`.
+  `cover-fix <item> …` · `relist-cycle --plan [--send] | --status | --practice <site>` (WO71) · `price-drop --list | --skip | --dry-run | --now <item>` · `login --site poshmark|vinted|depop`.
 - Sales: `sales [--open|--unmatched|--all] | sales match <sale> <item> | delist --run | --verify … | --practice … | --item
   <item> --marketplace poshmark | relist <item> | orders --sweep | --probe | sync --push [--all] | api ping | cleanup`.
 - WO57: `ebay status | price [bases…] [--items N] | plan <item> | validate <item> | first <item> [--yes] | backfill

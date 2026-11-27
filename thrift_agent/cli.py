@@ -401,7 +401,9 @@ def beat_info(db) -> dict:
         ebay = ebay_duties.beat(settings(), db)
     except Exception as e:  # noqa: BLE001 — the heartbeat never fails for one part of it
         ebay = {"on": False, "error": type(e).__name__}
-    return {"inbox_look": kv(alerts.SCAN_DONE), "progress": kv(alerts.PROGRESS), "uploads_poll": kv(uploads.LAST_POLL),
+    from thrift_agent import relistcycle                   # WO71: the 9 PM "Today: … · 7 relisted"
+    return {"relists": relistcycle.beat(settings(), db),
+            "inbox_look": kv(alerts.SCAN_DONE), "progress": kv(alerts.PROGRESS), "uploads_poll": kv(uploads.LAST_POLL),
             "cleanup": kv(cleanup.LAST), "formcheck": formcheck.beat(db),   # WO52 §3: the 9 PM sites line
             "sites": health.beat(db), "alarms": alarm.beat(db),            # WO53 §3: why a site is ✗, the 🚨 said
             "quiet": quiet.beat(db),                       # WO54 §3: thrift-api mirrors the owner's quiet hours
@@ -1638,19 +1640,22 @@ def cover_fix(items: list[str] = typer.Argument(..., help="the items whose live 
 
 
 @app.command("price-drop")
-def price_drop_cmd(list_: bool = typer.Option(False, "--list", help="each live item's drops: done, next, why none"),
+def price_drop_cmd(list_: bool = typer.Option(False, "--list", help="each live item's cut (its date, made, or why "
+                                                                    "none) and its 30-day relist's date"),
                    skip: str = typer.Option(None, "--skip", help="this item never drops (the twin of 'no drop')"),
                    dry_run: str = typer.Option(None, "--dry-run", help="the item's next price filled in on each "
                                                                        "site's edit page, never saved"),
-                   now: str = typer.Option(None, "--now", help="the item's next drop made now")) -> None:
-    """WO41: automatic price drops — 10% on every site 30 days after an item is live on all of them, 10% again 30 days
-    later, then never again. --dry-run and --now are done by the running poster (its next idle turn on each site)."""
+                   now: str = typer.Option(None, "--now", help="the item's cut made now")) -> None:
+    """WO71: the automatic price drop — ONE 10% cut on every site 14 days after an item is live on all of them, never
+    a second; at day 30 it is listed again as new at her own price (relistcycle) and the cycle starts over. --dry-run
+    and --now are done by the running poster (its next idle turn on each site)."""
     from thrift_agent import pricedrop
     s, db = settings(), _db()
     if sum(map(bool, (list_, skip, dry_run, now))) != 1:
         raise typer.BadParameter("one of --list, --skip <item>, --dry-run <item>, --now <item>")
     if list_:
-        pricedrop.plan(db)
+        from thrift_agent import relistcycle
+        pricedrop.plan(db, hold=not relistcycle.cuts_on(s))          # WO71: the cut waits for the cycle's switch
         for line in pricedrop.listing_text(db) or ["no live item"]:
             print(escape(line))
         return
@@ -1675,7 +1680,8 @@ def price_drop_cmd(list_: bool = typer.Option(False, "--list", help="each live i
         raise typer.BadParameter(f"{iid} gets no drop: {why}")
     started = pricedrop.plan(db, item=iid, force=True)
     print(escape(f"{iid}: " + (f"{started[0].split(':')[1]} started — the running poster makes it on each site"
-                               if started else "no stage to start (two drops made already)")))
+                               if started else "no cut to make (its one cut is made already, or it isn't live on all "
+                                               "its sites yet)")))
 
 
 def crosslist_name(db, iid: str) -> str:
@@ -2054,6 +2060,105 @@ def everysite_cmd(ask: bool = typer.Option(False, "--ask", help="have the runnin
     if say:
         from thrift_agent import notify
         notify.ops(text)
+
+
+@app.command("relist-cycle")
+def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-out as it stands: who is due, the first "
+                                               "day's items with their prices, how many days it takes"),
+                     send: bool = typer.Option(False, "--send", help="with --plan: also to the owner's private chat"),
+                     status: bool = typer.Option(False, "--status", help="the practice runs recorded, the cycles under "
+                                                 "way and each site's state"),
+                     practice: str = typer.Option(None, "--practice", help="poshmark | depop | vinted | ebay: have the "
+                                                  "running poster open that site's delete dialog once, record its "
+                                                  "buttons and press Cancel"),
+                     item: str = typer.Option(None, "--item", help="with --practice: on this item's listing"),
+                     record: str = typer.Option(None, "--record", help="poshmark | depop | vinted: have the running "
+                                                "poster READ one page of that site (--url) and keep its scrubbed "
+                                                "shape beside the DB — nothing is clicked"),
+                     keep_lower: str = typer.Option(None, "--keep-lower", help="an item id: every site where "
+                                                    "she lowered its price by hand keeps HER price at the relist (the "
+                                                    "twin of her 'keep her lower price …')"),
+                     url: str = typer.Option(None, "--url", help="with --record: the page's address"),
+                     candidate: list[str] = typer.Option(None, "--candidate", help="with --record (Depop / Vinted): "
+                                                         "a JSON address of the site to read once with GET")) -> None:
+    """WO71: the 30-day relist (thrift_agent/relistcycle.py) — an item unsold 30 days after it was live everywhere is
+    deleted on every site and posted again as a new listing at her own price. `--plan` prints the roll-out (`--send`:
+    to the private chat); `--practice <site>` asks the running poster for that site's practice run (the first real
+    delete on a site waits for it); `--status` shows where things stand. The switch itself is `relist_cycle.enabled` /
+    `.start` in config/settings.yaml. Nothing here deletes anything."""
+    from thrift_agent import crosslist, quiet, relistcycle
+    s, db = settings(), _db()
+    if keep_lower:
+        try:
+            kept = relistcycle.keep_item(db, keep_lower.strip())
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from None
+        print(escape(f"{keep_lower}: " + (f"her lower price is kept at the relist on "
+                                           f"{', '.join(crosslist.LABEL[mp] for mp in kept)}" if kept else
+                                           "no price of hers below its own on any site — nothing kept")))
+        return
+    if record:
+        site = record.strip().lower()
+        if site not in relistcycle.HOSTS or not url:
+            raise typer.BadParameter("--record poshmark | depop | vinted --url <the page's address>")
+        try:
+            asked = relistcycle.request_record(db, site, url, list(candidate or []))
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from None
+        print(escape(f"asked the running poster to read {asked} on its next idle turn (read only: nothing clicked, no "
+                     f"name kept) — the result: {s.path('db').parent / 'relist_probe'}/{site}-<time>.json"))
+        return
+    if practice:
+        site = practice.strip().lower()
+        if site not in relistcycle.ORDER:
+            raise typer.BadParameter("--practice poshmark | depop | vinted | ebay")
+        if item and db.item(item) is None:
+            raise typer.BadParameter(f"unknown item {item}")
+        relistcycle.request_practice(db, site, item)
+        print(f"asked the running poster for {crosslist.LABEL[site]}'s practice run on its next idle turn (its delete "
+              "dialog opened, its buttons recorded, Cancel pressed — one private line says how it went)")
+        return
+    if status:
+        st = relistcycle.status(db)
+        print(f"switched on: {relistcycle.on(s)} (relist_cycle.enabled {s.get('relist_cycle.enabled', False)}, start "
+              f"{s.get('relist_cycle.start')}, {relistcycle.per_day(s)} items a day)")
+        for mp in relistcycle.ORDER:
+            rec = st["practice"].get(mp) or {}
+            why = relistcycle.ready(s, db, mp)
+            print(escape(f"  {crosslist.LABEL[mp]:8s} " + ("ready" if why is None else f"NOT ready: {why}")
+                         + (f" · practice {rec.get('at', '')[:16]} buttons {(rec.get('window') or {}).get('buttons')}"
+                            if rec else "")))
+        states: dict = {}
+        for r in st["sites"]:
+            states[(r["marketplace"], r["state"])] = states.get((r["marketplace"], r["state"]), 0) + 1
+        print(f"cycles under way: {sum(1 for c in st['cycles'] if c['state'] == 'running')} · done: "
+              f"{sum(1 for c in st['cycles'] if c['state'] == 'done')}")
+        for (mp, state), n in sorted(states.items()):
+            print(f"  {crosslist.LABEL.get(mp, mp):8s} {state:9s} {n}")
+        for r in st["sites"][:40]:
+            if r["state"] in ("skipped", "failed", "left"):
+                print(escape(f"    {r['item_id']} {r['marketplace']:8s} {r['state']:8s} {str(r['why'] or '')[:110]}"))
+        return
+    if not plan:
+        raise typer.BadParameter("--plan [--send] | --status | --practice <site> | --record <site> --url <address> "
+                                 "| --keep-lower <item>")
+    data = relistcycle.rollout(s, db)
+    text = relistcycle.rollout_text(data)
+    print(escape(text))
+    print(f"\n({data['due']} due · {data['days']} days at {data['per_day']} a day · switched on: {data['on']} · "
+          f"start {data['start']})")
+    for i in data["items"]:
+        print(escape(f"  {i['item']} {i['days_over']:3d} d over  ${i['approved']:<4d} " + " · ".join(
+            f"{mp} {'hers' if v.get('hers') else 'stays' if v.get('stays') else '$' + str(v['shown'])}"
+            + ("" if v.get("hers") or v.get("stays") else "↑hand" if v.get("hand_raise") else "↓hand"
+               if v.get("hand_cut") else "↓kept" if v.get("kept_lower") else "")
+            for mp, v in i["sites"].items()) + f"  {i['title'][:40]}"))
+    if send:
+        if quiet.closing(None, db):
+            raise typer.BadParameter(f"the quiet hours ({quiet.cfg().label()}): nothing is sent until they end")
+        from thrift_agent import notify
+        notify.ops(text)
+        print("sent to the private chat")
 
 
 @app.command("sync")
