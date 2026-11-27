@@ -359,3 +359,26 @@ def test_a_kids_letter_size_goes_on_depops_ages_menu():
                 size_us="XL", kids="girls", tab="Girls")
     assert map_depop(item, ask=no_model).size == "16 years"     # WO52 §1: never skipped (Depop's kids sizes are ages)
     assert map_vinted(item, ask=no_model, ask_length=no_model).size == "XL"
+
+
+def test_depops_gender_for_a_kids_category_is_ours_when_sure_else_its_unisex_and_none_elsewhere():
+    """Live 2026-11-27 1:09 AM (the Mud Pie sweater, read girls at 0.6): "Depop refused the form: Please select a
+    gender" — Depop's Kids categories now need Boys / Girls / Unisex."""
+    kid = dict(dept="Kids", cat="Shirts & Tops", sub="Tees - Short Sleeve", item_type="tee", size_value="XL",
+               size_us="XL", tab="Girls")
+    unsure = view(kids="girls", **kid)                                # the reading alone: confidence 0.0
+    assert map_depop(unsure, ask=no_model).gender == "Unisex"
+    for said, want in (("girls", "Girls"), ("boys", "Boys"), ("unisex", "Unisex")):
+        sure = view(kids=said, **kid)
+        sure.facts.kids_gender_confidence = 1.0                       # her answer, or a sure reading (≥ 0.70)
+        assert map_depop(sure, ask=no_model).gender == want
+    at_the_line = view(kids="boys", **kid)
+    at_the_line.facts.kids_gender_confidence = 0.69
+    assert map_depop(at_the_line, ask=no_model).gender == "Unisex"
+    assert map_depop(view(), ask=no_model).gender is None             # a women's skirt: the form has no such choice
+
+
+def test_the_read_back_expects_the_gender_only_where_the_form_shows_one():
+    from thrift_agent.post.ext_driver import OneOf
+    assert OneOf(["Girls"]).matches("Girls") and OneOf(["Girls"]).matches("girls")
+    assert not OneOf(["Girls"]).matches("Boys") and not OneOf(["Unisex"]).matches("")

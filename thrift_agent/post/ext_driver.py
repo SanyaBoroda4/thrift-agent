@@ -368,6 +368,8 @@ class ExtensionPoster(Poster):
                 want["group-input"] = Chosen([fb])         # WO52 §1: the family's Other, chosen on purpose (noted)
                 self.guesses.append(f"Depop: category set to {fb.replace(' > ', ' › ')} (closest)")
             want["typed_left"] = []                    # WO51: no text typed in a multi-select that never became a chip
+            if "gender" in (seen or {}):               # 2026-11-27: a Kids category's required Gender, where shown
+                want["gender"] = OneOf([getattr(f, "gender", None) or "Unisex"])
             for name, values in (f.attributes or {}).items():
                 want[f"attributes.{name}-input"] = Chosen(ours(f"attributes.{name}-input", values))
             # WO45 (live 2026-10-18, the Polo tee): Depop's menu had no "Extra small" — the page took the smallest

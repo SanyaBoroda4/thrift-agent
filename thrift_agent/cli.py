@@ -1974,6 +1974,88 @@ def cards(backfill: bool = typer.Option(False, "--backfill", help="send the ✅ 
     print(f"{len(done)} card{'s' if len(done) != 1 else ''} {verb}" if done else "no item live on a site lacks its card")
 
 
+@app.command("everysite")
+def everysite_cmd(ask: bool = typer.Option(False, "--ask", help="have the running poster read the Depop, Vinted and "
+                                           "eBay shops again (within 5 minutes; read only) — then run this again"),
+                  apply: bool = typer.Option(False, "--apply", help="put what is missing back in line and edit the "
+                                             "✅ cards in place (an item that never had a card gets its one)"),
+                  say: bool = typer.Option(False, "--say", help="send the one private line"),
+                  reuse: bool = typer.Option(False, "--reuse", help="Poshmark's pages as this command last read them "
+                                             "(no new reads)")) -> None:
+    """The every-site check (2026-11-27): for every active item that isn't sold, the sites it should be on against
+    where it is really live — by each site's OWN data: Poshmark's public page of each listing (read here, one GET
+    each), Depop's / Vinted's / eBay's own shop lists as the running poster last read them (`--ask` first for fresh
+    ones). Prints the table; `--apply` acts on it; `--say` sends "All N items: Poshmark N · Depop N · Vinted N · eBay
+    N live; M cards updated; K still waiting (why)" privately. Nothing on a site is clicked."""
+    from thrift_agent import crosslist, everysite, quiet
+    s, db = settings(), _db()
+    if ask:
+        everysite.ask(db)
+        print("asked the running poster to read the Depop, Vinted and eBay shops at its next photo check (within 5 "
+              "minutes; read only) — run `thrift everysite` again after their photocheck_bulk events")
+        return
+    if (apply or say) and quiet.closing(None, db):     # WO54 §3: the Mac sends nothing in the owner's quiet hours
+        raise typer.BadParameter(f"the quiet hours ({quiet.cfg().label()}): nothing is sent or queued until they end "
+                                 "(without --apply / --say it only reads)")
+    shops = {mp: everysite.load_shop(s, mp) for mp in everysite.SHOP_SITES}
+    for mp, shop in shops.items():
+        when = shop["at"].astimezone().strftime("%a %I:%M %p") if shop.get("at") else "never"
+        print(f"{crosslist.LABEL[mp]}'s own list: read {when}, {shop.get('n', 0)} listings, "
+              f"{'to its end' if shop.get('complete') else 'NOT to its end'}"
+              + ("" if shop.get("fresh") else f" — [yellow]{escape(shop.get('why') or 'not fresh')}[/]")
+              + (f" · {n} live there that no record of ours holds (hers / older: left alone)"
+                 if (n := everysite.strangers(db, mp, shop)) else ""))
+    items = everysite.active_items(db)
+    kept = everysite.shops_dir(s) / "poshmark.json"
+    posh = None
+    if reuse:
+        try:
+            posh = json.loads(kept.read_text(encoding="utf-8")).get("readings")
+        except (OSError, ValueError):
+            posh = None
+    if posh is None:
+        print(f"reading Poshmark's public page of {len(items)} items (one GET each, paced) …")
+        posh = everysite.read_poshmark(db, items)
+        try:
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_text(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                        "readings": posh}), encoding="utf-8")
+        except OSError:
+            pass
+    table = everysite.check(s, db, shops, posh, items)
+    print(f"\n{table['n']} active items that aren't sold — live by each site's own data: "
+          + " · ".join(f"{crosslist.LABEL[mp]} {table['live'][mp]}" for mp in everysite.SITES))
+    for head, rows in (("should be up and isn't", table["waiting"]),
+                       ("our records say live, the site's own data doesn't show it", table["doubt"]),
+                       ("left as they are", table["left"])):
+        print(f"\n{head}: {len(rows)}")
+        for iid, mp, why in rows:
+            print(escape(f"  {iid}  {crosslist.LABEL[mp]:8s} {table['items'][iid]['title'][:44]:44s} {why}"))
+    state = everysite.cards(s, db, table)
+    print(f"\n✅ cards: {len(state['stale'])} whose text would change, {len(state['none'])} items that never had one, "
+          f"{len(state['dead'])} links to a listing its site doesn't show live")
+    for iid, mp, url, how in state["dead"]:
+        print(escape(f"  {iid}  {crosslist.LABEL.get(mp, mp):8s} {url}  ({how})"))
+    done = None
+    if apply:
+        done = everysite.apply(s, db, table)
+        print(f"\nback in line: {len(done['requeued'])} · left (reached the site, or not requeueable): "
+              f"{len(done['kept'])} · cards edited: {len(done['edited'])} · first cards sent: {len(done['sent'])}")
+        for iid, mp, why in done["kept"]:
+            print(escape(f"  kept {iid} {mp}: {why}"))
+    try:
+        (everysite.shops_dir(s) / "everysite.json").write_text(json.dumps(
+            {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "table": table, "cards": state,
+             "done": done}, default=str), encoding="utf-8")
+    except OSError:
+        pass
+    text = everysite.line(table, done)
+    print("\n" + escape(text))
+    if say:
+        from thrift_agent import notify
+        notify.ops(text)
+
+
 @app.command("sync")
 def sync_cmd(push: bool = typer.Option(True, "--push/--no-push", help="send the changes now"),
              all_: bool = typer.Option(False, "--all", help="every item and listing again, not only the changed ones")

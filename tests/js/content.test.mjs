@@ -408,6 +408,39 @@ test("Depop 2026-11-27: with nothing of ours in the folded section, Depop's own 
   assert.equal(p.w.__unfolds, 1);
 });
 
+// Live 2026-11-27 1:09 AM (the Mud Pie kids' sweater, right after the new form's fix went in): "Depop refused the form:
+// Please select a gender | Gender: marked invalid" — a Kids category's required Gender (Boys / Girls / Unisex).
+const KIDS_JOB = { ...DEPOP_JOB, job_id: "depop-kids",
+  fields: { ...DEPOP_JOB.fields, category: "Kids > Bottoms > Pants", size: "4 years", gender: "Girls" } };
+
+test("Depop 2026-11-27: a Kids category's required Gender is pressed once and read back; no such step elsewhere", async () => {
+  const p = page("depop", undefined, undefined, { ...DEPOP_2026_11_27, gender2026: true });
+  await run(p, KIDS_JOB);
+  const result = p.last();
+  assert.equal(result.event, "result", JSON.stringify(result));
+  assert.deepEqual(plain(result.failed), []);
+  assert.equal(result.seen.gender, "Girls");
+  assert.equal(p.w.__gender, "Girls");
+  assert.equal(p.w.__genderPresses, 1);
+  assert.deepEqual(plain(result.seen["group-input"]), ["Kids > Bottoms > Pants"]);
+  // a women's listing on the same form: no Gender choice, nothing pressed, nothing reported
+  const w = page("depop", undefined, undefined, { ...DEPOP_2026_11_27, gender2026: true });
+  await run(w, DEPOP_JOB);
+  assert.equal(w.last().event, "result", JSON.stringify(w.last()));
+  assert.equal("gender" in plain(w.last().seen), false);
+  assert.equal(w.w.__genderPresses, 0);
+});
+
+test("Depop 2026-11-27: a kids' row mapped before the Gender rule (none in the job) takes the form's Unisex", async () => {
+  const p = page("depop", undefined, undefined, { ...DEPOP_2026_11_27, gender2026: true });
+  const { gender: _none, ...fields } = KIDS_JOB.fields;
+  await run(p, { ...KIDS_JOB, job_id: "depop-kids-old", fields });
+  const result = p.last();
+  assert.equal(result.event, "result", JSON.stringify(result));
+  assert.deepEqual(plain(result.failed), []);
+  assert.equal(result.seen.gender, "Unisex");
+});
+
 test("Depop: its own suggestions coming late are waited for, then ours go over them (live: the package)", async () => {
   const p = page("depop", undefined, undefined, { sizeLag: 150, brandDelay: 100, aiDelay: 2000 });
   p.w.Thrift.timeoutScale = 1;                          // the real waits: Depop's suggestions 2 s after the photos

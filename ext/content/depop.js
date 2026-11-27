@@ -971,6 +971,38 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
     return "Depop Shipping (the form's only way)";
   }
 
+  // Depop 2026-11-27 (live: the Mud Pie sweater, "Depop refused the form: Please select a gender | Gender: marked
+  // invalid"): a Kids category shows a required Gender choice — div[role=radiogroup][aria-labelledby=gender-label]
+  // with plain buttons (aria-pressed) Boys / Girls / Unisex. Ours pressed with a real click (one already pressed is
+  // left alone); a job without one (a row mapped before this), or a value the form doesn't offer: its Unisex.
+  const genderGroup = () => T.$$(S().gender?.selectors || []).find(T.visible) || null;
+  const genderButtons = (g) => [...g.querySelectorAll(S().gender?.options || "button[aria-pressed]")];
+  const genderText = (b) => (b.textContent || "").replace(/\s+/g, " ").trim();
+  const genderShown = () => {
+    const g = genderGroup();
+    if (!g) return null;                                 // no such choice on this form (not a Kids category)
+    const b = genderButtons(g).find((x) => x.getAttribute("aria-pressed") === "true");
+    return b ? genderText(b) : "";
+  };
+  async function gender(st, f) {
+    const kids = /^kids\b/i.test(String(f.category || ""));
+    const g = await T.until(genderGroup, kids ? 3000 : 300);
+    if (!g) return "no gender choice on this form";
+    const want = f.gender || "Unisex";
+    const buttons = genderButtons(g);
+    const b = buttons.find((x) => T.norm(genderText(x)) === T.norm(want))
+      || buttons.find((x) => T.norm(genderText(x)) === "unisex");
+    if (!b) throw new T.SiteChanged(`gender: no '${want}' (offered: ${buttons.map(genderText).join(", ")})`);
+    if (b.getAttribute("aria-pressed") !== "true") {
+      await T.click(b);
+      await T.until(() => (b.getAttribute("aria-pressed") === "true" ? true : null), 1500);
+    }
+    if (b.getAttribute("aria-pressed") !== "true") throw new Error("gender: the choice didn't take");
+    st.gender = genderText(b);
+    if (T.norm(st.gender) !== T.norm(want)) st.guesses.push(`Depop: gender set to ${st.gender} (its form has no '${want}')`);
+    return st.gender;
+  }
+
   T.sites.depop = {
     async fill(job, files, st) {
       const f = job.fields;
@@ -1014,6 +1046,7 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
         T.type(await T.need(S().description.selectors, "description"), job.copy.description));
       await T.step("category", st, async () =>
         choose(st, ids.category, f.category, { typed: f.category.split(" > ").pop(), category: true }));
+      await T.step("gender", st, async () => gender(st, f));   // 2026-11-27: a Kids category's required Gender
       if (f.size) await T.step("size", st, async () => size(st, f.size));
       await T.step("brand", st, async () => (f.brand ? brand(st, f.brand, f.brand_typed, T.brandNames(f))
         : brandOther(st, null)), { limit: 60000 });       // WO35: Depop requires one — no brand is "Other"
@@ -1082,6 +1115,10 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
         if (T.norm(valueOf(ids.condition)) !== T.norm(f.condition)) {
           st.notes.push(`the condition read '${valueOf(ids.condition)}': chosen again`);
           await choose(st, ids.condition, f.condition);
+        }
+        if (genderShown() !== null && T.norm(genderShown()) !== T.norm(st.gender || f.gender || "Unisex")) {
+          st.notes.push(`the gender read '${genderShown()}': chosen again`);
+          await gender(st, f);
         }
         const brandBox = T.byId(ids.brand);
         if ((!f.brand || st.brandOther) && brandBox && T.norm(brandBox.value) !== "other") {
@@ -1169,6 +1206,7 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
       if (f.category) {
         await T.step("category", st, async () =>
           choose(st, ids.category, f.category, { typed: f.category.split(" > ").pop(), category: true }));
+        await T.step("gender", st, async () => gender(st, f));   // a Kids category asks for one (2026-11-27)
       }
       if (f.size) {
         await T.quiet(600, 4000);                        // the size menu follows the category
@@ -1215,6 +1253,7 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
         : st.categoryFallback && (T.norm(cat) === "other" || catIs(cat, st.categoryFallback)) ? st.categoryFallback
           : cat] : [];
       seen.category_fallback = st.categoryFallback || null;      // WO52 §1: the family's Other, chosen on purpose
+      if (genderShown() !== null) seen.gender = genderShown();    // 2026-11-27: only where the form has the choice
       for (const cid of [ids.condition, ids.size, ids.package]) if (of(cid)) seen[cid] = [of(cid)];
       seen[ids.brand] = of(ids.brand) || null;
       seen.brand_choice = st.brandChoice || null;         // WO36: what the brand step picked, and how

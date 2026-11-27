@@ -94,6 +94,29 @@ if (F.enhance2026) {
     toggle.querySelector("span").textContent = box.hidden ? "Show All" : "Show Less";
   });
 }
+// 2026-11-27 1:09 AM (live, the Mud Pie kids' sweater: "Please select a gender"; window.__FIXTURE.gender2026): a Kids
+// category shows a required Gender choice under the category — a radiogroup of plain buttons (aria-pressed) Boys /
+// Girls / Unisex; Post without one is refused. window.__gender: the one pressed; window.__genderPresses counts.
+window.__gender = null; window.__genderPresses = 0;
+function genderChoice(show) {
+  let g = document.getElementById("gender-group");
+  if (!F.gender2026) return;
+  if (!show) { if (g) g.remove(); window.__gender = null; return; }
+  if (g) return;
+  g = document.createElement("div");
+  g.id = "gender-group"; g.tabIndex = -1;
+  g.setAttribute("role", "radiogroup"); g.setAttribute("aria-labelledby", "gender-label"); g.setAttribute("aria-invalid", "false");
+  g.innerHTML = '<p id="gender-label">Gender</p><div>' + ["Boys", "Girls", "Unisex"].map((n) =>
+    '<button aria-pressed="false" type="button"><span>' + n + "</span></button>").join("") + "</div>";
+  for (const b of g.querySelectorAll("button")) {
+    b.addEventListener("click", () => {
+      window.__genderPresses++;
+      for (const x of g.querySelectorAll("button")) x.setAttribute("aria-pressed", String(x === b));
+      window.__gender = b.textContent.trim();
+    });
+  }
+  document.getElementById("group-input").closest(".field").after(g);
+}
 const DEPTS ={"Men > Bottoms": ["Sweatpants", "Pants"], "Women > Bottoms": ["Sweatpants", "Pants", "Skirts"],
                "Kids > Bottoms": ["Sweatpants", "Pants"]};
 // WO51 (live 2026-11-01): "Vests" under Women › Coats and jackets AND Women › Suits (window.__FIXTURE.vests)
@@ -162,6 +185,7 @@ function wire(id) {
           // 2026-11-27 (live, window.__FIXTURE.catDept): the field reads "<department> > <leaf>" ("Women > Bags")
           input.value = F.catDept ? heading.split(" > ")[0] + " > " + t : t;
           menu.innerHTML = ""; dept = heading.split(" > ")[0]; categoryAt = Date.now();
+          genderChoice(dept === "Kids");
           window.__picked.category = heading + " > " + t;
           document.getElementById("size-field").classList.remove("later");
           document.getElementById("material-field").classList.remove("later");
@@ -243,6 +267,15 @@ window.__readd = (id, v) => { chosen[id] = [...(chosen[id] || []), v]; chips(id)
 document.getElementById("form").addEventListener("submit", (e) => {
   e.preventDefault();
   fetch("/api/post-click").catch(() => {});
+  if (document.getElementById("gender-group") && !window.__gender) {   // 2026-11-27: a Kids listing needs its Gender
+    const g = document.getElementById("gender-group");
+    g.setAttribute("aria-invalid", "true");
+    const err = document.createElement("p");
+    err.className = "styles_errorText__x";
+    err.textContent = "Please select a gender";
+    g.appendChild(err);
+    return;
+  }
   if (!document.getElementById("brand-input").value) {        // WO35: Depop requires a brand
     const err = document.createElement("p");
     err.className = "styles_errorText__x";

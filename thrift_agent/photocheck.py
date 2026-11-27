@@ -144,6 +144,7 @@ async def bulk_reads(s: Settings, db: DB, ps: dict, sites: list[str], now: datet
             db.kv_set(SHAPE_SAID, json.dumps(said))
             db.log(None, "photocheck_shape", {"site": mp, "keys": bulk["shape"], "source": bulk.get("source")})
         out[mp] = bulk_lookup(mp, bulk)
+        save_shop(s, mp, bulk, now)                # the every-site check reads the shop's own list from there
         # WO56 §0.3: how far the read went — its pages, whether it reached the shop's end (`complete`), the JSON address
         # that answered (`base`: to be recorded in ext/selectors.json) and the ones that didn't (`tried`)
         db.log(None, "photocheck_bulk", {"site": mp, "listings": len(bulk.get("listings") or []),
@@ -152,6 +153,30 @@ async def bulk_reads(s: Settings, db: DB, ps: dict, sites: list[str], now: datet
                                             if bulk.get(k) is not None}})
         _keep_control(db, mp, bulk)
     return out
+
+
+SHOP_KEYS = ("id", "slug", "url", "title", "price", "sold", "sku", "photos", "is_closed", "is_hidden", "is_draft",
+             "is_reserved", "closing")
+
+
+def save_shop(s: Settings, mp: str, bulk: dict, now: datetime) -> Path | None:
+    """The every-site check (2026-11-27): the shop's own list as this bulk read gave it, kept beside the DB
+    (<var>/shops/<site>.json: when, whether the read reached the shop's end, each listing's id / slug / address /
+    title / price / state — nothing of a buyer) — the proof of where an item is really live, whatever our records say.
+    Written whole, then renamed over the last one; a failure to write never stops the photo check."""
+    try:
+        d = s.path("db").parent / "shops"
+        d.mkdir(parents=True, exist_ok=True)
+        listings = [{k: rec.get(k) for k in SHOP_KEYS if rec.get(k) is not None}
+                    for rec in bulk.get("listings") or [] if isinstance(rec, dict)]
+        data = {"site": mp, "at": now.isoformat(timespec="seconds"), "complete": bool(bulk.get("complete")),
+                "total": bulk.get("total"), "source": bulk.get("source"), "listings": listings}
+        tmp = d / f"{mp}.json.new"
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(d / f"{mp}.json")
+        return d / f"{mp}.json"
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
 
 
 def _keep_control(db: DB, mp: str, bulk: dict) -> None:

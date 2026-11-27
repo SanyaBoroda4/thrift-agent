@@ -214,6 +214,18 @@ edit_photos, edit_save, delete_*, listing_*; UNVERIFIED: captcha, mark_sold (Dep
   can come up with fields blank — refilled from `fields_json`). Delete: `button[aria-label='Delete listing']` → "Delete
   listing" window → Delete listing once → the address gone = done. Receipts: `webapi.depop.com/presentation/api/v1/
   receipts/?role=seller` with the page's Bearer token, without cookies.
+- **Depop's form of 2026-11-27** (live 12:12 AM: every job "source-input: not on the page", the canary "Mismatch:
+  group-input Women > Bags"): Source, Age, Style, Body fit, Type, Material, Occasion are folded into "Enhance your
+  listing" (`div#enhancements-content[hidden]`, its `button[aria-controls=enhancements-content][aria-expanded]` "Show
+  All") — a field inside a folded section: that section's own disclosure button pressed ONCE (`depop.js unfold`,
+  selectors.json `folded`; `T.disclosure`: type=button, aria-expanded, outside dialogs, no forbidden word, none of
+  the recorded submit / save / delete controls — Depop's catch-all `mark_sold: button` forbids every button for the
+  healer); the category field reads "<department> > <leaf>" ("Women > Bags"; `catIs` takes the leaf, that, or the
+  path); the Shipping section names no "Depop Shipping" — "Once your item sells, you'll receive a free shipping label
+  and QR code …" (`shipping.provider_text`; still no "Other"); **a Kids category needs its Gender** (1:09 AM: "Please
+  select a gender"): `div[role=radiogroup][aria-labelledby=gender-label]`, buttons Boys / Girls / Unisex
+  (aria-pressed) — `DepopFields.gender` (`catalogs.depop.kids_gender`: Boys / Girls when the reading is sure or hers,
+  else Unisex — eBay's rule), pressed once, read back (`seen.gender`), expected only where the form shows it.
 **Vinted** (verified: photos, title, description, price, category, brand, empty_brand, size, condition, color,
 material, package, submit, after_publish, listed_later, never_click, hide, wardrobe, shop_links, edit_photos,
 edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listing_title / price / photos, confirm):
@@ -232,6 +244,11 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   hidden); edit `/items/<id>/edit`. Orders: `/api/v2/my_orders?type=sold&status=all&page=1&per_page=20`. Pages may
   pass through `/session-refresh?ref_url=…`. Refused titles: "Title contains too many capital letters" (limit between
   29% and 38%).
+- **Vinted renames category branches** (live 2026-11-27 12:22 AM: "category: no 'Jumpers & sweaters' (offered: …
+  Sweaters and sweatshirts …)"): `vinted.js walkCategory` — each branch by our path's name, else its recorded new name
+  (selectors.json `category.renamed`), else the model's reading of the new wording (WO52 §2: the row only when it IS
+  our branch reworded); the leaf still by its id, and a leaf clicked by its id reads back as ours whatever Vinted
+  calls it now (`st.leafById`). The catalog's paths keep the old names until a refresh.
 **Blocks** seen: Depop's login page and 403 "Forbidden - Depop" in a driven browser; Vinted logged-out
 `[data-testid=header--login-button]` — why Depop / Vinted go through the extension. Chromium: `captureVisibleTab` needs
 `<all_urls>` or `activeTab`.
@@ -1539,6 +1556,19 @@ backfill waits for its plan (`--not-before`).**
   [--since D] [--dry-run | --status] | record | spike <item>` (the section "eBay — the fourth site").
 - WO54: `cards --backfill [--dry-run]` (the ✅ cards never sent, oldest first; refused in the quiet hours) · `quiet
   [--status | --tick | --post-now | --quiet-now]` · `text <item> --title … | --add-line …` (WO53).
+- **The every-site check** (the owner, 2026-11-27; `thrift_agent/everysite.py`, `thrift everysite [--ask] [--apply]
+  [--say] [--reuse]`): every active item that isn't sold — the sites it should be on (Poshmark, Depop, Vinted; eBay by
+  the backfill's rules) against where it is REALLY live by each site's own data: Poshmark's public page of each
+  listing (one GET each, read by the command), Depop's / Vinted's / eBay's own shop lists as the running poster's
+  bulk read last gave them (`photocheck.save_shop` → `<var>/shops/<site>.json`; `--ask` has all three read again
+  within 5 minutes; a list older than 6 h or not read to its end proves nothing either way). The table: should be up
+  and isn't (why) · our records say live, the site's data doesn't show it (the photo check settles each) · left as
+  they are (gone from the site, a written ban, before the backfill's start) · listings on a site no record of ours
+  holds (hers: counted, never touched) · a listing found on a site but not recorded (reported, never posted over).
+  `--apply`: a failed / skipped row that never reached its site back in line; each stale ✅ card edited in place
+  (never a second card; an item that never had one gets it); `--say`: "All N items: Poshmark N · Depop N · Vinted N
+  · eBay N live; M cards updated; K still waiting (why)" privately. A card never links a listing its site no longer
+  has (`card_text`: a `delisted` "gone from …" row is left out). Refused in the quiet hours with `--apply` / `--say`.
 - Telegram: `telegram setup | test [--ops]`. `--marketplace poshmark|depop|vinted` on `poster --publish-first`, `retry`,
   `mark-posted`, `requeue`.
 

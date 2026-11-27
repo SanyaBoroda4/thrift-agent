@@ -605,6 +605,15 @@
         "provider_text": "depop shipping|receive a free shipping label",
         "address": "[data-testid='selectAddressRadio'] input[type='radio']"
       },
+      "gender": {
+        "selectors": [
+          "[role='radiogroup'][aria-labelledby='gender-label']"
+        ],
+        "options": "button[aria-pressed]",
+        "how": "a Kids category's required Gender: the button whose text is ours (Boys / Girls / Unisex) pressed once with a real click; read back by aria-pressed='true'",
+        "verified": false,
+        "seen": "2026-11-27 1:09 AM (live, the Mud Pie kids' sweater's refused form): div[role=radiogroup][aria-labelledby=gender-label][aria-invalid] under the category, p#gender-label 'Gender', three button[type=button][aria-pressed=false] 'Boys' 'Girls' 'Unisex'; Post without one: 'Please select a gender'. The press itself not yet seen live"
+      },
       "folded": {
         "selectors": [
           "[aria-controls]"

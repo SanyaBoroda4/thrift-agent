@@ -1020,6 +1020,8 @@ def card_text(s: Settings, db: DB, iid: str, last: str | None = None) -> str:
             if _to_come(s, it, mp):                    # WO54: Poshmark's queue has no row — said all the same
                 lines.append(html.escape(wait_line(db, iid, mp, None, s), quote=False))
             continue
+        if row["status"] == "delisted" and (row["error"] or "").startswith("gone from "):
+            continue          # 2026-11-27: the site no longer has that page (WO56: its own data) — a dead link is no link
         if row["status"] in WAS_LIVE and row["url"]:          # WO54: a card edited later keeps a sold site's link
             own = f" · ${int(row['price'] or price)}" if each else ""
             lines.append(f'{DOT.get(mp, "•")} <a href="{html.escape(row["url"], quote=True)}">{LABEL.get(mp, mp)}</a>'

@@ -41,6 +41,9 @@ class DepopFields(BaseModel):
     guesses: list[str] = Field(default_factory=list)   # for the "Posted ✓ … — check:" note
     notes: list[str] = Field(default_factory=list)     # for the ops chat
     sku: str | None = None                             # a relisted item's "<item>-r<n>" (relist.depop_sku); else its id
+    # Depop 2026-11-27 (live: the Mud Pie sweater refused, "Please select a gender"): a Kids category's required
+    # Gender — "Boys" | "Girls" | "Unisex"; None for any other department (the form has no such choice there)
+    gender: str | None = None
 
 
 _LENGTH = (("Maxi", r"\bmaxi\b|\bankle[- ]length\b|\bfloor[- ]length\b"), ("Midi", r"\bmidi\b|\btea[- ]length\b"),
@@ -132,6 +135,20 @@ def description(title: str, body: str, tags: list[str], limit: int = 1000) -> st
     return f"{head}\n\n{body}{tail}" if body else f"{head}{tail}"
 
 
+KIDS_SURE = 0.70                 # as pipeline.KIDS_SURE / ebay.mapping.KIDS_SURE: her answer sets 1.0
+
+
+def kids_gender(view: ItemView, path: str) -> str | None:
+    """Depop's Gender for a Kids category: Boys / Girls only when the reading is sure (or hers), else Depop's own
+    "Unisex" — eBay's rule (WO57); Poshmark's "unsure → Girls" is its tab rule, it has no unisex kids. None for a
+    category of another department."""
+    if not str(path or "").startswith("Kids"):
+        return None
+    f = view.facts
+    sure = str(f.kids_gender or "") if (f.kids_gender_confidence or 0) >= KIDS_SURE else ""
+    return {"girls": "Girls", "boys": "Boys"}.get(sure, "Unisex")
+
+
 def map_depop(view: ItemView, ask=None) -> DepopFields:
     """The item's values for Depop's form. MappingError when a required one can't be taken from the facts (the item is
     then skipped on Depop only)."""
@@ -178,4 +195,5 @@ def map_depop(view: ItemView, ask=None) -> DepopFields:
                        size=size, size_set=sid,
                        condition=condition, colors=colors, source=source, age=age, attributes=attrs,
                        package_size=package, price=view.price, photos=photos_for(view, int(cat.form["photos"]["max"])),
-                       category_source=pick.source, guesses=guesses, notes=notes + attr_notes)
+                       category_source=pick.source, guesses=guesses, notes=notes + attr_notes,
+                       gender=kids_gender(view, path))
