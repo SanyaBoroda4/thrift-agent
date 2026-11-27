@@ -902,3 +902,22 @@ def test_the_day_14_cut_waits_for_the_cycles_switch(s, db, sites, said):
     assert rc.cuts_on(s, at) is False
     s.data["price_drop"] = {"alone": True}
     assert rc.cuts_on(s, at) is True
+
+
+def test_a_price_kept_for_her_by_its_item_is_named_in_the_plan_with_its_question(s, db, sites, said):
+    """Alex, 2026-11-27: the Polo tee ($6 on Vinted, card $85) and the biker shorts ($15 on Poshmark, card $95) keep
+    her lower price until she says whether those were corrections of the card price."""
+    tee = up(db, seq=1, price=85)
+    change(db, tee, "vinted", 6, 5)
+    plain = up(db, seq=2, price=40)
+    assert rc.keep_item(db, plain) == [] and rc.kept_lower(db) == {}                  # nothing she lowered: nothing kept
+    assert rc.keep_item(db, tee) == ["vinted"] and rc.kept_lower(db) == {tee: ["vinted"]}
+    with pytest.raises(ValueError):
+        rc.keep_item(db, "i_000000_000000")
+    plan = rc.rollout(s, db, NOW)
+    assert plan["kept"] == [(tee, TITLE, "vinted", 6, 85)] and plan["hand_cuts"] == []
+    text = rc.rollout_text(plan)
+    assert "Were they corrections? Reply “price <amount>” to the item's card" in text
+    assert f"• {TITLE} — Vinted $6 (the card says $85)" in text
+    rc.plan(s, db, NOW)
+    assert site_row(db, tee, "vinted")["price"] == 6 and site_row(db, tee, "poshmark")["price"] == 85

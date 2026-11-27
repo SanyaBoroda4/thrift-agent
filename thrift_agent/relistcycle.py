@@ -793,17 +793,34 @@ def keep_lower(db: DB, words: str):
             hits.append((it["id"], title, sites))
     if len(hits) != 1:
         return "several" if hits else None
+    _keep(db, hits[0][0], hits[0][2], "her words")
+    return hits[0]
+
+
+def _keep(db: DB, iid: str, sites: list[str], by: str) -> None:
     with db.tx():
         data = kept_lower(db)
-        data[hits[0][0]] = sorted(set(data.get(hits[0][0]) or []) | set(hits[0][2]))
+        data[iid] = sorted(set(data.get(iid) or []) | set(sites))
         db.kv_set(KEEP, json.dumps(data))
     for r in db.conn.execute("SELECT * FROM relist_sites WHERE item_id=? AND state IN (?, ?)",
-                             (hits[0][0], DUE, SKIPPED)).fetchall():    # a cycle under way: its price follows
-        listing = db.listing(hits[0][0], r["marketplace"])
-        if listing is not None and r["marketplace"] in hits[0][2]:
-            _set(db, r, price=own_price(db, db.item(hits[0][0]), listing)["price"])
-    db.log(hits[0][0], "relist_keep_lower", {"sites": hits[0][2]})
-    return hits[0]
+                             (iid, DUE, SKIPPED)).fetchall():           # a cycle under way: its price follows
+        listing = db.listing(iid, r["marketplace"])
+        if listing is not None and r["marketplace"] in sites:
+            _set(db, r, price=own_price(db, db.item(iid), listing)["price"])
+    db.log(iid, "relist_keep_lower", {"sites": sites, "by": by})
+
+
+def keep_item(db: DB, iid: str) -> list[str]:
+    """`thrift relist-cycle --keep-lower <item>` — the CLI's twin of her "keep her lower price …", for one item by
+    its id: every site where she lowered its price by hand keeps HER price at the relist. Returns those sites ([]:
+    no price of hers below its own on any site — nothing kept). Raises ValueError for an unknown item."""
+    it = db.item(iid)
+    if it is None:
+        raise ValueError(f"unknown item {iid}")
+    sites = [r["marketplace"] for r in _live_rows(db, iid) if own_price(db, it, r, kept={}).get("hand_cut")]
+    if sites:
+        _keep(db, iid, sites, "cli")
+    return sites
 
 
 def rollout(s: Settings | None, db: DB, now: datetime | None = None) -> dict:
@@ -841,6 +858,8 @@ def rollout(s: Settings | None, db: DB, now: datetime | None = None) -> dict:
                           for mp, v in i["sites"].items() if going(v) and v.get("hand_cut")],
             "hand_raises": [(i["item"], i["title"], mp, v["live"], v["shown"]) for i in items
                             for mp, v in i["sites"].items() if going(v) and v.get("hand_raise")],
+            "kept": [(i["item"], i["title"], mp, v["shown"], i["approved"]) for i in items
+                     for mp, v in i["sites"].items() if going(v) and v.get("kept_lower")],
             "never": never, "on": on(s, now), "start": s.get("relist_cycle.start") if s is not None else None}
 
 
@@ -880,6 +899,13 @@ def rollout_text(plan_: dict) -> str:
             was = f"you set {_money(hand)}" + (f", {_money(live)} now" if live is not None and abs(live - hand) >= 0.5
                                                else "")
             lines.append(f"• {title[:44]} — {crosslist.LABEL[mp]}: {was} → {_money(shown)}")
+    if plan_.get("kept"):
+        lines.append("")
+        lines.append("Kept at your own lower price for now — these look like a card price you corrected by hand. "
+                     "Were they corrections? Reply “price <amount>” to the item's card and that is its price on "
+                     "every site; say so here if it should go back up to the card price instead:")
+        for _iid, title, mp, shown, approved in plan_["kept"]:
+            lines.append(f"• {title[:44]} — {crosslist.LABEL[mp]} {_money(shown)} (the card says {_money(approved)})")
     if plan_["hand_raises"]:
         lines.append("")
         lines.append("A price you raised by hand is kept: " + "; ".join(

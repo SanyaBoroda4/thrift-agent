@@ -2075,6 +2075,9 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
                      record: str = typer.Option(None, "--record", help="poshmark | depop | vinted: have the running "
                                                 "poster READ one page of that site (--url) and keep its scrubbed "
                                                 "shape beside the DB — nothing is clicked"),
+                     keep_lower: str = typer.Option(None, "--keep-lower", help="an item id: every site where "
+                                                    "she lowered its price by hand keeps HER price at the relist (the "
+                                                    "twin of her 'keep her lower price …')"),
                      url: str = typer.Option(None, "--url", help="with --record: the page's address"),
                      candidate: list[str] = typer.Option(None, "--candidate", help="with --record (Depop / Vinted): "
                                                          "a JSON address of the site to read once with GET")) -> None:
@@ -2085,6 +2088,15 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
     `.start` in config/settings.yaml. Nothing here deletes anything."""
     from thrift_agent import crosslist, quiet, relistcycle
     s, db = settings(), _db()
+    if keep_lower:
+        try:
+            kept = relistcycle.keep_item(db, keep_lower.strip())
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from None
+        print(escape(f"{keep_lower}: " + (f"her lower price is kept at the relist on "
+                                           f"{', '.join(crosslist.LABEL[mp] for mp in kept)}" if kept else
+                                           "no price of hers below its own on any site — nothing kept")))
+        return
     if record:
         site = record.strip().lower()
         if site not in relistcycle.HOSTS or not url:
@@ -2128,7 +2140,8 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
                 print(escape(f"    {r['item_id']} {r['marketplace']:8s} {r['state']:8s} {str(r['why'] or '')[:110]}"))
         return
     if not plan:
-        raise typer.BadParameter("--plan [--send] | --status | --practice <site> | --record <site> --url <address>")
+        raise typer.BadParameter("--plan [--send] | --status | --practice <site> | --record <site> --url <address> "
+                                 "| --keep-lower <item>")
     data = relistcycle.rollout(s, db)
     text = relistcycle.rollout_text(data)
     print(escape(text))

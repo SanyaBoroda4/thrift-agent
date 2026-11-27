@@ -399,6 +399,9 @@ ALLOWED = [
     ("approve.py", "Which item? Reply “keep her lower price” followed by words from its title", "answer"),
     ("relistcycle.py", "Reply “no relist” to an item's card to keep it out.", "correction"),
     ("relistcycle.py", "reply “keep her lower price” with the item's name to keep yours", "correction"),
+    # … and the two prices Alex had kept for her (2026-11-27: a card price she had corrected by hand?) — the relist
+    # goes on at her lower price whatever she answers
+    ("relistcycle.py", "Were they corrections? Reply “price <amount>” to the item's card", "correction"),
     ("approve.py", "Poshmark has no {…} under {…} — reply 'category {…} › …' with its name", "answer"),
     ("approve.py", "The sales tracker didn't answer — reply again in a minute", "answer"),
     ("approve.py", "Condition: reply 'condition nwt'", "answer"),
