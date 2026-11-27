@@ -203,3 +203,22 @@ def test_a_bundles_page_that_cannot_be_read_is_unknown(chrome, posh):  # noqa: F
     got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
     assert got == {"error": "Poshmark's Bundles page answered 500"}
     assert run(chrome, site, lambda ctx: posh.in_bundle(ctx, f"{BASE}/listing/T-{ONE}")) is None
+
+
+def test_bundles_of_joins_the_stories_of_one_bundle_by_its_id_or_a_shared_listing():
+    from thrift_agent.post.poshmark import bundles_of
+    raw = [("b1", {ONE}, 2), (None, {ONE, TWO}, 2),          # the state's story (drawn short), the JSON's (no id)
+           ("b2", {THREE}, 1), ("b2", {THREE}, 1), (None, {FOUR}, 1)]
+    got = sorted(bundles_of(raw), key=lambda g: sorted(g[0]))
+    assert got == [({ONE, TWO}, 2), ({THREE}, 1), ({FOUR}, 1)]
+    assert bundles_of([]) == []
+    # two buyers' bundles of one listing are one here: fewer than Poshmark counts — never read in full
+    assert len(bundles_of([("b1", {ONE}, 1), ("b9", {ONE}, 1)])) == 1
+
+
+def test_a_bundle_drawn_short_then_whole_without_its_id_is_whole(chrome, posh):  # noqa: F811
+    later = [{**story("x", TWO, FOUR), "footer_object": {}}]       # the JSON's story of b2 carries no bundle id
+    site = BundlesSite(total=2, count=2, later=later)
+    got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
+    assert {k: got[k] for k in ("ids", "bundles", "complete", "short", "stories", "with_id")} == {
+        "ids": {ONE, TWO, FOUR}, "bundles": 2, "complete": True, "short": 0, "stories": 3, "with_id": 2}

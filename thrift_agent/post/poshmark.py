@@ -518,6 +518,33 @@ def _letters(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+def bundles_of(raw: list[tuple]) -> list[tuple[set, int]]:
+    """WO71: the buyers' bundles as (their listing ids, their own count of items) from every story the page drew of
+    them (pure). Live 2026-11-27 the page's state and the JSON it fetched while scrolled drew 40 bundles as 60
+    stories — one bundle is every story with its id, or sharing a listing with one of them (two buyers' bundles of
+    one listing then count as one: fewer bundles than Poshmark counts — never read in full, never a wrong "no")."""
+    parent = list(range(len(raw)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    seen: dict = {}
+    for i, (key, ids_, _n) in enumerate(raw):
+        for mark in ([("bundle", key)] if key is not None else []) + [("listing", x) for x in ids_]:
+            if mark in seen:
+                parent[root(i)] = root(seen[mark])
+            else:
+                seen[mark] = i
+    groups: dict[int, list] = {}
+    for i, (_key, ids_, n) in enumerate(raw):
+        g = groups.setdefault(root(i), [set(), 0])
+        g[0] |= ids_
+        g[1] = max(g[1], n or 0)
+    return [(ids_, n) for ids_, n in groups.values()]
+
+
 def _found(obj, key: str, depth: int = 0):
     """The first value of `key` anywhere inside `obj` (dicts and lists, 8 levels) — None when there is none."""
     if depth > 8:
@@ -1837,8 +1864,7 @@ class PoshmarkPoster(Poster):
         JSON the page itself receives while scrolled. {"ids": the listing ids in a bundle, "bundles": stories read,
         "total": Poshmark's own count, "complete": every bundle read in full} | {"error"}. No buyer's name is kept."""
         page = await ctx.new_page()
-        stories: dict[str, set] = {}
-        counts: dict[str, int] = {}                     # each bundle's own count of its items
+        raw: list[tuple] = []                           # (its bundle id or None, its listing ids, its own count)
         partial = False
         pending: list[asyncio.Future] = []
         total = None
@@ -1852,13 +1878,9 @@ class PoshmarkPoster(Poster):
                 if str(obj.get("story_type") or "").startswith("bundles") and isinstance(obj.get("content"), dict):
                     content = obj["content"]
                     posts = [p for p in content.get("data") or [] if isinstance(p, dict) and p.get("id")]
-                    # ONE bundle, whichever answer drew it (the page's state, the JSON it fetched while scrolled —
-                    # live 2026-11-27 they drew 40 bundles as 60 stories): by its own id, else its buyer's
-                    key = _found(obj, "bundle_id") or _found(obj.get("header"), "user_id") or \
-                        json.dumps(sorted(str(p["id"]) for p in posts))
-                    stories.setdefault(str(key), set()).update(str(p["id"]) for p in posts)
-                    if isinstance(content.get("count"), int):
-                        counts[str(key)] = max(counts.get(str(key), 0), content["count"])
+                    key = _found(obj, "bundle_id")
+                    raw.append((str(key) if key is not None else None, {str(p["id"]) for p in posts},
+                                content.get("count") if isinstance(content.get("count"), int) else None))
                     return
                 for v in obj.values():
                     take(v)
@@ -1896,13 +1918,14 @@ class PoshmarkPoster(Poster):
             if not isinstance(sell, dict):
                 return {"error": "Poshmark's Bundles page has no buyers' bundles part ($_bundles.bundles.sell)"}
             take(sell)
-            first = len(stories)
+            first = len(raw)
 
             def read_all() -> bool:              # every bundle Poshmark counts, each with every item it counts
-                return total is not None and len(stories) >= total and                     all(n <= len(stories.get(key) or ()) for key, n in counts.items())
+                found = bundles_of(raw)
+                return total is not None and len(found) >= total and all(n <= len(ids_) for ids_, n in found)
 
             def progress() -> tuple:
-                return len(stories), sum(len(v) for v in stories.values())
+                return len(raw), sum(len(r[1]) for r in raw)
             for _ in range(self.BUNDLE_SCROLLS):
                 if read_all():
                     break
@@ -1918,17 +1941,20 @@ class PoshmarkPoster(Poster):
                         break
             await asyncio.gather(*pending, return_exceptions=True)
             # what the bottom of the page offers when not every bundle came (a "Load more"?) — its words only
-            more_buttons = [] if total is None or len(stories) >= total else await page.evaluate(
+            more_buttons = [] if read_all() else await page.evaluate(
                 "() => [...document.querySelectorAll('button, a, [role=button]')].map((b) => (b.innerText || '').trim())"
                 ".filter((t) => /^((load|show|see|view) )?more|^next/i.test(t) && t.length < 30).slice(0, 5)")
         finally:
             await page.close()
-        ids = set().union(*stories.values()) if stories else set()
-        short = sum(1 for key, n in counts.items() if n > len(stories.get(key) or ()))   # drawn with fewer items
+        found = bundles_of(raw)
+        ids = set().union(*(ids_ for ids_, _n in found)) if found else set()
+        short = sum(1 for ids_, n in found if n > len(ids_))               # drawn with fewer items than it holds
         partial = partial or short > 0
-        complete = total is not None and len(stories) >= total and not partial
-        return {"ids": ids, "bundles": len(stories), "total": total, "complete": complete, "first": first,
-                "partial": partial, "short": short, "seen": sorted(set(seen))[:20], "more_buttons": more_buttons}
+        complete = total is not None and len(found) >= total and not partial
+        return {"ids": ids, "bundles": len(found), "total": total, "complete": complete, "first": first,
+                "partial": partial, "short": short, "stories": len(raw),
+                "with_id": sum(1 for r in raw if r[0] is not None), "seen": sorted(set(seen))[:20],
+                "more_buttons": more_buttons}
 
     async def in_bundle(self, ctx: BrowserContext, url: str) -> bool | None:
         """WO71: does a buyer's bundle hold this listing? True / False — None when that can't be told (the page
