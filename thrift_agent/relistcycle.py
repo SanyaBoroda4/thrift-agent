@@ -1056,8 +1056,27 @@ async def serve_record(s: Settings, db: DB, site: str, poster, ctx=None) -> bool
     return True
 
 
+def doctor_lines(s: Settings | None, db: DB, now: datetime | None = None) -> list[str]:
+    """`thrift doctor` (and her "doctor" reply): the cycle's switch, how many items are due, the cycles under way,
+    and each site that isn't ready for a delete yet."""
+    now = now or _now()
+    if on(s, now):
+        switch = "on"
+    elif s is not None and s.get("relist_cycle.enabled", False):
+        switch = f"on from {s.get('relist_cycle.start')}"
+    else:
+        switch = "off"
+    n = len(due(s, db, now))
+    running = db.conn.execute("SELECT COUNT(*) FROM relist_cycles WHERE state='running'").fetchone()[0]
+    out = [f"♻️ 30-day relist: {switch} · {n} item{'s' if n != 1 else ''} due · {running} under way"]
+    if (missing := not_ready(s, db)):
+        out.append("  not ready (nothing is deleted anywhere): "
+                   + "; ".join(f"{crosslist.LABEL[mp]} — {why}" for mp, why in missing.items()))
+    return out
+
+
 def status(db: DB) -> dict:
-    """For doctor, `thrift relist-cycle --status` and the report."""
+    """For `thrift relist-cycle --status` and the report."""
     cycles = [dict(r) for r in db.conn.execute("SELECT * FROM relist_cycles ORDER BY started_at DESC LIMIT 60")]
     sites = [dict(r) for r in db.conn.execute("SELECT * FROM relist_sites ORDER BY updated_at DESC LIMIT 240")]
     return {"practice": practices(db), "cycles": cycles, "sites": sites}

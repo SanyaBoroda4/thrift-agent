@@ -866,3 +866,18 @@ def test_a_relist_being_verified_is_looked_for_at_her_price_there(s, db, sites, 
     posted_again(db, iid, "poshmark", price=120)
     turn(s, db, "poshmark")
     assert runner._render_for(db, iid, "poshmark").price == 85 and reconcile._ours(db)[0]["price"] == 85
+
+
+def test_doctor_says_the_switch_who_is_due_and_what_is_not_ready(s, db, sites, said):
+    from thrift_agent import doctor
+    up(db, seq=1)
+    up(db, seq=2, days=10)
+    assert rc.doctor_lines(s, db, NOW) == ["♻️ 30-day relist: on · 1 item due · 0 under way"]
+    s.data["relist_cycle"].update(enabled=True, start="2026-11-28T14:00:00-05:00")
+    rc.record_practice(db, "vinted", None)
+    assert rc.doctor_lines(s, db, NOW) == [
+        "♻️ 30-day relist: on from 2026-11-28T14:00:00-05:00 · 1 item due · 0 under way",
+        "  not ready (nothing is deleted anywhere): Vinted — no practice run yet (its delete dialog isn't recorded)"]
+    s.data["relist_cycle"]["enabled"] = False
+    assert rc.doctor_lines(s, db, NOW)[0].startswith("♻️ 30-day relist: off · 1 item due")
+    assert any(line.startswith("♻️ 30-day relist: off") for line in doctor.report(s, db))
