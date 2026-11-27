@@ -138,13 +138,22 @@ ONE, TWO, THREE, FOUR = ("6701a2b3c4d5e6f708192a3b", "6701a2b3c4d5e6f708192a3c",
                          "6701a2b3c4d5e6f708192a3e")
 
 
-class BundlesSite:
-    """/bundles/sell with 2 bundles drawn and `total` in all; the page fetches the next ones when scrolled."""
+FIVE, SIX = "6701a2b3c4d5e6f708192a3f", "6701a2b3c4d5e6f708192a40"
 
-    def __init__(self, total=3, later=None, count=None, status=200):
-        self.total, self.status, self.asked = total, status, []
+
+def her(lid, seller="u1"):
+    return {"id": lid, "creator_id": seller, "title": "x", "inventory": {"status": "available"}}
+
+
+class BundlesSite:
+    """/bundles/sell with 2 bundles drawn; the page fetches the next ones when scrolled (`ends`: that page names no
+    next one); /bundles/<id>: a bundle's own page (`bundle_pages`: id → its state)."""
+
+    def __init__(self, total=3, later=None, count=None, status=200, ends=True, bundle_pages=None):
+        self.total, self.status, self.asked, self.ends = total, status, [], ends
         self.later = later if later is not None else [story("b3", THREE)]
         self.first = [story("b1", ONE), story("b2", TWO, count=count)]
+        self.bundle_pages = bundle_pages or {}
 
     async def handle(self, route):
         path = urlparse(route.request.url).path
@@ -157,8 +166,13 @@ class BundlesSite:
                     "{ asked = true; fetch('/vm-rest/users/u1/bundles/sell?max_id=2'); } });</script></body></html>")
             await route.fulfill(status=self.status, content_type="text/html; charset=utf-8", body=body)
         elif path == "/vm-rest/users/u1/bundles/sell":
+            more = {"total": self.total} if self.ends else {"total": self.total, "next_max_id": 3}
             await route.fulfill(status=200, content_type="application/json",
-                                body=json.dumps({"data": self.later, "more": {"total": self.total}}))
+                                body=json.dumps({"data": self.later, "more": more}))
+        elif path.startswith("/bundles/") and path.split("/")[-1] in self.bundle_pages:
+            body = ("<html><body>bundle<script>window.__INITIAL_STATE__ = " + json.dumps(
+                self.bundle_pages[path.split("/")[-1]]) + ";</script></body></html>")
+            await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=body)
         else:
             await route.fulfill(status=404, content_type="text/html", body="<html><body>no</body></html>")
 
@@ -186,8 +200,8 @@ def test_the_buyers_bundles_are_read_to_their_end_nothing_clicked(chrome, posh):
     assert site.asked.count(("GET", "/bundles/sell")) == 2
 
 
-@pytest.mark.parametrize("kw,why", [(dict(total=5), "fewer bundles than Poshmark counts"),
-                                    (dict(count=3), "a bundle drawn with fewer of its items")])
+@pytest.mark.parametrize("kw,why", [(dict(ends=False), "the list's paging never said it ended"),
+                                    (dict(count=3), "a bundle drawn short whose own page can't be read")])
 def test_bundles_not_read_in_full_never_say_no(chrome, posh, kw, why):  # noqa: F811
     site = BundlesSite(**kw)
     got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
@@ -222,3 +236,33 @@ def test_a_bundle_drawn_short_then_whole_without_its_id_is_whole(chrome, posh): 
     got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
     assert {k: got[k] for k in ("ids", "bundles", "complete", "short", "stories", "with_id")} == {
         "ids": {ONE, TWO, FOUR}, "bundles": 2, "complete": True, "short": 0, "stories": 3, "with_id": 2}
+
+
+@pytest.mark.parametrize("page,taken", [
+    ({"$_bundle": {"bundle": {"posts": [her(TWO), her(FIVE), her(SIX)]}}}, True),           # exactly its 3 items
+    ({"$_bundle": {"bundle": {"posts": [her(TWO), her(FIVE), her(SIX)]}},                    # + more of her closet
+      "$_closet": {"more": [her(ONE), her(FOUR)]}}, True),
+    ({"$_bundle": {"bundle": {"posts": [her(TWO), her(FIVE)]}}}, False),                     # fewer than it counts
+    ({"$_bundle": {"bundle": {"posts": [her(FIVE), her(SIX), her(FOUR)]}}}, False),           # not the one drawn
+    ({"$_bundle": {"bundle": {"posts": [her(TWO), her(FIVE), her(SIX, seller="u9")]}}}, False),   # not hers
+])
+def test_a_bundle_drawn_short_is_read_on_its_own_page(chrome, posh, page, taken):  # noqa: F811
+    """Live 2026-11-27: 17 of the 40 bundles were drawn with fewer of their items than they hold — each is read
+    on its own page (/bundles/<id>), taken only when it shows exactly as many of her listings as the bundle counts,
+    the drawn one among them."""
+    site = BundlesSite(count=3, bundle_pages={"b2": page})
+    got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
+    assert got["complete"] is taken and got["short"] == 1 and got["unresolved"] == (0 if taken else 1)
+    assert ("GET", "/bundles/b2") in site.asked and {m for m, _ in site.asked} == {"GET"}
+    if taken:
+        assert got["ids"] == {ONE, TWO, THREE, FIVE, SIX}
+        assert got["pages"][0]["taken"] is True and got["pages"][0]["count"] == 3
+
+
+def test_bundle_items_takes_only_exactly_the_bundles_items():
+    from thrift_agent.post.poshmark import bundle_items
+    assert bundle_items({"ids": {TWO, FIVE, SIX}, "in_bundle": {TWO, FIVE, SIX}}, {TWO}, 3) == {TWO, FIVE, SIX}
+    assert bundle_items({"ids": {ONE, TWO, FIVE, SIX}, "in_bundle": {TWO, FIVE, SIX}}, {TWO}, 3) == {TWO, FIVE, SIX}
+    assert bundle_items({"ids": {ONE, TWO, FIVE, SIX}, "in_bundle": set()}, {TWO}, 3) is None
+    assert bundle_items({"ids": {TWO, FIVE}, "in_bundle": set()}, {TWO}, 3) is None
+    assert bundle_items({"error": "answered 404"}, {TWO}, 3) is None

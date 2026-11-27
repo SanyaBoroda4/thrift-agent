@@ -545,6 +545,19 @@ def bundles_of(raw: list[tuple]) -> list[tuple[set, int]]:
     return [(ids_, n) for ids_, n in groups.values()]
 
 
+def bundle_items(page: dict, drawn: set, count: int) -> set | None:
+    """WO71: a bundle's items from its own page (pure): her listings found under the part named for the bundle,
+    else every listing of hers on the page — taken only when they are exactly as many as the bundle counts and
+    include every one already drawn on the list; anything else (fewer, more — the page also suggesting her other
+    listings —, the page unread) is None: that bundle can't be told."""
+    if page.get("error"):
+        return None
+    for ids_ in (page.get("in_bundle") or set(), page.get("ids") or set()):
+        if len(ids_) == count and drawn <= ids_:
+            return set(ids_)
+    return None
+
+
 def _found(obj, key: str, depth: int = 0):
     """The first value of `key` anywhere inside `obj` (dicts and lists, 8 levels) — None when there is none."""
     if depth > 8:
@@ -1857,30 +1870,36 @@ class PoshmarkPoster(Poster):
 
     async def bundled_listings(self, ctx: BrowserContext) -> dict:
         """WO71: the listings of hers that sit in a buyer's bundle — Poshmark's own "Bundles" page (/bundles/sell),
-        READ in a page of its own: nothing clicked or typed, scrolled to load the rest. Recorded live 2026-11-27:
-        its state `$_bundles.bundles.sell.<her user id>` = {"data": [one story a bundle: {"story_type":
-        "bundles_…", "content": {"count": <items>, "data": [<listing>{"id"}, …]}}], "more": {"total": 40,
-        "next_max_id": 2}} — 38 of 40 drawn at first. Every story the page holds is read from its state and from the
-        JSON the page itself receives while scrolled. {"ids": the listing ids in a bundle, "bundles": stories read,
-        "total": Poshmark's own count, "complete": every bundle read in full} | {"error"}. No buyer's name is kept."""
-        page = await ctx.new_page()
-        raw: list[tuple] = []                           # (its bundle id or None, its listing ids, its own count)
-        partial = False
+        READ in pages of its own: nothing clicked or typed. Recorded live 2026-11-27:
+        - its state `$_bundles.bundles.sell.<her user id>` = {"data": [one story a bundle: {"story_type":
+          "bundles_…", "content": {"count": <its items>, "data": [<listing>{"id", "creator_id"}, …]},
+          "footer_object": {"target": {"data": {"bundle_id"}, "url"}}}], "more": {"total", "next_max_id"}};
+          scrolled, the page fetches the next ones (`vm-rest/users/<her id>/bundles/sales?request=…`);
+        - a bundle of several items is drawn with only some of them (17 of 40 that day) — each such bundle is read
+          on its OWN page (`/bundles/<its id>`): her listings in it, taken only when they are exactly as many as the
+          bundle counts and include the ones already drawn.
+        The list is read in full only when Poshmark's own paging says it ended (a "more" without a next page), and
+        every bundle in full. {"ids", "bundles", "complete", "short", "unresolved", "pages": [what each bundle page
+        showed], …} | {"error"}. No buyer's name is kept; only listing and bundle ids are read."""
+        from thrift_agent.orders import parse_state
+        raw: list[tuple] = []                     # (its bundle id or None, its listing ids, its own count, its page)
+        mores: list[dict] = []                    # every "more" the list gave, in order: the last says if it ended
+        seen: list[str] = []                      # the JSON the page itself fetched while read (address shapes)
         pending: list[asyncio.Future] = []
-        total = None
+        seller = None
 
         def take(obj) -> None:
-            nonlocal partial, total
             if isinstance(obj, dict):
-                more = obj.get("more")
-                if isinstance(more, dict) and isinstance(more.get("total"), int):
-                    total = max(total or 0, more["total"])
+                if isinstance(obj.get("more"), dict):
+                    mores.append(obj["more"])
                 if str(obj.get("story_type") or "").startswith("bundles") and isinstance(obj.get("content"), dict):
                     content = obj["content"]
                     posts = [p for p in content.get("data") or [] if isinstance(p, dict) and p.get("id")]
                     key = _found(obj, "bundle_id")
+                    page_url = _found(obj.get("footer_object"), "url")
                     raw.append((str(key) if key is not None else None, {str(p["id"]) for p in posts},
-                                content.get("count") if isinstance(content.get("count"), int) else None))
+                                content.get("count") if isinstance(content.get("count"), int) else None,
+                                page_url if isinstance(page_url, str) and "/bundle" in page_url else None))
                     return
                 for v in obj.values():
                     take(v)
@@ -1888,22 +1907,23 @@ class PoshmarkPoster(Poster):
                 for v in obj:
                     take(v)
 
-        seen: list[str] = []                           # the JSON the page itself fetched while read (address shapes)
-
         async def grab(resp) -> None:
             try:
                 if resp.request.resource_type in ("xhr", "fetch") and "json" in (resp.headers.get("content-type") or ""):
                     if "poshmark.com" in resp.url:
                         from thrift_agent.orders import shape
                         seen.append(shape(resp.url))
-                    if "bundle" in resp.url or "poshmark.com/vm-rest/" in resp.url:
+                    if "/bundles/" in resp.url:
                         take(await resp.json())
             except Exception:  # noqa: BLE001 — a body that can't be read is only not counted
                 pass
 
+        def ended() -> bool:                      # Poshmark's own paging: the last page names no next one
+            return bool(mores) and not mores[-1].get("next_max_id")
+
+        page = await ctx.new_page()
         page.on("response", lambda resp: pending.append(asyncio.ensure_future(grab(resp))))
         try:
-            from thrift_agent.orders import parse_state
             resp = await page.goto(self.BUNDLES_URL.format(base=self.base_url))
             await page.wait_for_load_state("domcontentloaded")
             if resp is None or resp.status != 200:
@@ -1915,19 +1935,16 @@ class PoshmarkPoster(Poster):
             except ValueError:
                 return {"error": "Poshmark's Bundles page carries no state"}
             sell = ((state.get("$_bundles") or {}).get("bundles") or {}).get("sell")
-            if not isinstance(sell, dict):
+            if not isinstance(sell, dict) or not sell:
                 return {"error": "Poshmark's Bundles page has no buyers' bundles part ($_bundles.bundles.sell)"}
+            seller = str(next(iter(sell)))        # her own user id: the listings of a bundle page that are hers
             take(sell)
             first = len(raw)
 
-            def read_all() -> bool:              # every bundle Poshmark counts, each with every item it counts
-                found = bundles_of(raw)
-                return total is not None and len(found) >= total and all(n <= len(ids_) for ids_, n in found)
-
             def progress() -> tuple:
-                return len(raw), sum(len(r[1]) for r in raw)
+                return len(raw), len(mores)
             for _ in range(self.BUNDLE_SCROLLS):
-                if read_all():
+                if ended():
                     break
                 had = progress()
                 await page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
@@ -1940,21 +1957,94 @@ class PoshmarkPoster(Poster):
                     if progress() == had:
                         break
             await asyncio.gather(*pending, return_exceptions=True)
-            # what the bottom of the page offers when not every bundle came (a "Load more"?) — its words only
-            more_buttons = [] if read_all() else await page.evaluate(
-                "() => [...document.querySelectorAll('button, a, [role=button]')].map((b) => (b.innerText || '').trim())"
-                ".filter((t) => /^((load|show|see|view) )?more|^next/i.test(t) && t.length < 30).slice(0, 5)")
         finally:
             await page.close()
-        found = bundles_of(raw)
-        ids = set().union(*(ids_ for ids_, _n in found)) if found else set()
-        short = sum(1 for ids_, n in found if n > len(ids_))               # drawn with fewer items than it holds
-        partial = partial or short > 0
-        complete = total is not None and len(found) >= total and not partial
-        return {"ids": ids, "bundles": len(found), "total": total, "complete": complete, "first": first,
-                "partial": partial, "short": short, "stories": len(raw),
-                "with_id": sum(1 for r in raw if r[0] is not None), "seen": sorted(set(seen))[:20],
-                "more_buttons": more_buttons}
+        found = bundles_of([r[:3] for r in raw])
+        pages_of: dict[frozenset, str] = {}       # each bundle drawn short: the address of its own page
+        for key, ids_, _n, url in raw:
+            group = next((g for g in found if ids_ <= g[0]), None)
+            # its own page: /bundles/<its id> (the owner's word, 2026-11-27); else the address its story links
+            own = f"/bundles/{key}" if key else (url if url and (url.startswith("/") or
+                                                                 url.startswith(self.base_url)) else None)
+            if group is not None and own:
+                pages_of.setdefault(frozenset(group[0]), own)
+        report: list[dict] = []
+        whole: list[tuple[set, int]] = []
+        for ids_, n in found:
+            if n <= len(ids_):
+                whole.append((ids_, n))
+                continue
+            address = pages_of.get(frozenset(ids_))
+            got = await self._bundle_page(ctx, address, seller) if address else {"error": "no address for it"}
+            took = bundle_items(got, ids_, n)
+            report.append({"count": n, "drawn": len(ids_), "found": len(got.get("ids") or ()),
+                           "in_bundle_part": len(got.get("in_bundle") or ()), "taken": took is not None,
+                           "where": got.get("where"), "http": got.get("http"), "error": got.get("error")})
+            whole.append((took if took is not None else ids_, n))
+        ids = set().union(*(ids_ for ids_, _n in whole)) if whole else set()
+        unresolved = sum(1 for ids_, n in whole if n > len(ids_))
+        return {"ids": ids, "bundles": len(found), "complete": ended() and unresolved == 0, "ended": ended(),
+                "first": first, "stories": len(raw), "with_id": sum(1 for r in raw if r[0] is not None),
+                "short": len(report), "unresolved": unresolved, "pages": report[:20],
+                "total": next((m.get("total") for m in mores if isinstance(m.get("total"), int)), None),
+                "seen": sorted(set(seen))[:20]}
+
+    async def _bundle_page(self, ctx: BrowserContext, address: str, seller: str | None) -> dict:
+        """One buyer's bundle on its own page, READ: her listings on it — every listing object of the page's state and
+        of the JSON it receives whose creator is her ({"ids"}), and those found under a part named for the bundle
+        ({"in_bundle"}: the page may also suggest more of her closet). {"ids", "in_bundle", "where", "http"} |
+        {"error"}."""
+        from thrift_agent.orders import parse_state
+        found: dict[str, set] = {}                # listing id → the paths it was found under
+
+        def walk(obj, path: str, depth: int = 0) -> None:
+            if depth > 12:
+                return
+            if isinstance(obj, dict):
+                lid = obj.get("id")
+                if isinstance(lid, str) and re.fullmatch(r"[0-9a-f]{24}", lid) and \
+                        ("inventory" in obj or "price_amount" in obj or "cover_shot" in obj) and \
+                        (seller is None or str(obj.get("creator_id") or "") == seller):
+                    found.setdefault(lid, set()).add(path)
+                    return
+                for k, v in obj.items():
+                    walk(v, f"{path}.{k}", depth + 1)
+            elif isinstance(obj, list):
+                for v in obj:
+                    walk(v, f"{path}[]", depth + 1)
+        pending: list[asyncio.Future] = []
+
+        async def grab(resp) -> None:
+            try:
+                if resp.request.resource_type in ("xhr", "fetch") and "poshmark.com/vm-rest/" in resp.url and \
+                        "json" in (resp.headers.get("content-type") or ""):
+                    walk(await resp.json(), "json")
+            except Exception:  # noqa: BLE001
+                pass
+        url = address if address.startswith("http") else f"{self.base_url}{address}"
+        if urlparse(url).netloc != urlparse(self.base_url).netloc or "/bundle" not in urlparse(url).path:
+            return {"error": "not a bundle page of Poshmark's"}
+        page = await ctx.new_page()
+        page.on("response", lambda resp: pending.append(asyncio.ensure_future(grab(resp))))
+        try:
+            resp = await page.goto(url)
+            await page.wait_for_load_state("domcontentloaded")
+            await page.wait_for_timeout(1500)
+            if resp is None or resp.status != 200:
+                return {"error": f"answered {resp.status if resp else 'nothing'}", "http": resp.status if resp else None}
+            if "/login" in page.url:
+                raise AccountBlocked("Poshmark's bundle page asks for a sign-in", page="login")
+            try:
+                walk(parse_state(await page.content()), "state")
+            except ValueError:
+                pass
+            await asyncio.gather(*pending, return_exceptions=True)
+        finally:
+            await page.close()
+        where = sorted({re.sub(r"\[\]", "", p.split(".data")[0])[:60] for paths in found.values() for p in paths})[:6]
+        return {"ids": set(found), "in_bundle": {lid for lid, paths in found.items()
+                                                 if any("bundle" in p.lower() for p in paths)},
+                "where": where, "http": resp.status}
 
     async def in_bundle(self, ctx: BrowserContext, url: str) -> bool | None:
         """WO71: does a buyer's bundle hold this listing? True / False — None when that can't be told (the page
