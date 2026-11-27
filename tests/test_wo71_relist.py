@@ -535,7 +535,7 @@ def test_the_new_listing_live_closes_the_cycle_edits_the_card_and_restarts_the_c
     assert text == (f"♻️ Fresh listings today (her prices): {pricedrop.short_name(db, iid)} — Poshmark $40 · "
                     "Depop $40 (links on the cards).")
     assert said.group == [(text, True)] and rc.announce(s, db, later + timedelta(hours=3)) is None    # ONE a day, silent
-    assert rc.beat(s, db, later) == {"today": 1, "running": 0}
+    assert rc.beat(s, db, later) == {"today": 1, "day": "2026-11-20", "running": 0}
 
 
 def test_a_new_listing_the_queue_gave_up_on_is_said_once(s, db, sites, said):

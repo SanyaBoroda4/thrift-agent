@@ -632,6 +632,20 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
     restarts with the new listings' `posted_at`. ONE silent group line a day once the day's items are settled (or at
     8 PM): "♻️ Fresh listings today (her prices): <name> — Poshmark $40 · Depop $40; … (links on the cards)."
     (`announce`, kv `relist_said`); the heartbeat's `relists` {today, running}.
+  - **thrift-api's side** (`api/thrift_api/relistcheck.py`, `tests/api/test_api_wo71.py`): `GET /ebay/relist-check
+    ?listing_id=` (the Mac's key; counts only — `pending_offers` from the Trading API's GetBestOffers, `free` {used:
+    GetSellerList since the month's first instant Pacific; limit 250 or `EBAY_FREE_LISTINGS`}; what can't be read is
+    null, never 0 — **its element names and the "no offers" code 20136 are assumed, not yet verified on production**);
+    `/sync` keeps the listings a row held before (`listings.former`, `core._keep_former`), so a late sale of the OLD
+    listing still finds its item (`match.item_for_listing`; the title rules take a row that held a listing; a SKU
+    `<item>-r<n>` is its item's) and, when the item is already up again on that site, the new listing comes down too
+    (`core._posted_again`: the one take-down on the sale's OWN site, only when the old listing was replaced within a
+    day of the sale); a row whose reason starts "relisting:" is no missing site and never a repost
+    (`watch.KEEP_REASONS`, `not_live`, `stalls.priced_unposted`); the 9 PM line says " · N relisted"
+    (`watch.relisted_line`, the heartbeat's `relists` {today, day, running}) and its "posted on <Site>" counts leave
+    relists out; the dashboard shows the new listing's own price and "live since"; a sale whose item came back to her
+    and was relisted ("back <words>": `relist` wanted / done) no longer holds the item as sold
+    (`core.NOT_RELISTED`: before, its relisted rows would have been skipped as "sold" and taken down again).
   - `thrift relist-cycle --plan [--send]` (the roll-out plan: who is due, the first day's items and prices, each hand
     price, the sites not ready; `--send`: to the private chat, refused in the quiet hours) `| --status | --practice
     <site> [--item <item>]`.

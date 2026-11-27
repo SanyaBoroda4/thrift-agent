@@ -503,9 +503,9 @@ def _requeue(s: Settings | None, db: DB, row, now: datetime) -> None:
     with db.tx():
         db.conn.execute("UPDATE relist_sites SET state=?, deleted_at=?, sku=?, why=NULL, updated_at=? WHERE item_id=? "
                         "AND marketplace=? AND cycle=?", (DELETED, _iso(now), extra.get("sku"), _iso(now), iid, mp, cycle))
-        # (price_live: the deleted listing's last price read — never the new listing's)
+        # (the deleted listing's last price and photo reads are never the new listing's: cleared, read again once up)
         db.upsert_listing(iid, mp, status="queued", url=None, listing_id=None, attempts=0, fields_json=fields,
-                          price_live=None,
+                          price_live=None, price_read_at=None, photos_live=None, photos_read_at=None,
                           error=f"{MARK}cycle {cycle} — the old listing was deleted, the new one is on its way")
         if mp == "poshmark":
             db.set_item(iid, status="ready")
@@ -735,7 +735,7 @@ def announce(s: Settings | None, db: DB, now: datetime | None = None) -> str | N
 def beat(s: Settings | None, db: DB, now: datetime | None = None) -> dict:
     """For the heartbeat (thrift-api's 9 PM "Today: … · 7 relisted"): the items relisted today, and how many wait."""
     try:
-        return {"today": len(relisted_today(s, db, now)), "running": db.conn.execute(
+        return {"today": len(relisted_today(s, db, now)), "day": local_day(s, now), "running": db.conn.execute(
             "SELECT COUNT(*) FROM relist_cycles WHERE state='running'").fetchone()[0]}
     except Exception:  # noqa: BLE001 — the heartbeat never fails for it
         return {}
