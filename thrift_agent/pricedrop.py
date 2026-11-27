@@ -210,10 +210,13 @@ def _relisted(db: DB, iid: str, rows) -> bool:
     return False
 
 
-def plan(db: DB, now: datetime | None = None, item: str | None = None, force: bool = False) -> list[str]:
+def plan(db: DB, now: datetime | None = None, item: str | None = None, force: bool = False,
+         hold: bool = False) -> list[str]:
     """Every live item's clock, stage and cut date brought up to date; a cut that is due (or `force`d — `thrift
     price-drop --now`, whatever the day) gets one row per live site. Returns 'item:stage' for each cut started.
-    `items.next_drop_at` is the cut's date while one is still to come, else None."""
+    `items.next_drop_at` is the cut's date while one is still to come, else None. `hold`: the dates are kept up to
+    date and NO cut is started (her own `--now` aside) — the day-14 schedule waits for the 30-day cycle's switch
+    (`relistcycle.cuts_on`): installing the code changes no price on any site."""
     now = now or _now()
     started = []
     from thrift_agent.ebay import backfill as ebay_backfill
@@ -235,6 +238,8 @@ def plan(db: DB, now: datetime | None = None, item: str | None = None, force: bo
         _set(db, iid, all_live_at=_iso(start), next_drop_at=_iso(None if late else cut))
         if cut is None or not (force or (not late and now >= cut)):
             continue
+        if hold and not force:
+            continue                                   # due, and waiting for the cycle's switch
         name = STAGES[stage]
         live = [r for r in rows if r["status"] == "posted" and r["url"] and _uncut(db, iid, r)]
         stamp = now.astimezone(timezone.utc).strftime("%y%m%d%H%M%S")     # one row per item, site and cycle

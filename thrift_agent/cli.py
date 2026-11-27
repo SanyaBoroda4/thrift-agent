@@ -1654,7 +1654,8 @@ def price_drop_cmd(list_: bool = typer.Option(False, "--list", help="each live i
     if sum(map(bool, (list_, skip, dry_run, now))) != 1:
         raise typer.BadParameter("one of --list, --skip <item>, --dry-run <item>, --now <item>")
     if list_:
-        pricedrop.plan(db)
+        from thrift_agent import relistcycle
+        pricedrop.plan(db, hold=not relistcycle.cuts_on(s))          # WO71: the cut waits for the cycle's switch
         for line in pricedrop.listing_text(db) or ["no live item"]:
             print(escape(line))
         return

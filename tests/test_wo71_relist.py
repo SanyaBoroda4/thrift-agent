@@ -881,3 +881,24 @@ def test_doctor_says_the_switch_who_is_due_and_what_is_not_ready(s, db, sites, s
     s.data["relist_cycle"]["enabled"] = False
     assert rc.doctor_lines(s, db, NOW)[0].startswith("♻️ 30-day relist: off · 1 item due")
     assert any(line.startswith("♻️ 30-day relist: off") for line in doctor.report(s, db))
+
+
+
+def test_the_day_14_cut_waits_for_the_cycles_switch(s, db, sites, said):
+    """Installing the code changes no price: on 2026-11-27 the new schedule would have cut 28 items (14–29 days old)
+    at once. The dates are kept; the cut starts with the cycle's switch — or by itself with `price_drop.alone`; her
+    own `thrift price-drop --now` is hers whatever the switch says."""
+    iid = up(db, days=20)
+    other = up(db, seq=2, days=21)
+    s.data["relist_cycle"].update(enabled=True, start="2026-11-21T14:00:00-05:00")
+    assert rc.cuts_on(s, NOW) is False and rc.cuts_on(None) is True
+    assert pricedrop.plan(db, NOW, hold=not rc.cuts_on(s, NOW)) == []
+    assert db.item(iid)["next_drop_at"] == iso(NOW - timedelta(days=6)) and (db.item(iid)["drop_stage"] or 0) == 0
+    assert db.conn.execute("SELECT COUNT(*) FROM price_changes").fetchone()[0] == 0
+    assert pricedrop.plan(db, NOW, item=other, force=True, hold=True) == [f"{other}:auto_1"]           # her --now
+    at = NOW + timedelta(days=1, hours=4, minutes=1)        # 2:01 PM New York, the start's day
+    assert rc.cuts_on(s, at) is True and pricedrop.plan(db, at, hold=not rc.cuts_on(s, at)) == [f"{iid}:auto_1"]
+    s.data["relist_cycle"]["enabled"] = False
+    assert rc.cuts_on(s, at) is False
+    s.data["price_drop"] = {"alone": True}
+    assert rc.cuts_on(s, at) is True

@@ -568,7 +568,9 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   `price_changes`, never made again); at day 30 (`relist_due` = the clock + `RELIST_AFTER`) the item is due for its
   relist (the 30-day cycle, below), and the new listings start the next cycle (`_relisted`: `drop_stage` back to 0;
   a listing is never cut twice, `_uncut`). An item already past day 30 with no cut gets none — the relist is what is
-  due. Not for an item with a listing sold / delisted, a take-down (`not_for_sale`), or her 'no drop'
+  due. **The cut waits for the cycle's switch** (`relistcycle.cuts_on` → `pricedrop.plan(hold=…)`: until
+  `relist_cycle.enabled` + `.start` no NEW cut is started — the install changes no price; the dates are kept up to
+  date; `price_drop.alone: true` lets the cut run without the relist; her own `thrift price-drop --now` is hers). Not for an item with a listing sold / delisted, a take-down (`not_for_sale`), or her 'no drop'
   (`items.no_drop`, `approve._reply_no_drop` — it stops the cut, never the relist nor her own "price 35"). New
   price per site from that site's live price (`read_price`), whole dollars down from 90%
   ($25 → $22, $95 → $85); under the floor or `SITE_MIN` (Poshmark $3, Depop / Vinted $1) → skipped. Done by each site

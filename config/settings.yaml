@@ -162,6 +162,8 @@ crosslist:
 price_drop:                # WO71: ONE 10% cut on every site 14 days after an item is live on all of them; at day 30 it
   enabled: true            #   is listed again as new at her own price (the owner, 2026-11-27; WO41's was 30 + 30 days)
   floor: null              # e.g. 15: a site whose new price would be under it is skipped for that drop (off by default)
+  alone: false             # WO71: the day-14 cut starts with the 30-day relist's switch below (one roll-out: nothing on
+                           #   a site changes before it); true: the cut runs although the relist is still off
 
 relist_cycle:              # WO71 (the owner, 2026-11-27): unsold at day 30 → deleted on every site and posted again as a
   enabled: false           #   new listing at her own price (thrift_agent/relistcycle.py). Switched on HERE (the repo,

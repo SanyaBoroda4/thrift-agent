@@ -1151,7 +1151,8 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
                 maybe_announce(s, db, iid)
             if not dry and s.get("price_drop.enabled", True):  # WO41: the stages that fell due; the day's one line
                 if planned is None or time.monotonic() - planned >= PLAN_EVERY:
-                    pricedrop.plan(db)
+                    from thrift_agent import relistcycle as cycle        # WO71: the cut waits for the cycle's switch
+                    pricedrop.plan(db, hold=not cycle.cuts_on(s))
                     planned = time.monotonic()
                     from thrift_agent import jobs
                     jobs.ok(db, "price_drops")                # WO52 §4

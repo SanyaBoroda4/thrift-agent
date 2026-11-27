@@ -99,6 +99,14 @@ def on(s: Settings | None, now: datetime | None = None) -> bool:
     return start is None or (now or _now()) >= start
 
 
+def cuts_on(s: Settings | None, now: datetime | None = None) -> bool:
+    """The day-14 cut (pricedrop.plan) runs: with the cycle's own switch — one roll-out, nothing on any site changes
+    before the owner has its plan (at the install the cut would have reached every item 14–29 days old at once: 28 on
+    2026-11-27) — or by itself when `price_drop.alone` says so (the relist held back longer than the cut should
+    wait). Without settings (a test, the CLI's own plan of one item): on."""
+    return s is None or on(s, now) or bool(s.get("price_drop.alone", False))
+
+
 def title_of(db: DB, iid: str) -> str:
     it = db.item(iid)
     render = ((loads(it["renders"]) or {}).get("poshmark") or {}) if it is not None and it["renders"] else {}
