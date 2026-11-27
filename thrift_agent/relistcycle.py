@@ -992,9 +992,7 @@ async def serve_reader_check(s: Settings, db: DB, site: str, poster, ctx=None, n
         ids = cached[1].get("ids") or set()
         due_ids = [listing_id_from("poshmark", r["url"]) for r in rows if r["item_id"] in overdue]
         held = {"due": len(due_ids), "in_bundles": sum(1 for x in due_ids if x in ids),
-                "bundles": cached[1].get("bundles"), "total": cached[1].get("total"),
-                **{k: cached[1].get(k) for k in ("first", "partial", "short", "stories", "with_id", "seen",
-                                                 "more_buttons", "complete")}}
+                **{k: v for k, v in cached[1].items() if k != "ids"}}      # everything the read said, but no id
     if ok:
         with db.tx():
             data = loads(db.kv_get(relistsites.READERS)) or {}
