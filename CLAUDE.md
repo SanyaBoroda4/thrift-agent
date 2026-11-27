@@ -637,7 +637,12 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
     <site> [--item <item>]`.
   - **Not built yet (the gate is closed on both, so nothing is deleted):** Poshmark's "in a buyer's bundle" reader
     (`PoshmarkPoster.in_bundle`) and Depop's offers / messages reader (`ExtensionPoster.depop_interest`) — each to be
-    recorded on the live site first (kv `relist_readers`).
+    recorded on the live site first (kv `relist_readers`). **The recording instrument** (`thrift relist-cycle
+    --record poshmark|depop|vinted --url <address> [--candidate <JSON address>]` → `relistcycle.serve_record`, the
+    site's own worker on an idle turn): ONE page of the site READ with WO38's order probe (Poshmark
+    `orders.probe_page` in its own browser; Depop / Vinted the extension's read-only "orders" job) — nothing clicked,
+    typed or pictured; only the site's own host, never `/news/…`; kept beside the DB in `relist_probe/<site>-<time>
+    .json` as SHAPES only (`orders.shapes_only`: keys, flags, counts, state words — no title, id, handle or name).
 
 ## Telegram
 - **The bot** (`telegram.py`, `approve.py`, `notify.py`): long polling (`getUpdates`) on the worker's own Telegram thread

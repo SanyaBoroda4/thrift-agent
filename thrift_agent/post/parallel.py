@@ -142,6 +142,8 @@ async def cycle_turn(s: Settings, db: DB, site: str, poster, ctx, dry: bool) -> 
         return False
     shots = s.path("failed") / "shots"
     try:
+        if await relistcycle.serve_record(s, db, site, poster, ctx):        # a page read for a reader to be written
+            return True
         if await relistcycle.serve_practice(s, db, site, poster, ctx, shots=shots):
             return True
         return await relistcycle.run_one(s, db, site, poster, ctx, shots=shots)

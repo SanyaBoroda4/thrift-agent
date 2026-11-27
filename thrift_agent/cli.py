@@ -2070,7 +2070,13 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
                      practice: str = typer.Option(None, "--practice", help="poshmark | depop | vinted | ebay: have the "
                                                   "running poster open that site's delete dialog once, record its "
                                                   "buttons and press Cancel"),
-                     item: str = typer.Option(None, "--item", help="with --practice: on this item's listing")) -> None:
+                     item: str = typer.Option(None, "--item", help="with --practice: on this item's listing"),
+                     record: str = typer.Option(None, "--record", help="poshmark | depop | vinted: have the running "
+                                                "poster READ one page of that site (--url) and keep its scrubbed "
+                                                "shape beside the DB — nothing is clicked"),
+                     url: str = typer.Option(None, "--url", help="with --record: the page's address"),
+                     candidate: list[str] = typer.Option(None, "--candidate", help="with --record (Depop / Vinted): "
+                                                         "a JSON address of the site to read once with GET")) -> None:
     """WO71: the 30-day relist (thrift_agent/relistcycle.py) — an item unsold 30 days after it was live everywhere is
     deleted on every site and posted again as a new listing at her own price. `--plan` prints the roll-out (`--send`:
     to the private chat); `--practice <site>` asks the running poster for that site's practice run (the first real
@@ -2078,6 +2084,17 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
     `.start` in config/settings.yaml. Nothing here deletes anything."""
     from thrift_agent import crosslist, quiet, relistcycle
     s, db = settings(), _db()
+    if record:
+        site = record.strip().lower()
+        if site not in relistcycle.HOSTS or not url:
+            raise typer.BadParameter("--record poshmark | depop | vinted --url <the page's address>")
+        try:
+            asked = relistcycle.request_record(db, site, url, list(candidate or []))
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from None
+        print(escape(f"asked the running poster to read {asked} on its next idle turn (read only: nothing clicked, no "
+                     f"name kept) — the result: {s.path('db').parent / 'relist_probe'}/{site}-<time>.json"))
+        return
     if practice:
         site = practice.strip().lower()
         if site not in relistcycle.ORDER:
@@ -2110,7 +2127,7 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
                 print(escape(f"    {r['item_id']} {r['marketplace']:8s} {r['state']:8s} {str(r['why'] or '')[:110]}"))
         return
     if not plan:
-        raise typer.BadParameter("--plan [--send] | --status | --practice <site>")
+        raise typer.BadParameter("--plan [--send] | --status | --practice <site> | --record <site> --url <address>")
     data = relistcycle.rollout(s, db)
     text = relistcycle.rollout_text(data)
     print(escape(text))

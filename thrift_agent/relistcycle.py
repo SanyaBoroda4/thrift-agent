@@ -978,6 +978,84 @@ async def serve_practice(s: Settings, db: DB, site: str, poster, ctx=None, shots
     return True
 
 
+# ---------------------------------------------------------------- recording a site's page (read only; asked for)
+
+RECORDS = "relist_records"                   # kv: [{"site", "url", "candidates"}] — `thrift relist-cycle --record`
+HOSTS = {"poshmark": "poshmark.com", "depop": "depop.com", "vinted": "vinted.com"}
+NEVER_OPEN = ("/news",)                      # Poshmark's /news/… marks her notifications seen (WO38)
+KEEP_LINKS = ("/sellinghub", "/messages", "/offers", "/selling", "/inbox", "/my_orders")
+
+
+def record_url(site: str, url: str) -> str:
+    """The address a recording may open: https on the site's own host, never a page that marks something seen.
+    Raises ValueError otherwise."""
+    from urllib.parse import urlsplit
+    host = HOSTS.get(site)
+    if host is None:
+        raise ValueError(f"no page recording for {site}")
+    u = urlsplit(url if "://" in url else f"https://{'' if site == 'poshmark' else 'www.'}{host}/{url.lstrip('/')}")
+    if u.scheme != "https" or not (u.hostname == host or str(u.hostname).endswith(f".{host}")):
+        raise ValueError(f"not an address of {crosslist.LABEL.get(site, site)}: {url}")
+    if any(u.path.startswith(x) for x in NEVER_OPEN):
+        raise ValueError(f"{u.path} is never opened (it marks her notifications seen)")
+    return u.geturl()
+
+
+def request_record(db: DB, site: str, url: str, candidates: list[str] | None = None) -> str:
+    url = record_url(site, url)
+    candidates = [record_url(site, c) for c in candidates or []]
+    with db.tx():
+        reqs = loads(db.kv_get(RECORDS)) or []
+        db.kv_set(RECORDS, json.dumps([*reqs, {"site": site, "url": url, "candidates": candidates}]))
+    db.log(None, "relist_record_asked", {"site": site, "url": url})
+    return url
+
+
+async def serve_record(s: Settings, db: DB, site: str, poster, ctx=None) -> bool:
+    """A page recording that was asked for (`thrift relist-cycle --record <site> --url …`), by the site's own worker:
+    the page READ — nothing clicked, typed or pictured — with the orders' probe (thrift_agent/orders.py: every
+    document scrubbed to shapes, flags and counts; no name, no words of a person's), kept beside the DB in
+    `relist_probe/<site>-<time>.json`. It is how a reader the cycle's gate needs (Poshmark: a buyer's bundle; Depop:
+    offers and messages) is found on the live site before it is written. True when one was made."""
+    if not any(r.get("site") == site for r in loads(db.kv_get(RECORDS)) or []):
+        return False
+    with db.tx():
+        reqs = loads(db.kv_get(RECORDS)) or []
+        mine = next((r for r in reqs if r.get("site") == site), None)
+        if mine is not None:
+            reqs.remove(mine)
+            db.kv_set(RECORDS, json.dumps(reqs))
+    if mine is None:
+        return False
+    from thrift_agent import orders
+    from thrift_agent.post.base import AccountBlocked
+    try:
+        url = record_url(site, mine["url"])
+        if site == "poshmark":
+            got = await orders.probe_page(ctx, url)
+        else:
+            cands = [record_url(site, c) for c in mine.get("candidates") or []]
+            got = await orders.probe_extension(poster, url, known=[], candidates=cands, read_own=not cands)
+            for drop in ("rows", "status_texts", "title"):          # a row's text, a page's title: a person's maybe
+                got.pop(drop, None)
+            got["links"] = {k: v for k, v in (got.get("links") or {}).items() if k.startswith(KEEP_LINKS)}
+            for part in ("resources", "documents", "candidates"):  # the page scrubbed them; here: shapes only
+                for entry in got.get(part) or []:
+                    if isinstance(entry, dict) and "json" in entry:
+                        entry["json"] = orders.shapes_only(entry["json"])
+    except AccountBlocked:
+        raise
+    except Exception as e:  # noqa: BLE001 — said in the file: the next address is asked for by hand
+        got = {"site": site, "error": f"{type(e).__name__}: {e}"[:300]}
+    got["asked"] = {"url": mine["url"], "candidates": mine.get("candidates") or []}
+    folder = s.path("db").parent / "relist_probe"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{site}-{_now().astimezone(_tz(s)):%m%d-%H%M%S}.json"
+    path.write_text(json.dumps(got, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    db.log(None, "relist_recorded", {"site": site, "url": mine["url"], "file": path.name, "error": got.get("error")})
+    return True
+
+
 def status(db: DB) -> dict:
     """For doctor, `thrift relist-cycle --status` and the report."""
     cycles = [dict(r) for r in db.conn.execute("SELECT * FROM relist_cycles ORDER BY started_at DESC LIMIT 60")]
