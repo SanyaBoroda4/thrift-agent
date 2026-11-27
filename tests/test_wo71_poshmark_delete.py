@@ -166,7 +166,8 @@ class BundlesSite:
 def test_the_buyers_bundles_are_read_to_their_end_nothing_clicked(chrome, posh):  # noqa: F811
     site = BundlesSite()
     got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
-    assert got == {"ids": {ONE, TWO, THREE}, "bundles": 3, "total": 3, "complete": True}
+    assert {k: got[k] for k in ("ids", "bundles", "total", "complete", "first")} == {
+        "ids": {ONE, TWO, THREE}, "bundles": 3, "total": 3, "complete": True, "first": 2}
     assert {m for m, _ in site.asked} == {"GET"}            # read only
     url = lambda lid: f"{BASE}/listing/Some-Title-{lid}"    # noqa: E731
 

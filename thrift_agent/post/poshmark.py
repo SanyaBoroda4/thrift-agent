@@ -1845,11 +1845,16 @@ class PoshmarkPoster(Poster):
                 for v in obj:
                     take(v)
 
+        seen: list[str] = []                           # the JSON the page itself fetched while read (address shapes)
+
         async def grab(resp) -> None:
             try:
-                if resp.request.resource_type in ("xhr", "fetch") and "json" in (resp.headers.get("content-type") or "") \
-                        and "bundle" in resp.url:
-                    take(await resp.json())
+                if resp.request.resource_type in ("xhr", "fetch") and "json" in (resp.headers.get("content-type") or ""):
+                    if "poshmark.com" in resp.url:
+                        from thrift_agent.orders import shape
+                        seen.append(shape(resp.url))
+                    if "bundle" in resp.url or "poshmark.com/vm-rest/" in resp.url:
+                        take(await resp.json())
             except Exception:  # noqa: BLE001 — a body that can't be read is only not counted
                 pass
 
@@ -1870,10 +1875,12 @@ class PoshmarkPoster(Poster):
             if not isinstance(sell, dict):
                 return {"error": "Poshmark's Bundles page has no buyers' bundles part ($_bundles.bundles.sell)"}
             take(sell)
+            first = len(stories)
             for _ in range(self.BUNDLE_SCROLLS):
                 if total is not None and len(stories) >= total:
                     break
                 had = len(stories)
+                await page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
                 await page.mouse.wheel(0, 20000)
                 await page.wait_for_timeout(1500)
                 await asyncio.gather(*pending, return_exceptions=True)
@@ -1883,11 +1890,16 @@ class PoshmarkPoster(Poster):
                     if len(stories) == had:
                         break
             await asyncio.gather(*pending, return_exceptions=True)
+            # what the bottom of the page offers when not every bundle came (a "Load more"?) — its words only
+            more_buttons = [] if total is None or len(stories) >= total else await page.evaluate(
+                "() => [...document.querySelectorAll('button, a, [role=button]')].map((b) => (b.innerText || '').trim())"
+                ".filter((t) => /^((load|show|see|view) )?more|^next/i.test(t) && t.length < 30).slice(0, 5)")
         finally:
             await page.close()
         ids = set().union(*stories.values()) if stories else set()
         complete = total is not None and len(stories) >= total and not partial
-        return {"ids": ids, "bundles": len(stories), "total": total, "complete": complete}
+        return {"ids": ids, "bundles": len(stories), "total": total, "complete": complete, "first": first,
+                "partial": partial, "seen": sorted(set(seen))[:20], "more_buttons": more_buttons}
 
     async def in_bundle(self, ctx: BrowserContext, url: str) -> bool | None:
         """WO71: does a buyer's bundle hold this listing? True / False — None when that can't be told (the page

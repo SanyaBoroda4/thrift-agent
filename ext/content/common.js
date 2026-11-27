@@ -728,7 +728,8 @@
     .replace(/\d{15,}/g, "<long number>");
   T.scrub = (obj, key = "", depth = 0, maxList = 8) => {
     const words = key ? wordsOf(key) : [];
-    const flag = /^(is|has|can)$/.test(words[0] || "") || /^(count|at|date)$/.test(words[words.length - 1] || "");
+    // a time is kept like a date (WO71: Depop's last_message_timestamp — when, never what or who)
+    const flag = /^(is|has|can)$/.test(words[0] || "") || /^(count|at|date|timestamp)$/.test(words[words.length - 1] || "");
     if (words.some((w) => DENY_WORDS.has(w)) && !flag) {
       if (words.includes("label") && !words.some((w) => ["url", "pdf", "file", "link", "download"].includes(w))) {
         /* a label's state is a status ("label_printed"); its file is the buyer's address: scrubbed below */

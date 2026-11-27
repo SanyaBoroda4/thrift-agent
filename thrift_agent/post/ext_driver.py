@@ -865,6 +865,37 @@ class ExtensionPoster(Poster):
                 "draft": bool((item or {}).get("is_draft")), "latest": ev.get("conversations_latest"),
                 "offers": ev.get("conversation_offers")}
 
+    DEPOP_INTEREST_FOR_S = 600                      # one read of Depop's offers and conversations serves 10 min
+
+    async def depop_interest(self, url: str, product_id: int | None, now=None) -> dict:
+        """WO71: an open offer on our Depop listing, or a buyer's conversation about it — Depop's own data, READ ONLY:
+        the extension's page job (orders.probe_extension) opens Depop's Offers page in the Orders window and reads its
+        two answers once with GET (the page's own token, no cookies; the page scrubs every name and word before
+        anything leaves it). {"offers", "messages", "latest", "unread", "error"} — see relistsites.depop_interest_of."""
+        from datetime import datetime, timezone
+
+        from thrift_agent import orders, relistsites
+        if self.name != "depop":
+            raise PosterError(f"{self.site}: offers and messages are read on Depop only")
+        cached = getattr(self, "_interest", None)
+        if cached is None or time.monotonic() - cached[0] > self.DEPOP_INTEREST_FOR_S:
+            got = await orders.probe_extension(self, relistsites.DEPOP_PAGE, known=[],
+                                               candidates=[relistsites.DEPOP_OFFERS, relistsites.DEPOP_TALKS])
+            if got.get("event") == "error":
+                if got.get("page") in STOP_PAGES:
+                    raise self._stop(got)
+                return {"offers": None, "messages": None, "error": f"Depop's page: {got.get('message')}"[:200]}
+            answers = {c.get("url"): c for c in got.get("candidates") or [] if isinstance(c, dict)}
+            cached = (time.monotonic(), answers)
+            self._interest = cached
+        answers = cached[1]
+
+        def json_of(address):
+            entry = next((v for k, v in answers.items() if k and k.split("?")[0] in address), None)
+            return (entry or {}).get("json")
+        return relistsites.depop_interest_of(json_of(relistsites.DEPOP_OFFERS), json_of(relistsites.DEPOP_TALKS),
+                                             product_id, now or datetime.now(timezone.utc))
+
     async def vinted_practice_delete(self, url: str) -> dict:
         """The delete dialog opened on the listing page, recorded, and its Cancel pressed — never the delete."""
         address = self.listing_address(url)

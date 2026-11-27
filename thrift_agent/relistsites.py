@@ -289,6 +289,100 @@ def depop_ours(iid: str, skus: list[str] | None, url: str, titles: list[str]) ->
     return {"ours": False, "why": "it shows no SKU and its address isn't our title's"}
 
 
+DEPOP_PAGE = "https://www.depop.com/sellinghub/offers/"
+DEPOP_OFFERS = "https://webapi.depop.com/presentation/api/v1/offers/me/products/"
+DEPOP_TALKS = "https://webapi.depop.com/presentation/api/v1/conversations/?limit=24&unreadOnly=false"
+
+
+def _cut(objects) -> bool:
+    """The page's scrubber kept fewer than the list held ("<6 more>")."""
+    return any(isinstance(x, str) and x.endswith("more>") for x in objects or [])
+
+
+def depop_product_id(shop: dict | None, url: str) -> int | None:
+    """Depop's own product number of our listing at `url` — from its shop list as the bulk read last saved it
+    (<var>/shops/depop.json: each listing's id and slug)."""
+    from thrift_agent.db import listing_id_from
+    slug = listing_id_from("depop", url)
+    for rec in (shop or {}).get("listings") or []:
+        if isinstance(rec, dict) and slug and (rec.get("slug") == slug or listing_id_from("depop", rec.get("url")) == slug):
+            try:
+                return int(rec.get("id"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def depop_interest_of(offers: dict | None, talks: dict | None, product_id: int | None, now: datetime) -> dict:
+    """What Depop's own data says of one listing (pure; recorded live 2026-11-27):
+    - offers `GET …/api/v1/offers/me/products/` → {"objects": [{"product_id", "offer_count", …}], "page_info":
+      {"has_more"}}: the listings with an open offer;
+    - conversations `GET …/api/v1/conversations/?limit=24` → {"objects": [{"product": {"id"}, "last_message_timestamp",
+      "unread_count", "chat_meta_status", …}], "page_info": {"has_more"}}, the newest first.
+    {"offers": n | None, "messages": n | None, "latest": iso | None, "error"} — None when it can't be told: never
+    taken as "none" (a list not read to its end, an answer missing, no product number for the listing)."""
+    out: dict = {"offers": None, "messages": None, "latest": None, "error": None}
+    if product_id is None:
+        out["error"] = "its Depop product number isn't in the shop's list"
+        return out
+    objs = (offers or {}).get("objects") if isinstance(offers, dict) else None
+    if not isinstance(objs, list):
+        out["error"] = "Depop's offers didn't answer"
+    elif _cut(objs) or ((offers.get("page_info") or {}).get("has_more")):
+        out["error"] = "Depop's offers weren't read to their end"
+    else:
+        hits = [o for o in objs if isinstance(o, dict) and str(o.get("product_id")) == str(product_id)]
+        try:
+            out["offers"] = sum(max(1, int(o.get("offer_count") or 1)) for o in hits)
+        except (TypeError, ValueError):
+            out["offers"] = len(hits)
+    talks_list = (talks or {}).get("objects") if isinstance(talks, dict) else None
+    if not isinstance(talks_list, list):
+        out["error"] = out["error"] or "Depop's conversations didn't answer"
+        return out
+    rows = [o for o in talks_list if isinstance(o, dict)]
+    mine = [o for o in rows if str((o.get("product") or {}).get("id")) == str(product_id)
+            and o.get("chat_meta_status") != "DEPOP_OFFICIAL"]
+    times = [t for o in mine if (t := _epoch(o.get("last_message_timestamp"))) is not None]
+    newest_kept = min((t for o in rows if (t := _epoch(o.get("last_message_timestamp"))) is not None), default=None)
+    complete = not _cut(talks_list) and not ((talks.get("page_info") or {}).get("has_more"))
+    # the list is the newest first: cut short, it still tells about the last 3 days when its oldest kept is older
+    if not complete and (newest_kept is None or now - newest_kept < INTEREST):
+        out["error"] = out["error"] or "Depop's conversations weren't read far enough back"
+        return out
+    if mine and not times:
+        out["error"] = out["error"] or "when its conversations were isn't in Depop's data"
+        return out
+    out["messages"] = len(mine)
+    if times:
+        out["latest"] = max(times).isoformat(timespec="seconds")
+    if any(int(o.get("unread_count") or 0) > 0 for o in mine):
+        out["unread"] = True
+    return out
+
+
+def _epoch(value) -> datetime | None:
+    if isinstance(value, bool) or value in (None, ""):
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return _when(value)
+    if v > 1e12:                                     # milliseconds
+        v /= 1000.0
+    return datetime.fromtimestamp(v, timezone.utc) if v > 0 else None
+
+
+def shop_product(s, url: str) -> int | None:
+    """Our Depop listing's product number from the shop list beside the DB (photocheck.save_shop), None without it."""
+    import json as _json
+    try:
+        shop = _json.loads((s.path("db").parent / "shops" / "depop.json").read_text(encoding="utf-8")) if s else None
+    except (OSError, ValueError):
+        return None
+    return depop_product_id(shop, url)
+
+
 class Depop(Adapter):
     name = "depop"
 
@@ -319,7 +413,9 @@ class Depop(Adapter):
             out["ours"] = True
             out["unknown"].append("its SKU on Depop's manage page couldn't be read")
         if hasattr(poster, "depop_interest"):
-            got = await poster.depop_interest(listing["url"])        # {"offers": n | None, "latest": iso | None, …}
+            got = await poster.depop_interest(listing["url"], shop_product(s, listing["url"]), now)
+            if got.get("unread"):
+                out["busy"].append("a buyer's message she hasn't read")
             if got.get("offers") is None:
                 out["unknown"].append(f"its offers couldn't be read ({got.get('error') or 'not given'})")
             elif int(got["offers"]) > 0:

@@ -834,7 +834,7 @@ def test_depops_look_reads_its_page_its_sku_and_never_takes_unread_for_none():
     assert unread["ours"] is True and "its SKU on Depop's manage page couldn't be read" in unread["unknown"]
 
     class Reader(DepopPoster):
-        async def depop_interest(self, url):
+        async def depop_interest(self, url, product_id=None, now=None):
             return self.interest
     reader = Reader()
     reader.interest = {"offers": 1, "messages": 2, "latest": iso(NOW - timedelta(days=1))}
@@ -951,3 +951,73 @@ def test_a_reader_is_recorded_only_when_it_read_every_listing_in_full(s, db, sit
     assert rc.reader_proven([]) == (False, "no live listing of ours there to read")
     assert rc.reader_proven([{"state": "live", "ours": False, "why": "its SKU there is i_9"}]) == (False, "its SKU there is i_9")
     assert rc.reader_proven([{"error": "PosterError: tab closed"}]) == (False, "PosterError: tab closed")
+
+
+# ---------------------------------------------------------------- Depop's offers and conversations (relistsites)
+
+def depop_answers(n_talks=4, cut=False, has_more=False, mine_at=None, unread=0, offers=(1018358593,)):
+    """Depop's two answers as the page job hands them over (recorded live 2026-11-27, after the page's scrub)."""
+    ts = lambda days: int((NOW - timedelta(days=days)).timestamp())   # noqa: E731
+    talks = [{"conversation_id": "<str>", "user_id": "<scrubbed>", "last_message_text": "<scrubbed>",
+              "unread_count": 0, "last_message_timestamp": ts(1 + n), "last_read_timestamp": ts(1 + n),
+              "product": {"id": 900000000 + n, "user_id": "<scrubbed>"}} for n in range(n_talks)]
+    talks.insert(0, {"conversation_id": "<str>", "read_only": True, "chat_meta_status": "DEPOP_OFFICIAL",
+                     "last_message_timestamp": ts(0), "product": {"id": 991946434}})
+    if mine_at is not None:
+        talks.append({"conversation_id": "<str>", "unread_count": unread, "last_message_timestamp": ts(mine_at),
+                      "product": {"id": 991946434}})
+    if cut:
+        talks.append("<6 more>")
+    return ({"objects": [{"product_id": p, "offer_count": "2", "picture_data": "<scrubbed>"} for p in offers],
+             "page_info": {"has_more": False}},
+            {"objects": talks, "page_info": {"has_more": has_more}})
+
+
+def test_depops_offers_and_conversations_say_whether_a_buyer_is_in_the_middle():
+    offers, talks = depop_answers()
+    assert rs.depop_interest_of(offers, talks, 1018358593, NOW) == {"offers": 2, "messages": 0, "latest": None,
+                                                                    "error": None}
+    quiet = rs.depop_interest_of(offers, talks, 991946434, NOW)
+    assert (quiet["offers"], quiet["messages"]) == (0, 0)    # Depop's own official chat about it is no buyer
+    offers, talks = depop_answers(mine_at=1.5, unread=1)
+    got = rs.depop_interest_of(offers, talks, 991946434, NOW)
+    assert got["messages"] == 1 and got["unread"] is True and rs._when(got["latest"]) == NOW - timedelta(days=1.5)
+    assert rs.depop_interest_of(offers, talks, None, NOW)["error"] == "its Depop product number isn't in the shop's list"
+    assert rs.depop_interest_of(None, talks, 991946434, NOW)["offers"] is None
+    assert rs.depop_interest_of({"objects": ["<9 more>"]}, talks, 1, NOW)["error"] == \
+        "Depop's offers weren't read to their end"
+    # a list cut short still tells about the last 3 days when its oldest kept one is older; else it can't tell
+    offers, talks = depop_answers(n_talks=11, cut=True)
+    assert rs.depop_interest_of(offers, talks, 991946434, NOW)["messages"] == 0
+    offers, talks = depop_answers(n_talks=2, cut=True)
+    assert rs.depop_interest_of(offers, talks, 991946434, NOW)["messages"] is None
+    assert rs._epoch(1794935108) == rs._epoch(1794935108000) and rs._epoch(None) is None
+
+
+def test_depops_product_number_comes_from_the_shop_list():
+    shop = {"listings": [{"id": "991946434", "slug": "tetianasorokina-zara-top-1a2b",
+                          "url": "https://www.depop.com/products/tetianasorokina-zara-top-1a2b/"}]}
+    assert rs.depop_product_id(shop, "https://www.depop.com/products/tetianasorokina-zara-top-1a2b/") == 991946434
+    assert rs.depop_product_id(shop, "https://www.depop.com/products/tetianasorokina-other-9z9z/") is None
+    assert rs.depop_product_id(None, "https://www.depop.com/products/x-y/") is None
+
+
+def test_the_drivers_depop_read_is_one_page_job_for_ten_minutes(monkeypatch):
+    from thrift_agent import orders
+    from thrift_agent.post.ext_driver import ExtensionPoster
+    offers, talks = depop_answers(mine_at=2)
+    jobs = []
+
+    async def probe(poster, url, known=None, candidates=None, **kw):
+        jobs.append((url, tuple(candidates or [])))
+        return {"event": "result", "candidates": [{"url": "webapi.depop.com/presentation/api/v1/offers/me/products/",
+                                                   "http": 200, "json": offers},
+                                                  {"url": "webapi.depop.com/presentation/api/v1/conversations/?limit=24"
+                                                          "&unreadOnly=false", "http": 200, "json": talks}]}
+    monkeypatch.setattr(orders, "probe_extension", probe)
+    poster = ExtensionPoster.__new__(ExtensionPoster)
+    poster.name, poster.site = "depop", "Depop"
+    got = asyncio.run(poster.depop_interest("https://www.depop.com/products/x-y/", 991946434, NOW))
+    again = asyncio.run(poster.depop_interest("https://www.depop.com/products/x-z/", 1018358593, NOW))
+    assert (got["messages"], got["offers"], again["offers"]) == (1, 0, 2)
+    assert jobs == [(rs.DEPOP_PAGE, (rs.DEPOP_OFFERS, rs.DEPOP_TALKS))]                # one job for both looks

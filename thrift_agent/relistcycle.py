@@ -985,6 +985,15 @@ async def serve_reader_check(s: Settings, db: DB, site: str, poster, ctx=None, n
             looks.append({"error": f"{type(e).__name__}: {e}"[:200]})
     ok, why = reader_proven(looks)
     name = crosslist.LABEL.get(site, site)
+    held = None
+    cached = getattr(poster, "_bundles", None)       # Poshmark: the one bundles read the looks made — how many of
+    if site == "poshmark" and cached and not cached[1].get("error"):   # the DUE listings a buyer's bundle holds
+        from thrift_agent.db import listing_id_from
+        ids = cached[1].get("ids") or set()
+        due_ids = [listing_id_from("poshmark", r["url"]) for r in rows if r["item_id"] in overdue]
+        held = {"due": len(due_ids), "in_bundles": sum(1 for x in due_ids if x in ids),
+                "bundles": cached[1].get("bundles"), "total": cached[1].get("total"),
+                **{k: cached[1].get(k) for k in ("first", "partial", "seen", "more_buttons", "complete")}}
     if ok:
         with db.tx():
             data = loads(db.kv_get(relistsites.READERS)) or {}
@@ -993,11 +1002,14 @@ async def serve_reader_check(s: Settings, db: DB, site: str, poster, ctx=None, n
             db.kv_set(relistsites.READERS, json.dumps(data))
         notify.say(f"🧪 {name}'s buyers' interest read on {len(looks)} live listings of ours — every one read in full "
                    f"({sum(1 for x in looks if x.get('busy'))} with a buyer in the middle). Recorded: the 30-day "
-                   "relist may read it before a delete there.")
+                   "relist may read it before a delete there."
+                   + (f" Buyers' bundles: {held['bundles']} of {held['total']} read; {held['in_bundles']} of the "
+                      f"{held['due']} listings due for their relist sit in one (each waits while it does)."
+                      if held else ""))
     else:
         notify.say(f"🧪 {name}'s buyers' interest couldn't be read in full ({why}) — nothing recorded; no listing "
                    "is deleted there until it can.")
-    db.log(None, "relist_reader_check", {"site": site, "ok": ok, "why": why, "looks": [
+    db.log(None, "relist_reader_check", {"site": site, "ok": ok, "why": why, "bundles": held, "looks": [
         {k: x.get(k) for k in ("state", "ours", "busy", "unknown", "error")} for x in looks]})
     return True
 

@@ -70,7 +70,7 @@ def scrub(obj: object, key: str = "", depth: int = 0, max_list: int = 8) -> obje
     is_/has_/can_ flag and a *_count / *_at / *_date aside), a label's file too; a string is kept only under a SAFE
     word, masked, 120 characters at most — any other string is "<str>"; lists keep `max_list` elements."""
     words = words_of(key) if key else []
-    flag = bool(words) and (words[0] in ("is", "has", "can") or words[-1] in ("count", "at", "date"))
+    flag = bool(words) and (words[0] in ("is", "has", "can") or words[-1] in ("count", "at", "date", "timestamp"))
     file_of_label = "label" in words and bool(FILE_WORDS & set(words))
     if file_of_label or (DENY_WORDS & set(words) and not flag):
         return obj if obj in (None, "") else SCRUBBED
