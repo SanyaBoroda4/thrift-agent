@@ -538,11 +538,13 @@ def bundles_of(raw: list[tuple]) -> list[tuple[set, int]]:
             else:
                 seen[mark] = i
     groups: dict[int, list] = {}
-    for i, (_key, ids_, n) in enumerate(raw):
-        g = groups.setdefault(root(i), [set(), 0])
+    for i, (key, ids_, n) in enumerate(raw):
+        g = groups.setdefault(root(i), [set(), 0, []])
         g[0] |= ids_
         g[1] = max(g[1], n or 0)
-    return [(ids_, n) for ids_, n in groups.values()]
+        if key is not None and key not in g[2]:
+            g[2].append(key)                     # its own id(s): the address of its own page, /bundles/<id>
+    return [(ids_, n, keys) for ids_, n, keys in groups.values()]
 
 
 def bundle_items(page: dict, drawn: set, count: int) -> set | None:
@@ -1960,22 +1962,16 @@ class PoshmarkPoster(Poster):
         finally:
             await page.close()
         found = bundles_of([r[:3] for r in raw])
-        pages_of: dict[frozenset, str] = {}       # each bundle drawn short: the address of its own page
-        for key, ids_, _n, url in raw:
-            group = next((g for g in found if ids_ <= g[0]), None)
-            # its own page: /bundles/<its id> (the owner's word, 2026-11-27); else the address its story links
-            own = f"/bundles/{key}" if key else (url if url and (url.startswith("/") or
-                                                                 url.startswith(self.base_url)) else None)
-            if group is not None and own:
-                pages_of.setdefault(frozenset(group[0]), own)
         report: list[dict] = []
         whole: list[tuple[set, int]] = []
-        for ids_, n in found:
+        for ids_, n, keys in found:
             if n <= len(ids_):
                 whole.append((ids_, n))
                 continue
-            address = pages_of.get(frozenset(ids_))
-            got = await self._bundle_page(ctx, address, seller) if address else {"error": "no address for it"}
+            # its own page: /bundles/<its id> (the owner's word, 2026-11-27) — live, 17 bundles were drawn with no
+            # listing at all ("count": 1, its item not drawn)
+            address = f"/bundles/{keys[0]}" if keys else None
+            got = await self._bundle_page(ctx, address, seller) if address else {"error": "no id for it"}
             took = bundle_items(got, ids_, n)
             report.append({"count": n, "drawn": len(ids_), "found": len(got.get("ids") or ()),
                            "in_bundle_part": len(got.get("in_bundle") or ()), "taken": took is not None,

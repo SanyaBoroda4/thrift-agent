@@ -224,10 +224,22 @@ def test_bundles_of_joins_the_stories_of_one_bundle_by_its_id_or_a_shared_listin
     raw = [("b1", {ONE}, 2), (None, {ONE, TWO}, 2),          # the state's story (drawn short), the JSON's (no id)
            ("b2", {THREE}, 1), ("b2", {THREE}, 1), (None, {FOUR}, 1)]
     got = sorted(bundles_of(raw), key=lambda g: sorted(g[0]))
-    assert got == [({ONE, TWO}, 2), ({THREE}, 1), ({FOUR}, 1)]
+    assert got == [({ONE, TWO}, 2, ["b1"]), ({THREE}, 1, ["b2"]), ({FOUR}, 1, [])]
     assert bundles_of([]) == []
     # two buyers' bundles of one listing are one here: fewer than Poshmark counts — never read in full
     assert len(bundles_of([("b1", {ONE}, 1), ("b9", {ONE}, 1)])) == 1
+    # live 2026-11-27: bundles drawn with no listing at all — each its own, its id kept for its own page
+    empty = bundles_of([("b7", set(), 1), ("b8", set(), 1), ("b7", set(), 1)])
+    assert sorted(empty, key=lambda g: g[2]) == [(set(), 1, ["b7"]), (set(), 1, ["b8"])]
+
+
+def test_a_bundle_drawn_with_no_listing_is_read_on_its_own_page(chrome, posh):  # noqa: F811
+    """Live 2026-11-27: 17 bundles were drawn with "count": 1 and no listing — each read on /bundles/<its id>."""
+    site = BundlesSite(later=[story("b3", THREE), {**story("b4"), "content": {"type": "post", "count": 1, "data": []}}],
+                       bundle_pages={"b4": {"$_bundle": {"bundle": {"posts": [her(FIVE)]}}}})
+    got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
+    assert got["complete"] is True and got["short"] == 1 and got["ids"] == {ONE, TWO, THREE, FIVE}
+    assert ("GET", "/bundles/b4") in site.asked
 
 
 def test_a_bundle_drawn_short_then_whole_without_its_id_is_whole(chrome, posh):  # noqa: F811
