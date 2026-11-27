@@ -76,6 +76,16 @@ END;
 CREATE TRIGGER IF NOT EXISTS api_dirty_price_upd AFTER UPDATE ON price_changes WHEN NEW.dry = 0 BEGIN
   INSERT OR REPLACE INTO api_dirty VALUES ('price_change', NEW.id, strftime('%Y-%m-%dT%H:%M:%f', 'now'));
 END;
+CREATE TABLE IF NOT EXISTS relist_cycles (
+  item_id TEXT NOT NULL, cycle INTEGER NOT NULL, state TEXT NOT NULL, due_at TEXT, started_at TEXT, done_at TEXT,
+  base_price INTEGER, note TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (item_id, cycle)
+);
+CREATE TABLE IF NOT EXISTS relist_sites (
+  item_id TEXT NOT NULL, marketplace TEXT NOT NULL, cycle INTEGER NOT NULL, state TEXT NOT NULL,
+  old_url TEXT, old_listing_id TEXT, old_posted_at TEXT, old_price REAL, price INTEGER, sku TEXT, why TEXT,
+  skip_until TEXT, tries INTEGER NOT NULL DEFAULT 0, new_url TEXT, deleted_at TEXT, posted_at TEXT, said_at TEXT,
+  updated_at TEXT NOT NULL, PRIMARY KEY (item_id, marketplace, cycle)
+);
 CREATE TABLE IF NOT EXISTS photos (
   id INTEGER PRIMARY KEY AUTOINCREMENT, sha TEXT, capture TEXT, phash TEXT, colors TEXT, name TEXT,
   item_id TEXT, batch_id TEXT, seen_at TEXT NOT NULL
@@ -144,6 +154,7 @@ MIGRATIONS = {"items": {"cover_hash": "TEXT", "owner_price": "INTEGER", "owner_c
                         "last_drop_at": "TEXT",          # WO41: when the cut started
                         "next_drop_at": "TEXT",          # WO71: when the cut is due (none once made, or past day 30)
                         "no_drop": "TEXT",               # WO41: the owner's 'no drop' (when she said it)
+                        "no_relist": "TEXT",             # WO71: the owner's 'no relist' (when she said it)
                         "test": "INTEGER",               # WO45 §2: a test share's item — its card goes to the private
               #                                            chat marked 🧪, the poster refuses it
                         "photos_expected": "INTEGER"},   # WO45 §6: the share's `done N` when the item was made from

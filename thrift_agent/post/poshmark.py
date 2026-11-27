@@ -284,6 +284,15 @@ SEL = {
         'a.dropdown__link[data-et-on-name="availability"][data-et-name="%s"]'
         % ("available" if text == "For Sale" else "not_for_sale")),
     "update_listing": lambda p: p.locator('button[data-et-name="update"]'),
+    # WO71 (the 30-day relist): the edit page's Delete Listing — a[data-et-name=delete], seen on the live edit page
+    # since WO33 and never touched until now. What it opens is NOT recorded here: `delete_listing(practice=True)`
+    # records the dialog it meets (its text and buttons) and presses Cancel; a real delete needs that record and
+    # presses only when the dialog shows exactly those buttons (relistcycle's kv `relist_practice`).
+    "delete_link": lambda p: p.locator('a[data-et-name="delete"], button[data-et-name="delete"]'),
+    "delete_dialog": lambda p: p.locator('[data-test="modal-container"]:visible, [role="dialog"]:visible, '
+                                         '.modal:visible'),
+    "dialog_buttons": lambda d: d.locator("button:visible, a.btn:visible, a[role='button']:visible, "
+                                          "a[data-et-name]:visible"),
     # WO40, from the UGG take-down's evidence (2026-10-16, three attempts): Update does NOT save — it slides up the Share
     # Listing panel (as WO37 saw for the cover); the edit is saved by that panel's List This Item, which on the edit
     # page carries data-et-prop-flow_type="edit" and the listing's own id. Pressed once, only when both are this edit's.
@@ -1708,6 +1717,92 @@ class PoshmarkPoster(Poster):
             # WO33 D3: the public listing confirms it — not for sale after a take-down, for sale after a relist; an
             # unreadable public page is taken as done (the evidence shows it) rather than pressing Update again.
             return state is None or state == available
+        finally:
+            await page.close()
+
+    async def delete_listing(self, ctx: BrowserContext, url: str, practice: bool = False, expect: dict | None = None,
+                             confirm_text: str | None = None, shots: Path | None = None) -> dict:
+        """WO71, the 30-day relist: the listing DELETED from its edit page (its likes are lost — the owner accepted
+        that), so it can be posted again as new.
+        - `practice`: Delete Listing clicked, the dialog it opens recorded ({"text", "buttons"}), its Cancel pressed,
+          the dialog gone — nothing deleted. The record is what a real delete is held to.
+        - a real delete (`expect`: the practice run's record, `confirm_text`: its one delete button): the dialog must
+          show exactly the recorded buttons — else its Cancel is pressed and `dialog_differs` says so; then that ONE
+          button is pressed ONCE. Whether the listing is gone is the caller's to read from Poshmark's public page.
+        {"window", "closed", "pressed", "gone" (the edit page answered 404), "dialog_differs", "no_dialog", "error",
+        "shot"}. Never pressed twice; never anything but the dialog's own cancel or the recorded button."""
+        from thrift_agent.relistsites import CANCEL_WORDS
+        m = SEL["listing_url"].search(urlparse(url or "").path)
+        if m is None:
+            raise PosterError(f"not a Poshmark listing address: {url!r}")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.shot = (shots or Path(".")) / f"{m['id']}-poshmark-{stamp}-delete{'-practice' if practice else ''}.png"
+        out: dict = {"window": {}, "closed": False, "pressed": False, "gone": False, "shot": str(self.shot)}
+        norm = lambda t: " ".join(str(t or "").split()).lower()      # noqa: E731
+        page = await ctx.new_page()
+        try:
+            resp = await page.goto(SEL["edit_url"].format(base=self.base_url, id=m["id"]))
+            await page.wait_for_load_state("domcontentloaded")
+            if resp is not None and resp.status == 404:
+                return {**out, "gone": True}
+            link = SEL["delete_link"](page).first
+            try:
+                await link.wait_for(state="visible", timeout=UPDATE_TIMEOUT_MS)
+            except PlaywrightTimeout:
+                await keep_evidence(page, self.shot, {"url": url, "found": False, "what": "Delete Listing"})
+                return {**out, "error": "no Delete Listing on the edit page"}
+            await link.scroll_into_view_if_needed()
+            await link.click()
+            dialog = SEL["delete_dialog"](page).last
+            try:
+                await dialog.wait_for(state="visible", timeout=MENU_TIMEOUT_MS)
+            except PlaywrightTimeout:
+                await keep_evidence(page, self.shot, {"url": url, "dialog": False, "page_url": page.url})
+                return {**out, "no_dialog": True, "error": "no dialog came up after Delete Listing"}
+            buttons = SEL["dialog_buttons"](dialog)
+            texts = [t for t in [" ".join((await buttons.nth(i).inner_text()).split())
+                                 for i in range(await buttons.count())] if t]
+            out["window"] = {"text": " ".join((await dialog.inner_text()).split())[:300], "buttons": texts}
+            await keep_evidence(page, self.shot, {"url": url, "window": out["window"], "practice": practice})
+
+            async def press(text: str) -> bool:
+                hits = [i for i in range(await buttons.count())
+                        if norm(await buttons.nth(i).inner_text()) == norm(text)]
+                if len(hits) != 1:
+                    return False
+                await buttons.nth(hits[0]).click()
+                return True
+
+            async def cancel() -> bool:
+                for t in texts:
+                    if norm(t) in CANCEL_WORDS and await press(t):
+                        try:
+                            await dialog.wait_for(state="hidden", timeout=MENU_TIMEOUT_MS)
+                            return True
+                        except PlaywrightTimeout:
+                            return False
+                return False
+            if practice:
+                out["closed"] = await cancel()
+                if not out["closed"]:
+                    out["error"] = "no Cancel in the dialog, or it didn't close"
+                return out
+            want = sorted(norm(b) for b in (expect or {}).get("buttons") or [])
+            if not confirm_text or not want or sorted(norm(t) for t in texts) != want:
+                out["closed"] = await cancel()
+                return {**out, "dialog_differs": True,
+                        "error": f"its buttons are {texts}; the practice run recorded {(expect or {}).get('buttons')}"}
+            if not await press(confirm_text):
+                out["closed"] = await cancel()
+                return {**out, "dialog_differs": True, "error": f"no single '{confirm_text}' button in the dialog"}
+            out["pressed"] = True
+            try:
+                await page.wait_for_url(lambda u: "/edit-listing/" not in u, timeout=UPDATE_TIMEOUT_MS)
+            except PlaywrightTimeout:
+                pass                                   # the public page decides (the caller reads it)
+            await keep_evidence(page, self.shot.with_name(self.shot.stem + "-after.png"),
+                                {"url": url, "pressed": confirm_text, "page_url": page.url})
+            return out
         finally:
             await page.close()
 

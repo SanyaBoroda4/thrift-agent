@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -168,18 +169,36 @@ def _requeue(db: DB, sale_id: str, iid: str, site: str) -> None:
     db.upsert_listing(iid, site, status="queued", url=None, listing_id=None, error=None, attempts=0)
     extra = {}
     if site == "depop":
-        n = 1 + sum(1 for e in _load(db).values() if e.get("item") == iid
-                    and ((e.get("sites") or {}).get("depop") or {}).get("sku"))
-        extra["sku"] = f"{iid}-r{n}"
+        extra["sku"] = next_depop_sku(db, iid)
     _mark(db, sale_id, site, state=WAITING, requeued=_now(), **extra)
     db.log(iid, "relist_requeued", {"sale": sale_id, "site": site, **extra})
 
 
+def _depop_skus(db: DB, iid: str) -> list[tuple[str, str]]:
+    """Every (when, SKU) a Depop listing of the item was posted again with — a cancelled sale's relist (this module's
+    plan) and WO71's 30-day relist (thrift_agent/relistcycle.py) share ONE counter: Depop refuses a SKU used before."""
+    out = [(str(st.get("requeued") or ""), str(st["sku"])) for e in _load(db).values() if e.get("item") == iid
+           for st in [((e.get("sites") or {}).get("depop") or {})] if st.get("sku")]
+    try:
+        out += [(str(r["deleted_at"] or ""), str(r["sku"])) for r in db.conn.execute(
+            "SELECT sku, deleted_at FROM relist_sites WHERE item_id=? AND marketplace='depop' AND sku IS NOT NULL",
+            (iid,))]
+    except Exception:  # noqa: BLE001 — a DB from before WO71's tables (a test's): the sales' own SKUs only
+        pass
+    return out
+
+
+def next_depop_sku(db: DB, iid: str) -> str:
+    """The item's next Depop SKU: "<item>-r<n>", n one past the highest used so far (by either kind of relist)."""
+    used = [int(m[1]) for _when, sku in _depop_skus(db, iid) if (m := re.fullmatch(rf"{re.escape(iid)}-r(\d+)", sku))]
+    return f"{iid}-r{max(used, default=0) + 1}"
+
+
 def depop_sku(db: DB, iid: str) -> str | None:
-    """The SKU a Depop listing posted again carries ("<item>-r<n>"), or None (the item's id, as always)."""
-    skus = [((e.get("sites") or {}).get("depop") or {}) for e in _load(db).values() if e.get("item") == iid]
-    skus = [st for st in skus if st.get("sku")]
-    return max(skus, key=lambda st: st.get("requeued") or "")["sku"] if skus else None
+    """The SKU a Depop listing posted again carries ("<item>-r<n>": the newest one given), or None (the item's id,
+    as always)."""
+    skus = _depop_skus(db, iid)
+    return max(skus)[1] if skus else None
 
 
 def _follow(db: DB, sale_id: str, iid: str, site: str, st: dict) -> bool:

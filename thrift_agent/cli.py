@@ -401,7 +401,9 @@ def beat_info(db) -> dict:
         ebay = ebay_duties.beat(settings(), db)
     except Exception as e:  # noqa: BLE001 — the heartbeat never fails for one part of it
         ebay = {"on": False, "error": type(e).__name__}
-    return {"inbox_look": kv(alerts.SCAN_DONE), "progress": kv(alerts.PROGRESS), "uploads_poll": kv(uploads.LAST_POLL),
+    from thrift_agent import relistcycle                   # WO71: the 9 PM "Today: … · 7 relisted"
+    return {"relists": relistcycle.beat(settings(), db),
+            "inbox_look": kv(alerts.SCAN_DONE), "progress": kv(alerts.PROGRESS), "uploads_poll": kv(uploads.LAST_POLL),
             "cleanup": kv(cleanup.LAST), "formcheck": formcheck.beat(db),   # WO52 §3: the 9 PM sites line
             "sites": health.beat(db), "alarms": alarm.beat(db),            # WO53 §3: why a site is ✗, the 🚨 said
             "quiet": quiet.beat(db),                       # WO54 §3: thrift-api mirrors the owner's quiet hours
@@ -2057,6 +2059,75 @@ def everysite_cmd(ask: bool = typer.Option(False, "--ask", help="have the runnin
     if say:
         from thrift_agent import notify
         notify.ops(text)
+
+
+@app.command("relist-cycle")
+def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-out as it stands: who is due, the first "
+                                               "day's items with their prices, how many days it takes"),
+                     send: bool = typer.Option(False, "--send", help="with --plan: also to the owner's private chat"),
+                     status: bool = typer.Option(False, "--status", help="the practice runs recorded, the cycles under "
+                                                 "way and each site's state"),
+                     practice: str = typer.Option(None, "--practice", help="poshmark | depop | vinted | ebay: have the "
+                                                  "running poster open that site's delete dialog once, record its "
+                                                  "buttons and press Cancel"),
+                     item: str = typer.Option(None, "--item", help="with --practice: on this item's listing")) -> None:
+    """WO71: the 30-day relist (thrift_agent/relistcycle.py) — an item unsold 30 days after it was live everywhere is
+    deleted on every site and posted again as a new listing at her own price. `--plan` prints the roll-out (`--send`:
+    to the private chat); `--practice <site>` asks the running poster for that site's practice run (the first real
+    delete on a site waits for it); `--status` shows where things stand. The switch itself is `relist_cycle.enabled` /
+    `.start` in config/settings.yaml. Nothing here deletes anything."""
+    from thrift_agent import crosslist, quiet, relistcycle
+    s, db = settings(), _db()
+    if practice:
+        site = practice.strip().lower()
+        if site not in relistcycle.ORDER:
+            raise typer.BadParameter("--practice poshmark | depop | vinted | ebay")
+        if item and db.item(item) is None:
+            raise typer.BadParameter(f"unknown item {item}")
+        relistcycle.request_practice(db, site, item)
+        print(f"asked the running poster for {crosslist.LABEL[site]}'s practice run on its next idle turn (its delete "
+              "dialog opened, its buttons recorded, Cancel pressed — one private line says how it went)")
+        return
+    if status:
+        st = relistcycle.status(db)
+        print(f"switched on: {relistcycle.on(s)} (relist_cycle.enabled {s.get('relist_cycle.enabled', False)}, start "
+              f"{s.get('relist_cycle.start')}, {relistcycle.per_day(s)} items a day)")
+        for mp in relistcycle.ORDER:
+            rec = st["practice"].get(mp) or {}
+            why = relistcycle.ready(s, db, mp)
+            print(escape(f"  {crosslist.LABEL[mp]:8s} " + ("ready" if why is None else f"NOT ready: {why}")
+                         + (f" · practice {rec.get('at', '')[:16]} buttons {(rec.get('window') or {}).get('buttons')}"
+                            if rec else "")))
+        states: dict = {}
+        for r in st["sites"]:
+            states[(r["marketplace"], r["state"])] = states.get((r["marketplace"], r["state"]), 0) + 1
+        print(f"cycles under way: {sum(1 for c in st['cycles'] if c['state'] == 'running')} · done: "
+              f"{sum(1 for c in st['cycles'] if c['state'] == 'done')}")
+        for (mp, state), n in sorted(states.items()):
+            print(f"  {crosslist.LABEL.get(mp, mp):8s} {state:9s} {n}")
+        for r in st["sites"][:40]:
+            if r["state"] in ("skipped", "failed", "left"):
+                print(escape(f"    {r['item_id']} {r['marketplace']:8s} {r['state']:8s} {str(r['why'] or '')[:110]}"))
+        return
+    if not plan:
+        raise typer.BadParameter("--plan [--send] | --status | --practice <site>")
+    data = relistcycle.rollout(s, db)
+    text = relistcycle.rollout_text(data)
+    print(escape(text))
+    print(f"\n({data['due']} due · {data['days']} days at {data['per_day']} a day · switched on: {data['on']} · "
+          f"start {data['start']})")
+    for i in data["items"]:
+        print(escape(f"  {i['item']} {i['days_over']:3d} d over  ${i['approved']:<4d} " + " · ".join(
+            f"{mp} {'hers' if v.get('hers') else 'stays' if v.get('stays') else '$' + str(v['shown'])}"
+            + ("" if v.get("hers") or v.get("stays") else "↑hand" if v.get("hand_raise") else "↓hand"
+               if v.get("hand_cut") else "↓kept" if v.get("kept_lower") else "")
+            for mp, v in i["sites"].items()) + f"  {i['title'][:40]}"))
+    if send:
+        if quiet.closing(None, db):
+            raise typer.BadParameter(f"the quiet hours ({quiet.cfg().label()}): nothing is sent until they end")
+        from thrift_agent import notify
+        notify.ops(text)
+        print("sent to the private chat")
 
 
 @app.command("sync")

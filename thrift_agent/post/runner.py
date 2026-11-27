@@ -461,6 +461,9 @@ def next_job(s: Settings, db: DB, enabled: list[str], dry: bool,
                     crosslist.family_check(db, it["id"], mp, render.title, wrong)
             if (render := shop_window_render(db, it, render, renders)) is None:
                 continue        # WO50: a title that breaks the rules never reaches the site (said once)
+            from thrift_agent import relistcycle     # WO71: a 30-day relist goes up at HER own price on this site
+            if (own := relistcycle.price_for(db, it["id"], mp)) is not None and own != render.price:
+                render = render.model_copy(update={"price": own})      # (one she raised here by hand is kept)
             return it["id"], mp, render, mode
     return None
 
@@ -1139,6 +1142,14 @@ def cross_render_of(db: DB, iid: str, mp: str, fields=None) -> Render:
     f = fields.model_dump() if hasattr(fields, "model_dump") else (fields or loads((db.listing(iid, mp) or {})["fields_json"]
                                                                                   if db.listing(iid, mp) else None) or {})
     own = mp == "ebay"            # WO57: eBay's own title (80 characters) and its own price (the fee formula's)
+    from thrift_agent import relistcycle
+    hers = None if own else relistcycle.price_for(db, iid, mp)      # WO71: a relist's own price on this site
+    if hers is not None:
+        return Render(marketplace=mp, title=posh.title, description=f.get("description") or posh.description,
+                      tags=f.get("hashtags") or [], brand=posh.brand, department=posh.department,
+                      category=f.get("category") or f.get("category_path") or posh.category, subcategory=None,
+                      size=f.get("size"), colors=f.get("colors") or posh.colors, condition=posh.condition,
+                      price=int(hers), photos=f.get("photos") or posh.photos, sku=iid)
     return Render(marketplace=mp, title=(f.get("title") if own else None) or posh.title,
                   description=f.get("description") or posh.description,
                   tags=f.get("hashtags") or [], brand=posh.brand, department=posh.department,
@@ -1195,6 +1206,9 @@ async def _run_cross(s: Settings, db: DB, ps: dict, ctx, iid: str, mp: str, *, d
             from thrift_agent.ebay import backfill as ebay_backfill
             if (base := ebay_backfill.base(db, iid)) is not None:
                 view.price = base
+        from thrift_agent import relistcycle       # WO71: a 30-day relist is posted at HER own price on this site —
+        if (own := relistcycle.price_for(db, iid, mp)) is not None:    # never a price the agent dropped; for eBay
+            view.price = own                       # the base its price is worked out from, as at the first posting
         if hasattr(ps[mp], "plan"):                # WO57: eBay's own answers (category, item specifics) — API calls
             try:
                 planned = await ps[mp].plan(view)

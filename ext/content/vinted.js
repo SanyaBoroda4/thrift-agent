@@ -967,7 +967,9 @@
         if (typeof o === "object") return Object.values(o).some((x) => has(x, depth + 1));
         return false;
       };
-      let n = 0, read = 0, keys = null;
+      // WO71: also WHEN the listing's newest conversation was (its own updated_at) and in how many of them the last
+      // word names an offer — the 30-day relist never deletes a listing a buyer is in the middle of. No names kept.
+      let n = 0, read = 0, keys = null, latest = null, offers = 0;
       for (let page = 1; page <= 6; page++) {
         const r = await fetch(new URL(tpl.replace("{n}", String(page)), location.origin).href,
                               { credentials: "include", headers: { Accept: "application/json" } });
@@ -977,10 +979,16 @@
         if (!Array.isArray(list)) return { count: null, read, error: "no conversation list in the answer" };
         read += list.length;
         if (!keys && list[0] && typeof list[0] === "object") keys = Object.keys(list[0]).slice(0, 40);   // names only
-        n += list.filter((c) => has(c) || (mine.size && byPhoto(c))).length;
+        const hits = list.filter((c) => has(c) || (mine.size && byPhoto(c)));
+        n += hits.length;
+        for (const c of hits) {
+          const at = c.updated_at ?? c.updated_at_ts ?? null;
+          if (at != null && (latest == null || String(at) > String(latest))) latest = String(at);
+          if (/\boffer/i.test(String(c.description || ""))) offers++;
+        }
         if (list.length < 50) break;
       }
-      return { count: n, read, keys };
+      return { count: n, read, keys, latest, offers };
     },
 
     async find(job, st) {
@@ -1015,6 +1023,7 @@
             : { count: null, read: 0, error: "the listing's photos aren't in Vinted's data" };
           return T.emit({ event: "result", job_id: job.job_id, item, conversations: talks.count,
                           inbox_read: talks.read, inbox_error: talks.error || null, inbox_keys: talks.keys || null,
+                          conversations_latest: talks.latest ?? null, conversation_offers: talks.offers ?? null,
                           url: location.href });
         } catch (e) {
           return T.emit({ event: "error", job_id: job.job_id, stage: "find", page: "unknown",

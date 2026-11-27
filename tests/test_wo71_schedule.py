@@ -115,7 +115,7 @@ def test_an_item_already_past_day_30_with_no_cut_gets_none(db, days, cut):
     iid = live(db, {"poshmark": NOW - timedelta(days=days), "depop": NOW - timedelta(days=days)})
     assert pricedrop.plan(db, NOW) == ([f"{iid}:auto_1"] if cut else [])
     it = db.item(iid)
-    assert len(rows(db, iid)) == (2 if cut else 0) and it["drop_stage"] == (1 if cut else 0)
+    assert len(rows(db, iid)) == (2 if cut else 0) and int(it["drop_stage"] or 0) == (1 if cut else 0)
     assert it["next_drop_at"] == (iso(day(14 - days)) if days < 14 else None)       # no cut to come past day 30
     assert pricedrop.relist_due(db, it, now=NOW) == day(30 - days)                   # the relist's own date
     if days >= 30:
