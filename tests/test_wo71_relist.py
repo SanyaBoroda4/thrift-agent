@@ -689,7 +689,11 @@ def test_vinteds_own_data_decides():
     unread = rs.vinted_look({**base, "conversations": None, "inbox_error": "HTTP 403"}, TITLE, NOW)
     assert unread["unknown"] == ["its conversations couldn't be read (HTTP 403)"]
     recent = {**base, "conversations": 2, "offers": 1, "latest": iso(NOW - timedelta(days=1))}
-    assert len(rs.vinted_look(recent, TITLE, NOW)["busy"]) == 2
+    assert rs.vinted_look(recent, TITLE, NOW)["busy"][0].startswith("an offer in a conversation ")
+    talk = {**base, "conversations": 1, "offers": 0, "latest": iso(NOW - timedelta(days=2))}
+    assert rs.vinted_look(talk, TITLE, NOW)["busy"][0].startswith("a buyer's conversation ")
+    stale = {**base, "conversations": 3, "offers": 2, "latest": iso(NOW - timedelta(days=20))}     # an offer weeks ago
+    assert rs.vinted_look(stale, TITLE, NOW)["busy"] == []
     quiet = {**base, "conversations": 1, "offers": 0, "latest": iso(NOW - timedelta(days=9))}
     assert rs.vinted_look(quiet, TITLE, NOW)["busy"] == [] and rs.vinted_look(quiet, TITLE, NOW)["unknown"] == []
     undated = {**base, "conversations": 1, "offers": 0, "latest": None}
@@ -714,3 +718,90 @@ def test_ebays_own_data_decides():
     assert (full["until"].month, full["until"].day) == (12, 1)                        # looked at again next month
     uncounted = rs.ebay_look(live, {"pending_offers": 0, "free": {"used": None, "limit": 250, "error": "x"}}, TITLE, True, NOW)
     assert uncounted["unknown"] == ["this month's eBay listings couldn't be counted (x)"]
+
+
+# ---------------------------------------------------------------- the queue posts the new listing at her own price
+
+def test_the_queue_posts_the_new_listing_at_her_own_price_on_each_site(s, db, sites, said):
+    """The normal queue takes the row put back in line (Poshmark: the item `ready` again) — with HER price on that
+    site, never the card's when she had raised it there, and only between the delete and the new listing."""
+    from thrift_agent.post import runner
+    iid = up(db, price=85, on=("poshmark", "depop"))        # the card's price ($85: the render's own)
+    change(db, iid, "poshmark", 120, 108)                   # she had raised Poshmark's to $120 by hand
+    change(db, iid, "depop", 85, 76)
+    assert runner.next_job(s, db, ["poshmark"], False) is None           # live: nothing to post
+    rc.plan(s, db, NOW)
+    turn(s, db, "poshmark")
+    turn(s, db, "depop")
+    job = runner.next_job(s, db, ["poshmark"], False)
+    assert job is not None and (job[0], job[1], job[3]) == (iid, "poshmark", "publish")
+    assert job[2].price == 120 and job[2].title == TITLE
+    assert runner.cross_render_of(db, iid, "depop").price == 85          # the agent's cut is gone: her price
+    posted_again(db, iid, "poshmark", price=120)
+    posted_again(db, iid, "depop", price=85)
+    turn(s, db, "poshmark")
+    turn(s, db, "depop")
+    assert cycle_state(db, iid) == "done" and runner.next_job(s, db, ["poshmark"], False) is None
+    assert rc.price_for(db, iid, "poshmark") is None and rc.price_for(db, iid, "depop") is None
+
+
+def test_depops_listing_is_ours_by_the_sku_on_its_manage_page():
+    """Live 2026-11-27: nine of the 98 Depop addresses aren't made of the title's words (the brand first, "&" as
+    "amp", a title reworded since) — the SKU on /manage/ decides; the address only for a listing that shows none."""
+    iid, url = "i_261020_599a06", "https://www.depop.com/products/tetianrsorokina-mng-mango-mango-satin-button-down-52c7/"
+    title = "Mango Satin Button-Down Blouse Camel Brown Patch Pocket size M"
+    assert rs.depop_ours(iid, [iid], url, [title]) == {"ours": True}
+    assert rs.depop_ours(iid, [f"{iid}-r2"], url, [title]) == {"ours": True}           # one posted again before
+    assert rs.depop_ours(iid, ["i_261020_000000"], url, [title]) == {
+        "ours": False, "why": "its SKU there is i_261020_000000, not this item's"}
+    assert rs.depop_ours(iid, None, url, [title]) == {"ours": None}                    # unread: never "ours"
+    plain = "https://www.depop.com/products/shop-levis-501-cutoff-shorts-1a2b/"
+    assert rs.depop_ours(iid, [], plain, ["Levi's 501 Cutoff Shorts"]) == {"ours": True}        # from before the SKU
+    assert rs.depop_ours(iid, [], plain, [title, ""]) == {
+        "ours": False, "why": "it shows no SKU and its address isn't our title's"}
+
+
+class DepopPoster:
+    def __init__(self, state="live", skus=(True, ["i_1"])):
+        self.state, self.skus = state, skus
+
+    def listing_address(self, url):
+        return url
+
+    async def depop_state(self, url):
+        return self.state
+
+    async def _sku_on(self, address, sku):
+        return self.skus
+
+
+def test_depops_look_reads_its_page_its_sku_and_never_takes_unread_for_none():
+    listing = {"url": "https://www.depop.com/products/shop-some-thing-1a2b/", "item_id": "i_1", "fields_json": "{}"}
+
+    def look(poster):
+        return asyncio.run(rs.Depop().look(None, None, poster, None, listing, "Another Title", NOW))
+    got = look(DepopPoster())
+    assert (got["state"], got["ours"], got["busy"]) == ("live", True, [])
+    assert got["unknown"] == ["its offers and messages can't be read"]                 # no reader recorded yet
+    assert look(DepopPoster(state="sold")) == {"state": "sold"} and look(DepopPoster(state="gone"))["state"] == "gone"
+    other = look(DepopPoster(skus=(False, ["i_9"])))
+    assert other["ours"] is False and other["why"] == "its SKU there is i_9, not this item's"
+    unread = look(DepopPoster(skus=(None, [])))
+    assert unread["ours"] is True and "its SKU on Depop's manage page couldn't be read" in unread["unknown"]
+
+    class Reader(DepopPoster):
+        async def depop_interest(self, url):
+            return self.interest
+    reader = Reader()
+    reader.interest = {"offers": 1, "messages": 2, "latest": iso(NOW - timedelta(days=1))}
+    assert len(look(reader)["busy"]) == 2
+    reader.interest = {"offers": 0, "messages": 0, "latest": None}
+    assert look(reader) == {"state": "live", "ours": True, "busy": [], "unknown": []}
+    reader.interest = {"offers": None, "messages": None, "error": "HTTP 401"}
+    assert look(reader)["unknown"] == ["its offers couldn't be read (HTTP 401)", "its messages couldn't be read"]
+
+
+def test_vinteds_title_may_be_the_one_its_own_form_was_given():
+    info = {"title": "Zara Top White", "conversations": 0}
+    assert rs.vinted_look(info, ["ZARA TOP WHITE!!", "Zara Top White"], NOW)["ours"] is True
+    assert rs.vinted_look(info, ["Another", None], NOW)["ours"] is False

@@ -18,7 +18,8 @@ the cycle then deletes nothing there. Recorded 2026-11-27:
   `inventory.status`; a buyer's BUNDLE is not in it (the seller's own pages hold it) — not recorded yet.
 - Vinted: the wardrobe JSON (reserved, hidden, closed, the title) and the inbox (a conversation is matched by the
   listing's photos; its `updated_at`, and whether its last word names an offer).
-- Depop: its listing page says live / sold / gone; its offers and messages are not recorded yet.
+- Depop: its listing page says live / sold / gone, its /manage/ page the SKU (ours: the item's id); its offers and
+  messages are not recorded yet.
 - eBay: thrift-api's `GET /ebay/relist-check` (the Best Offers still open on the listing, the month's listings)."""
 from __future__ import annotations
 
@@ -43,6 +44,14 @@ def _when(value) -> datetime | None:
     except (TypeError, ValueError, OSError):
         return None
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _fields(listing) -> dict:
+    """The fields the site's form was given for this listing (the row's `fields_json`), {} when none are kept."""
+    try:
+        return loads(listing["fields_json"]) or {}
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {}
 
 
 def recorded(db: DB, site: str) -> dict | None:
@@ -200,8 +209,9 @@ class Poshmark(Adapter):
 
 # ---------------------------------------------------------------- Vinted
 
-def vinted_look(info: dict, title: str, now: datetime) -> dict:
-    """What Vinted's own data says (pure: `info` is ExtensionPoster.vinted_interest's answer)."""
+def vinted_look(info: dict, title: str | list[str], now: datetime) -> dict:
+    """What Vinted's own data says (pure: `info` is ExtensionPoster.vinted_interest's answer; `title`: ours — the
+    item's title, and the one Vinted's form was given when its rules made that another)."""
     from thrift_agent.post.ext_driver import same_title
     if info.get("gone"):
         return {"state": "gone", "why": "it isn't in Vinted's own list (the photo check settles it)"}
@@ -210,7 +220,8 @@ def vinted_look(info: dict, title: str, now: datetime) -> dict:
     if info.get("hidden") or info.get("draft"):
         return {"state": "other", "why": "Vinted shows it hidden"}
     out: dict = {"state": "live", "ours": True, "busy": [], "unknown": []}
-    if info.get("title") is not None and not same_title(info.get("title"), title):
+    titles = [t for t in ([title] if isinstance(title, str) else title) if t]
+    if info.get("title") is not None and not any(same_title(info.get("title"), t) for t in titles):
         out.update(ours=False, why=f"its title there is “{str(info.get('title'))[:60]}”")
     if info.get("reserved"):
         out["busy"].append("it is reserved")
@@ -218,13 +229,13 @@ def vinted_look(info: dict, title: str, now: datetime) -> dict:
     if talks is None:
         out["unknown"].append(f"its conversations couldn't be read ({info.get('inbox_error') or 'not given'})")
     elif int(talks) > 0:
-        if int(info.get("offers") or 0) > 0:
-            out["busy"].append("an offer in a conversation")
+        # an offer is made in a conversation; one that ended weeks ago is nobody in the middle of it any more
         latest = _when(info.get("latest"))
         if latest is None:
             out["unknown"].append("when its last conversation was isn't in Vinted's data")
         elif now - latest < INTEREST:
-            out["busy"].append(f"a buyer's conversation {latest.astimezone().strftime('%a %b %d')}")
+            what = "an offer in a conversation" if int(info.get("offers") or 0) > 0 else "a buyer's conversation"
+            out["busy"].append(f"{what} {latest.astimezone().strftime('%a %b %d')}")
     return out
 
 
@@ -232,7 +243,7 @@ class Vinted(Adapter):
     name = "vinted"
 
     async def look(self, s, db, poster, ctx, listing, title, now):
-        return vinted_look(await poster.vinted_interest(listing["url"]), title, now)
+        return vinted_look(await poster.vinted_interest(listing["url"]), [title, _fields(listing).get("title")], now)
 
     async def practice(self, s, db, poster, ctx, listing, shots):
         if shots is not None:
@@ -258,6 +269,25 @@ class Vinted(Adapter):
 
 # ---------------------------------------------------------------- Depop
 
+def depop_ours(iid: str, skus: list[str] | None, url: str, titles: list[str]) -> dict:
+    """Is Depop's listing at our recorded address OURS (pure)? By the SKU its /manage/ page shows — the item's id, or
+    "<id>-r<n>" of a listing posted again; another SKU there → not ours. No SKU shown at all (a listing from before
+    the SKU was typed): its address must be made of our title's words. `skus` None: the page couldn't be read →
+    {"ours": None}. (The address alone is no test: of the 98 live Depop listings on 2026-11-27 nine addresses differ
+    from the title's words — Depop puts the brand first, writes "&" as "amp", and keeps the address of a title
+    since reworded.)"""
+    from thrift_agent.post.ext_driver import slug_matches
+    if skus is None:
+        return {"ours": None}
+    if any(str(x) == iid or str(x).startswith(f"{iid}-r") for x in skus):
+        return {"ours": True}
+    if skus:
+        return {"ours": False, "why": f"its SKU there is {', '.join(str(x) for x in skus[:3])}, not this item's"}
+    if any(t and slug_matches(url, t) for t in titles):
+        return {"ours": True}
+    return {"ours": False, "why": "it shows no SKU and its address isn't our title's"}
+
+
 class Depop(Adapter):
     name = "depop"
 
@@ -266,16 +296,26 @@ class Depop(Adapter):
             return "its offers and messages can't be read yet (not recorded on the live site)"
         return None
 
+    async def ours(self, poster, listing, title: str) -> dict:
+        first = str(_fields(listing).get("description") or "").split("\n")[0].strip()
+        skus = None
+        if hasattr(poster, "_sku_on"):                   # the driver's own read of /manage/ (WO35): (ok, the SKUs shown)
+            ok, shown = await poster._sku_on(poster.listing_address(listing["url"]) or listing["url"],
+                                             listing["item_id"])
+            skus = None if ok is None and not shown else list(shown)
+        return depop_ours(listing["item_id"], skus, listing["url"], [title, first])
+
     async def look(self, s, db, poster, ctx, listing, title, now):
-        from thrift_agent.post.ext_driver import slug_matches
         state = await poster.depop_state(listing["url"])
         if state == "sold":
             return {"state": "sold"}
         if state != "live":
             return {"state": "gone", "why": "Depop's page for it is gone (the photo check settles it)"}
-        out: dict = {"state": "live", "ours": slug_matches(listing["url"], title), "busy": [], "unknown": []}
-        if not out["ours"]:
-            out["why"] = "its address isn't our title's"
+        out: dict = {"state": "live", "busy": [], "unknown": []}
+        out.update(await self.ours(poster, listing, title))
+        if out.get("ours") is None:                      # its manage page couldn't be read: never taken as ours
+            out["ours"] = True
+            out["unknown"].append("its SKU on Depop's manage page couldn't be read")
         if hasattr(poster, "depop_interest"):
             got = await poster.depop_interest(listing["url"])        # {"offers": n | None, "latest": iso | None, …}
             if got.get("offers") is None:

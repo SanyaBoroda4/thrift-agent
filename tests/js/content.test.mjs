@@ -2667,6 +2667,27 @@ test("vinted (WO52): a conversation is matched by the listing's photos (inbox en
   assert.equal((await v.conversationsAbout("123", ["999"])).count, 0);
 });
 
+test("vinted (WO71): the listing's conversations say when the newest was and how many end on an offer", async () => {
+  const p = page("vinted", vintedSeller(""), LISTING_PAGES.vinted.url);
+  const photo = [{ id: 555, url: "https://images1.vinted.net/t/01_abc/f800/aaa.jpeg" }];
+  const inbox = { conversations: [
+    { id: 1, description: "Is it still available?", updated_at: "2026-11-20T10:00:00+00:00", item_photos: photo },
+    { id: 2, description: "Offer: $20.00", updated_at: "2026-11-25T08:30:00+00:00", item_photos: photo },
+    { id: 3, description: "Offer: $9.00", updated_at: "2026-11-26T09:00:00+00:00",          // another listing's
+      item_photos: [{ id: 777, url: "https://images1.vinted.net/t/02/f800/zzz.jpeg" }] }] };
+  p.w.fetch = async () => ({ ok: true, json: async () => inbox });
+  p.w.Thrift.selectors = SELECTORS;
+  const v = p.w.Thrift.sites.vinted;
+  const mine = await v.conversationsAbout("123", ["555"]);
+  assert.equal(mine.count, 2);
+  assert.equal(mine.latest, "2026-11-25T08:30:00+00:00");                       // the relist's look: a buyer 3 days ago?
+  assert.equal(mine.offers, 1);
+  const none = await v.conversationsAbout("123", ["999"]);
+  assert.equal(none.count, 0);
+  assert.equal(none.latest, null);
+  assert.equal(none.offers, 0);
+});
+
 // ---------------------------------------------------------------- WO56: a "Just a moment", a code page, the step title
 
 const JUST_A_MOMENT = `<html><head><title>Just a moment...</title></head><body><div class="main-wrapper">
