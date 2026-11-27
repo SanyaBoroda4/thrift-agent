@@ -876,7 +876,10 @@
         const token = (document.cookie.match(/(?:^|;\s*)access_token=([^;]+)/) || [])[1];
         if (u.hostname !== location.hostname && token) headers.Authorization = `Bearer ${decodeURIComponent(token)}`;
         entry.token = u.hostname !== location.hostname ? !!token : null;
-        const r = await fetch(u.href, { credentials: "include", headers });
+        // WO71: with the token, to its API host WITHOUT cookies (as depop.js reads its receipts): with cookies that
+        // host refuses the page's request ("Failed to fetch", live 2026-11-27 on Depop's offers and conversations)
+        const omit = u.hostname !== location.hostname && token;
+        const r = await fetch(u.href, { credentials: omit ? "omit" : "include", headers });
         entry.http = r.status;
         entry.type = (r.headers.get("content-type") || "").split(";")[0];
         if (r.ok && /json/.test(entry.type)) entry.json = T.scrub(await r.json(), "", 0, 12);

@@ -4,6 +4,7 @@ practice run records it on the live site; this proves the mechanics around whate
 the dialog, records its buttons, presses Cancel and deletes nothing; a real delete presses the ONE recorded button
 ONCE and only when the dialog shows exactly the recorded buttons — else Cancel, and nothing is deleted."""
 import asyncio
+import json
 from urllib.parse import urlparse
 
 import pytest
@@ -121,3 +122,74 @@ def test_the_adapter_practises_then_deletes_and_reads_poshmarks_own_page(chrome,
     assert none == {"gone": False, "dialog_differs": True, "error": "no recorded delete button"}
     done = run(chrome, site, lambda ctx: adapter.delete(None, None, posh, ctx, listing, {"window": WINDOW}, tmp_path))
     assert done == {"gone": True} and site.deletes == 1
+
+
+# ---------------------------------------------------------------- the buyers' bundles (read only)
+
+def story(bundle_id, *listing_ids, count=None):
+    """One buyer's bundle as Poshmark's /bundles/sell state holds it (recorded live 2026-11-27)."""
+    return {"story_type": "bundles_MIFU", "header": {"target": {"data": {"user_id": "u_" + bundle_id}}},
+            "footer_object": {"target": {"data": {"bundle_id": bundle_id}}},
+            "content": {"type": "post", "count": count or len(listing_ids),
+                        "data": [{"id": lid, "title": "x", "inventory": {"status": "available"}} for lid in listing_ids]}}
+
+
+ONE, TWO, THREE, FOUR = ("6701a2b3c4d5e6f708192a3b", "6701a2b3c4d5e6f708192a3c", "6701a2b3c4d5e6f708192a3d",
+                         "6701a2b3c4d5e6f708192a3e")
+
+
+class BundlesSite:
+    """/bundles/sell with 2 bundles drawn and `total` in all; the page fetches the next ones when scrolled."""
+
+    def __init__(self, total=3, later=None, count=None, status=200):
+        self.total, self.status, self.asked = total, status, []
+        self.later = later if later is not None else [story("b3", THREE)]
+        self.first = [story("b1", ONE), story("b2", TWO, count=count)]
+
+    async def handle(self, route):
+        path = urlparse(route.request.url).path
+        self.asked.append((route.request.method, path))
+        if path == "/bundles/sell":
+            state = {"$_bundles": {"bundles": {"sell": {"u1": {"data": self.first, "more": {
+                "total": self.total, "next_max_id": 2}}}}}}
+            body = ("<html><body><div style='height:30000px'>bundles</div><script>window.__INITIAL_STATE__ = "
+                    + json.dumps(state) + ";\nlet asked = false;\nwindow.addEventListener('scroll', () => { if (!asked) "
+                    "{ asked = true; fetch('/vm-rest/users/u1/bundles/sell?max_id=2'); } });</script></body></html>")
+            await route.fulfill(status=self.status, content_type="text/html; charset=utf-8", body=body)
+        elif path == "/vm-rest/users/u1/bundles/sell":
+            await route.fulfill(status=200, content_type="application/json",
+                                body=json.dumps({"data": self.later, "more": {"total": self.total}}))
+        else:
+            await route.fulfill(status=404, content_type="text/html", body="<html><body>no</body></html>")
+
+
+def test_the_buyers_bundles_are_read_to_their_end_nothing_clicked(chrome, posh):  # noqa: F811
+    site = BundlesSite()
+    got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
+    assert got == {"ids": {ONE, TWO, THREE}, "bundles": 3, "total": 3, "complete": True}
+    assert {m for m, _ in site.asked} == {"GET"}            # read only
+    url = lambda lid: f"{BASE}/listing/Some-Title-{lid}"    # noqa: E731
+
+    async def looks(ctx):
+        return [await posh.in_bundle(ctx, url(lid)) for lid in (ONE, THREE, FOUR)]
+    assert run(chrome, site, looks) == [True, True, False]   # one read serves the three looks
+    assert site.asked.count(("GET", "/bundles/sell")) == 2
+
+
+@pytest.mark.parametrize("kw,why", [(dict(total=5), "fewer bundles than Poshmark counts"),
+                                    (dict(count=3), "a bundle drawn with fewer of its items")])
+def test_bundles_not_read_in_full_never_say_no(chrome, posh, kw, why):  # noqa: F811
+    site = BundlesSite(**kw)
+    got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
+    assert got["complete"] is False, why
+
+    async def looks(ctx):
+        return [await posh.in_bundle(ctx, f"{BASE}/listing/T-{lid}") for lid in (ONE, FOUR)]
+    assert run(chrome, site, looks) == [True, None]          # in one: yes · not seen: can't tell, never "no"
+
+
+def test_a_bundles_page_that_cannot_be_read_is_unknown(chrome, posh):  # noqa: F811
+    site = BundlesSite(status=500)
+    got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
+    assert got == {"error": "Poshmark's Bundles page answered 500"}
+    assert run(chrome, site, lambda ctx: posh.in_bundle(ctx, f"{BASE}/listing/T-{ONE}")) is None

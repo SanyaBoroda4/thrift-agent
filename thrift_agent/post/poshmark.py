@@ -1806,6 +1806,106 @@ class PoshmarkPoster(Poster):
         finally:
             await page.close()
 
+    BUNDLES_URL = "{base}/bundles/sell"           # WO71, recorded live 2026-11-27: the buyers' bundles of her items
+    BUNDLES_FOR_S = 600                            # one read of them serves every look for 10 minutes
+    BUNDLE_SCROLLS = 15                            # the page loads the rest as it is scrolled
+
+    async def bundled_listings(self, ctx: BrowserContext) -> dict:
+        """WO71: the listings of hers that sit in a buyer's bundle — Poshmark's own "Bundles" page (/bundles/sell),
+        READ in a page of its own: nothing clicked or typed, scrolled to load the rest. Recorded live 2026-11-27:
+        its state `$_bundles.bundles.sell.<her user id>` = {"data": [one story a bundle: {"story_type":
+        "bundles_…", "content": {"count": <items>, "data": [<listing>{"id"}, …]}}], "more": {"total": 40,
+        "next_max_id": 2}} — 38 of 40 drawn at first. Every story the page holds is read from its state and from the
+        JSON the page itself receives while scrolled. {"ids": the listing ids in a bundle, "bundles": stories read,
+        "total": Poshmark's own count, "complete": every bundle read in full} | {"error"}. No buyer's name is kept."""
+        page = await ctx.new_page()
+        stories: dict[str, set] = {}
+        partial = False
+        pending: list[asyncio.Future] = []
+        total = None
+
+        def take(obj) -> None:
+            nonlocal partial, total
+            if isinstance(obj, dict):
+                more = obj.get("more")
+                if isinstance(more, dict) and isinstance(more.get("total"), int):
+                    total = max(total or 0, more["total"])
+                if str(obj.get("story_type") or "").startswith("bundles") and isinstance(obj.get("content"), dict):
+                    content = obj["content"]
+                    posts = [p for p in content.get("data") or [] if isinstance(p, dict) and p.get("id")]
+                    key = json.dumps(obj.get("footer_object") or obj.get("header") or [p["id"] for p in posts],
+                                     sort_keys=True, default=str)
+                    stories.setdefault(key, set()).update(str(p["id"]) for p in posts)
+                    if isinstance(content.get("count"), int) and content["count"] > len(posts):
+                        partial = True               # a bundle drawn with fewer of its items than it holds
+                    return
+                for v in obj.values():
+                    take(v)
+            elif isinstance(obj, list):
+                for v in obj:
+                    take(v)
+
+        async def grab(resp) -> None:
+            try:
+                if resp.request.resource_type in ("xhr", "fetch") and "json" in (resp.headers.get("content-type") or "") \
+                        and "bundle" in resp.url:
+                    take(await resp.json())
+            except Exception:  # noqa: BLE001 — a body that can't be read is only not counted
+                pass
+
+        page.on("response", lambda resp: pending.append(asyncio.ensure_future(grab(resp))))
+        try:
+            from thrift_agent.orders import parse_state
+            resp = await page.goto(self.BUNDLES_URL.format(base=self.base_url))
+            await page.wait_for_load_state("domcontentloaded")
+            if resp is None or resp.status != 200:
+                return {"error": f"Poshmark's Bundles page answered {resp.status if resp else 'nothing'}"}
+            if "/login" in page.url:
+                raise AccountBlocked("Poshmark's Bundles page asks for a sign-in", page="login")
+            try:
+                state = parse_state(await page.content())
+            except ValueError:
+                return {"error": "Poshmark's Bundles page carries no state"}
+            sell = ((state.get("$_bundles") or {}).get("bundles") or {}).get("sell")
+            if not isinstance(sell, dict):
+                return {"error": "Poshmark's Bundles page has no buyers' bundles part ($_bundles.bundles.sell)"}
+            take(sell)
+            for _ in range(self.BUNDLE_SCROLLS):
+                if total is not None and len(stories) >= total:
+                    break
+                had = len(stories)
+                await page.mouse.wheel(0, 20000)
+                await page.wait_for_timeout(1500)
+                await asyncio.gather(*pending, return_exceptions=True)
+                if len(stories) == had:
+                    await page.wait_for_timeout(1500)
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    if len(stories) == had:
+                        break
+            await asyncio.gather(*pending, return_exceptions=True)
+        finally:
+            await page.close()
+        ids = set().union(*stories.values()) if stories else set()
+        complete = total is not None and len(stories) >= total and not partial
+        return {"ids": ids, "bundles": len(stories), "total": total, "complete": complete}
+
+    async def in_bundle(self, ctx: BrowserContext, url: str) -> bool | None:
+        """WO71: does a buyer's bundle hold this listing? True / False — None when that can't be told (the page
+        couldn't be read, or not every bundle was: never taken as "no"). One read serves every look for 10 min."""
+        m = SEL["listing_url"].search(urlparse(url or "").path)
+        if m is None or ctx is None:
+            return None
+        cached = getattr(self, "_bundles", None)
+        if cached is None or time.monotonic() - cached[0] > self.BUNDLES_FOR_S:
+            cached = (time.monotonic(), await self.bundled_listings(ctx))
+            self._bundles = cached
+        got = cached[1]
+        if got.get("error"):
+            return None
+        if m["id"] in got["ids"]:
+            return True
+        return False if got.get("complete") else None
+
     async def read_price(self, ctx: BrowserContext | None, url: str) -> dict:
         """WO41: the listing's price as Poshmark shows it publicly — {"price"} or {"unavailable"} or {"error"}."""
         state, price = await asyncio.to_thread(PUBLIC_PAGE, url)
