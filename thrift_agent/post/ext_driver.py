@@ -1559,6 +1559,9 @@ class ExtensionPoster(Poster):
                 if ev.get("page") in STOP_PAGES:
                     raise self._stop(ev)
                 raise PosterError(f"{self.site} delist {address}: {ev.get('message')}")
+            if ev.get("gone"):                 # 2026-11-27: Vinted's "Page not found" there — gone already (None)
+                self.notes.append(f"{address}: Vinted's own page says it isn't there (Page not found)")
+                return None
             return bool(ev.get("delisted"))
         before = await self._depop_state(address)
         if before == "gone":

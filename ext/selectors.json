@@ -300,6 +300,14 @@
         ],
         "verified": false
       },
+      "gone_page": {
+        "selectors": [
+          "[data-testid='page-not-found']"
+        ],
+        "how": "a listing's address that answers Vinted's own 'Page not found' page: the listing is gone (deleted, or removed by Vinted) — a take-down there is 'gone already', nothing pressed",
+        "verified": true,
+        "seen": "2026-11-27 1:15–1:19 AM (live, three take-down jobs for vinted.com/items/10734795051, the Moncler snowsuit sold on Depop): div[data-testid=page-not-found] with the notfound video, h1 'Page not found', 'Check the link is correct, or browse the catalogue …', buttons Explore Vinted / Visit Help Center; the listing was absent from the wardrobe's own list at 12:20 AM and 1:57 AM too"
+      },
       "hide": {
         "selectors": [
           "[data-testid='item-hide-button']"
@@ -611,8 +619,8 @@
         ],
         "options": "button[aria-pressed]",
         "how": "a Kids category's required Gender: the button whose text is ours (Boys / Girls / Unisex) pressed once with a real click; read back by aria-pressed='true'",
-        "verified": false,
-        "seen": "2026-11-27 1:09 AM (live, the Mud Pie kids' sweater's refused form): div[role=radiogroup][aria-labelledby=gender-label][aria-invalid] under the category, p#gender-label 'Gender', three button[type=button][aria-pressed=false] 'Boys' 'Girls' 'Unisex'; Post without one: 'Please select a gender'. The press itself not yet seen live"
+        "verified": true,
+        "seen": "2026-11-27 1:09 AM (live, the Mud Pie kids' sweater's refused form): div[role=radiogroup][aria-labelledby=gender-label][aria-invalid] under the category, p#gender-label 'Gender', three button[type=button][aria-pressed=false] 'Boys' 'Girls' 'Unisex'; Post without one: 'Please select a gender'. 2026-11-27 1:52 AM (live, the same item's next job): 'Unisex' pressed once, read back 'Unisex', Post accepted — depop.com/products/tetianatorokina-mud-pie-bunny-intarsia-knit-1b2f/"
       },
       "folded": {
         "selectors": [

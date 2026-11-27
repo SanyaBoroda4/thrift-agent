@@ -1021,6 +1021,23 @@ for (const site of ["vinted"]) {               // Depop's take-down is a delete 
   });
 }
 
+// Live 2026-11-27 1:15–1:19 AM (the Moncler snowsuit, sold on Depop): its Vinted address answered "Page not found";
+// three take-downs failed "no Hide button" and the group was asked to mark it sold there. Gone already = done.
+test("Vinted 2026-11-27: a take-down that meets Vinted's 'Page not found' reports the listing gone, nothing pressed", async () => {
+  const gone = `<html><head></head><body><div data-testid="page-not-found"><video></video><div><h1>Page not found</h1>
+    <span>Check the link is correct, or browse the catalogue for your next great find.</span></div>
+    <a href="/">Explore Vinted</a><a href="/help">Visit Help Center</a></div>
+    <script>window.clicks = []; document.addEventListener("click", (e) => window.clicks.push(e.target.textContent));</script>
+    </body></html>`;
+  const p = page("vinted", gone, LISTING_PAGES.vinted.url);
+  await run(p, { job_id: "vinted-delist-gone", site: "vinted", mode: "delist", listing_url: LISTING_PAGES.vinted.url });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = p.events().find((e) => e.event === "result");
+  assert.ok(result && result.gone === true && result.delisted === false, JSON.stringify(plain(p.events())));
+  assert.deepEqual(plain(p.w.clicks), []);
+  assert.ok(p.sent.some((m) => m.type === "screenshot" && m.label === "gone"));
+});
+
 // ---------------------------------------------------------------- WO40: the UGG's Vinted take-down
 // Live 2026-10-16: "no Hide button" (read the moment the page script started) and "the page reloaded during the
 // take-down" (Vinted's /session-refresh). Hide is waited for; a job handed again after a reload with `pressed` never

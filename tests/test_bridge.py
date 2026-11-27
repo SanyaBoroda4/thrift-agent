@@ -949,6 +949,28 @@ def test_a_job_past_three_minutes_fails_with_nothing_submitted(tmp_path, selecto
     assert out.status == "failed" and "wasn't done in" in out.error and not out.clicked
 
 
+def test_a_vinted_take_down_that_meets_page_not_found_is_gone_already_never_a_failure(tmp_path, selectors):
+    """Live 2026-11-27 1:15–1:19 AM (the Moncler snowsuit, sold on Depop): Vinted's address for it answered "Page not
+    found"; three take-downs failed "no Hide button" and thrift-api asked the group to mark it sold there. The page's
+    own answer `gone` is the take-down's "gone already" (None → the task `not_found`, the row delisted)."""
+    async def go():
+        b = await _bridge()
+        try:
+            p = _poster("vinted", b, selectors("hide"))
+            asked = []
+
+            async def job(mode, payload, timeout, shot=None):
+                asked.append((mode, payload["listing_url"]))
+                return {"event": "result", "delisted": False, "gone": True, "url": payload["listing_url"]}
+            p._job = job
+            assert await p.delist("https://www.vinted.com/items/10734795051") is None
+            assert asked == [("delist", "https://www.vinted.com/items/10734795051")]
+            assert any("Page not found" in n for n in p.notes)
+        finally:
+            await b.close()
+    asyncio.run(go())
+
+
 def test_check_login_verify_and_delist(tmp_path, selectors):
     async def go():
         b = await _bridge()

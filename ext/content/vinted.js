@@ -820,7 +820,17 @@
       // starts — waited for, never read once. A Hide already pressed before a reload (job.pressed) is never pressed
       // again: its page only says whether it took.
       const unhide = () => T.$$("button").find((b) => T.visible(b) && /^unhide$/i.test(T.norm(b.textContent)));
-      const hide = await T.until(() => findHide() || unhide(), 15000);
+      // Live 2026-11-27 1:15–1:19 AM (the Moncler snowsuit, sold on Depop): the listing's address answered Vinted's
+      // "Page not found" (div[data-testid=page-not-found], h1) — deleted, or removed by Vinted — and three take-downs
+      // failed "no Hide button"; thrift-api then asked the group to mark it sold there. That page is the listing GONE
+      // already: nothing to hide, nothing pressed (selectors.json `gone_page`).
+      const gonePage = () => T.$$(S().gone_page?.selectors || []).some(T.visible);
+      const first = await T.until(() => findHide() || unhide() || (gonePage() ? "gone" : null), 15000);
+      if (first === "gone" && !job.pressed) {
+        await T.screenshot("gone");
+        return T.emit({ event: "result", job_id: job.job_id, delisted: false, gone: true, url: location.href });
+      }
+      const hide = first === "gone" ? null : first;       // (after our own press: the paths below judge the page)
       if (hide && !findHide()) {
         await T.screenshot("delisted");
         return T.emit({ event: "result", job_id: job.job_id, delisted: true, hidden_already: true, url: location.href });
