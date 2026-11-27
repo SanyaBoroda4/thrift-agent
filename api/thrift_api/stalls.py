@@ -390,8 +390,9 @@ def priced_unposted(db: Database, now: datetime | None = None, mode: str | None 
                 continue
             listings = {r["marketplace"]: r for r in db.query(
                 "SELECT marketplace, status, error FROM listings WHERE item_id = ?", (it["id"],))}
-            if any((r.get("status") or "") in LIVE for r in listings.values()):
-                continue                                  # up somewhere (watch.not_live chases the rest at 2 h)
+            if any((r.get("status") or "") in LIVE or watch.relisting(r) for r in listings.values()):
+                continue                                  # up somewhere (watch.not_live chases the rest at 2 h) — or
+                #                                           WO71: it was, and its listing is being posted again
             sites = list(util.CORE_SITES)
             if ebay_since is not None and (util.EBAY in listings or priced >= ebay_since):
                 sites.append(util.EBAY)
@@ -565,7 +566,9 @@ def today_line(db: Database, day: str, now: datetime | None = None) -> str:
     """WO70 §3, the 9 PM line's count of the day: "Today: 14 shared · 14 priced · 13 posted on Poshmark, 13 eBay,
     9 Depop, 0 Vinted (signed out) · 1 waiting" — her shares (not test, not repeat / empty / same_share; the Mac's
     ledger and Azure's own), the items priced that local day, each site's listings posted that day (a site the
-    heartbeat shows paused: its pause in parentheses), and the items priced today that aren't live anywhere yet."""
+    heartbeat shows paused: its pause in parentheses), and the items priced today that aren't live anywhere yet.
+    WO71: a listing posted today in place of an earlier one (a relist: its row held another listing before, its item
+    is older than today) is not one of the day's posts — the line above says "· N relisted" (watch.relisted_line)."""
     lo, hi = _bounds(day)
     shares: set[str] = set()
     left_out: set[str] = set()
@@ -588,7 +591,8 @@ def today_line(db: Database, day: str, now: datetime | None = None) -> str:
     posted = {r["marketplace"]: int(r["n"]) for r in db.query(
         "SELECT l.marketplace, COUNT(*) AS n FROM listings l LEFT JOIN items i ON i.id = l.item_id WHERE "
         "l.posted_at >= ? AND l.posted_at < ? AND l.status IN ('posted', 'sold', 'delisted') AND "
-        "COALESCE(i.test, 0) = 0 GROUP BY l.marketplace", (lo, hi))}
+        "NOT (COALESCE(l.former, '') <> '' AND COALESCE(i.created_at, '') < ?) AND "
+        "COALESCE(i.test, 0) = 0 GROUP BY l.marketplace", (lo, hi, lo))}
     waiting = sum(1 for iid, status in priced.items() if status != "sold" and db.one(
         "SELECT 1 AS n FROM listings WHERE item_id = ? AND status IN ('posted', 'sold', 'delisted') LIMIT 1",
         (iid,)) is None)

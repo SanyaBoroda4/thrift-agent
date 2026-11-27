@@ -13,6 +13,13 @@ leases them (`take_tasks`, 10 minutes), takes the listing down and reports (`tas
 WO57: eBay's are never the Mac's — thrift-api ends the eBay listing itself, right after the transaction that made the
 task (`_ebay_kick` → ebay.run_takedowns), and answers through the same `task_result`.
 
+WO71 (the owner, 2026-11-27: unsold after 30 days → deleted on every site and posted again as a new listing): the Mac's
+listing row passes posted (listing A) → queued (no address, "relisting: …") → posted (listing B). `/sync` keeps the
+address a row held before (`listings.former`, `_keep_former`), so a late sale of the OLD listing is still the item's
+(match.py) — and when the item is already up again on the site it sold on, that new listing gets its take-down too
+(`_posted_again`: the one case of a take-down on the sale's own site). A sale whose item is back with her and
+relisted (`NOT_RELISTED`) holds nothing as sold any more.
+
 Messages are collected while a transaction runs and sent only after it commits (`Outbox`): a change that rolled back is
 never announced, and a message recorded as sent is never sent twice."""
 from __future__ import annotations
@@ -563,9 +570,12 @@ def _sale_elsewhere(db: Database, item_id: str, mp: str, exclude: str | None = N
 def _create_tasks(db: Database, sale_id: str | None, item_id: str, mp: str, now: datetime,
                   skip: tuple[str, ...] = OPEN_TASKS) -> list[dict]:
     """A pending take-down for every other marketplace where the item is posted: one per sale and site, and none for a
-    site where the item already has a task in a `skip` status (one under way, by default)."""
+    site where the item already has a task in a `skip` status (one under way, by default). WO71: and for the site it
+    sold ON when the listing that sold is one the row held before and the item is posted there again (`_posted_again`)."""
     rows = db.query("SELECT marketplace, url FROM listings WHERE item_id = ? AND marketplace <> ? AND status = 'posted'",
                     (item_id, mp))
+    if again := _posted_again(db, sale_id, item_id, mp):
+        rows.append(again)
     marks = ", ".join("?" * len(skip))
     tasks = []
     for row in sorted(rows, key=lambda r: util.SITE_ORDER.get(r["marketplace"], 99)):
@@ -583,10 +593,40 @@ def _create_tasks(db: Database, sale_id: str | None, item_id: str, mp: str, now:
     return tasks
 
 
+POSTED_AGAIN_WITHIN = timedelta(days=1)    # WO71: a listing replaced this close to its sale sold just before its relist
+
+
+def _posted_again(db: Database, sale_id: str | None, item_id: str, mp: str) -> dict | None:
+    """WO71: the sale names the listing its site's row held BEFORE — the old one sold seconds before the Mac deleted it
+    for its relist, its email or order came after — and the item is posted on that site again as another listing: that
+    new listing must come down too (its row {marketplace, url}), like the ones on the other sites. None for the usual
+    sale (the row's own listing sold), a row not posted, a listing id the row never held, or an old listing replaced
+    more than a day from the sale (an old sale and a listing put up again since, by her or after a return): never a
+    guess."""
+    sale = db.one("SELECT listing_id, sold_at FROM sales WHERE id = ?", (sale_id,)) if sale_id else None
+    sold = str(sale["listing_id"] or "").strip().lower() if sale else ""
+    if not sold:
+        return None
+    row = db.one("SELECT marketplace, url, listing_id, former FROM listings WHERE item_id = ? AND marketplace = ? "
+                 "AND status = 'posted'", (item_id, mp))
+    if row is None or sold in match.listing_ids(mp, row["listing_id"], row["url"]):
+        return None
+    old = next((entry for entry in match.former(row["former"])
+                if sold in match.listing_ids(mp, entry.get("listing_id"), entry.get("url"))), None)
+    left, sold_at = parse_time((old or {}).get("until")), parse_time(sale["sold_at"])
+    if left is None or sold_at is None or abs(left - sold_at) > POSTED_AGAIN_WITHIN:
+        return None
+    return {"marketplace": row["marketplace"], "url": row["url"]}
+
+
 # WO40 — the UGG (sold on Depop 2026-10-16, still live on Poshmark and Vinted the next morning, nobody told): every
 # site where a sold item is still posted gets its take-down whenever we learn of it, and the API itself says when one
 # is late — without the Mac.
 STANDING = ("matched", "delisting", "done")      # a sale that stands: matched to an item, not cancelled / double / merged
+# WO71 — … and not one whose item is back with her and was put up again (a return, her "back <words>": GET /tasks
+# "relist", `relist` wanted / done): that sale holds nothing as sold and takes nothing down any more — the listings
+# posted again are the relist itself. A cancelled sale is out by its status already. (SQL on `sales s`.)
+NOT_RELISTED = "COALESCE(s.relist, '') NOT IN ('wanted', 'done')"
 LATE_AFTER = timedelta(hours=2)
 FOUND_LATE = timedelta(hours=1)            # WO49: a sale recorded this long after it sold was found late
 LATE_SAID = "takedown_late:"                     # settings: + sale id, the late line said (once)
@@ -601,13 +641,14 @@ def _live_since(db: Database) -> str | None:
 
 
 def _standing_sale(db: Database, item_id: str, now: datetime) -> dict | None:
-    """The item's first sale that stands and was handled live (sold since going live)."""
+    """The item's first sale that stands and was handled live (sold since going live). WO71: not one whose item is back
+    with her and relisted (`NOT_RELISTED`) — its listings are up again on purpose, the new ones too."""
     since = _live_since(db)
     if since is None:
         return None
     marks = ", ".join("?" * len(STANDING))
-    return db.one(f"SELECT * FROM sales WHERE item_id = ? AND status IN ({marks}) AND sold_at >= ? "
-                  "ORDER BY sold_at, created_at LIMIT 1", (item_id, *STANDING, since))
+    return db.one(f"SELECT s.* FROM sales s WHERE s.item_id = ? AND s.status IN ({marks}) AND s.sold_at >= ? "
+                  f"AND {NOT_RELISTED} ORDER BY s.sold_at, s.created_at LIMIT 1", (item_id, *STANDING, since))
 
 
 def ensure_takedowns(db: Database, item_id: str, now: datetime, mode: str, reopen: bool = False) -> list[dict]:
@@ -674,7 +715,9 @@ def late_takedowns(db: Database, now: datetime, q: quiet.Quiet | None = None) ->
         posted = {r["marketplace"] for r in db.query(
             "SELECT marketplace FROM listings WHERE item_id = ? AND marketplace <> ? AND status = 'posted'",
             (sale["item_id"], sale["marketplace"]))}
-        sites = (open_tasks | posted) - down - {sale["marketplace"]}
+        # the site it sold ON is never in `posted`; it is here only with a take-down of its own still open (WO71: the
+        # item posted there again as a new listing after the one that sold — `_posted_again`)
+        sites = (open_tasks | posted) - down
         if sites:
             late.append({"sale_id": sale["id"], "item_id": sale["item_id"],
                          "title": _title(db, sale["item_id"], sale["title_seen"], sale["listing_id"]),
@@ -904,8 +947,12 @@ def sync(db: Database, body: dict, now: datetime | None = None) -> dict:
             marketplace = _text(raw.get("marketplace")).strip().lower() if isinstance(raw, dict) else ""
             if not item_id or not marketplace:
                 raise BadRequest("every listing needs an item_id and a marketplace")
-            counts["listings"][_upsert(db, "listings", {"item_id": item_id, "marketplace": marketplace}, raw,
-                                       LISTING_COLUMNS, now)] += 1
+            held = db.one("SELECT listing_id, url, former FROM listings WHERE item_id = ? AND marketplace = ?",
+                          (item_id, marketplace))
+            change = _upsert(db, "listings", {"item_id": item_id, "marketplace": marketplace}, raw, LISTING_COLUMNS, now)
+            counts["listings"][change] += 1
+            if change == "updated" and held:
+                _keep_former(db, item_id, marketplace, held, now)
         if changes:
             counts["price_changes"] = dict.fromkeys(("inserted", "updated", "unchanged"), 0)
         for raw in changes:
@@ -942,6 +989,31 @@ def _upsert(db: Database, table: str, key: dict, raw: dict, columns: tuple, now:
     changed = db.execute(f"UPDATE {table} SET {sets} WHERE {where} AND (updated_at IS NULL OR updated_at < ?)",
                          (*values.values(), updated, *key.values(), updated))
     return "updated" if changed else "unchanged"
+
+
+def _keep_former(db: Database, item_id: str, marketplace: str, held: dict, now: datetime) -> None:
+    """WO71: the Mac's row names another listing than it did — or none: a relist deleted the old listing and the new
+    one is on its way (posted A → queued, no address → posted B). The address it held goes into `former`, so a late
+    sale email or order that names the OLD listing still finds the item (match.item_for_listing) and the new listing
+    comes down with the others (`_posted_again`). The same listing written another way (its id filled in, another
+    slug before the same id) is no change; a listing the row holds again is no longer a former one. `until`: when the
+    row stopped holding it, by the Mac's own record of the change."""
+    row = db.one("SELECT listing_id, url, updated_at FROM listings WHERE item_id = ? AND marketplace = ?",
+                 (item_id, marketplace))
+    old = match.listing_ids(marketplace, held["listing_id"], held["url"])
+    new = match.listing_ids(marketplace, row["listing_id"], row["url"]) if row else set()
+
+    def names(entry: dict) -> set[str]:
+        return match.listing_ids(marketplace, entry.get("listing_id"), entry.get("url"))
+    before = match.former(held["former"])
+    kept = [entry for entry in before if not names(entry) & new]
+    if old and not old & new:
+        kept = [entry for entry in kept if not names(entry) & old]
+        kept.append({"listing_id": held["listing_id"], "url": held["url"],
+                     "until": iso(parse_time((row or {}).get("updated_at")) or now)})
+    if kept != before:
+        db.execute("UPDATE listings SET former = ? WHERE item_id = ? AND marketplace = ?",
+                   (_dumps(kept[-match.FORMER_KEPT:]) if kept else None, item_id, marketplace))
 
 
 def _column(column: str, value: object) -> object:
@@ -1343,14 +1415,18 @@ def heartbeat(db: Database, source: object, info: object = None, now: datetime |
 
 def sold_items(db: Database, now: datetime | None = None, mode: str | None = None) -> list[str]:
     """The items with a sale that stands (not cancelled) whose email came after go_live_at, in the last 30 days — the
-    Mac skips their still-queued listings. Live only (else [])."""
+    Mac skips their still-queued listings. Live only (else []).
+    WO71: the queued row of a listing being posted again (a relist: the old one deleted, the new one on its way) is
+    skipped the same way — a sale that came while it waited must stop it. So a sale whose item is back with her and
+    relisted (a return, her "back <words>": `relist` wanted / done) no longer stands here: its queued rows are the
+    relist itself."""
     now, mode = _clock(now), mode or util.mode()
     if mode != "live":
         return []
     since = max(go_live(db, now), now - timedelta(days=30))
     rows = db.query("SELECT DISTINCT s.item_id FROM sales s JOIN email_events e ON e.message_id = s.message_id "
-                    "WHERE s.item_id IS NOT NULL AND s.status NOT IN ('cancelled', 'merged') AND e.received_at >= ? "
-                    "ORDER BY s.item_id",
+                    f"WHERE s.item_id IS NOT NULL AND s.status NOT IN ('cancelled', 'merged') AND {NOT_RELISTED} "
+                    "AND e.received_at >= ? ORDER BY s.item_id",
                     (iso(since),))
     return [row["item_id"] for row in rows]
 
@@ -1366,7 +1442,7 @@ def sold_sites(db: Database, now: datetime | None = None, mode: str | None = Non
     since = max(go_live(db, now), now - timedelta(days=30))
     rows = db.query("SELECT DISTINCT s.item_id, s.marketplace FROM sales s JOIN email_events e ON e.message_id = "
                     "s.message_id WHERE s.item_id IS NOT NULL AND s.status NOT IN ('cancelled', 'merged') "
-                    "AND e.received_at >= ? ORDER BY s.item_id, s.marketplace", (iso(since),))
+                    f"AND {NOT_RELISTED} AND e.received_at >= ? ORDER BY s.item_id, s.marketplace", (iso(since),))
     return [{"item": row["item_id"], "site": row["marketplace"]} for row in rows]
 
 
@@ -1473,15 +1549,20 @@ def dashboard_data(db: Database, now: datetime | None = None) -> dict:
                          "drops": _drops(row, now)}
              for row in db.query("SELECT id, title, price, created_at, all_live_at, drop_stage, next_drop_at, no_drop "
                                  "FROM items ORDER BY created_at, id")}
-    for row in db.query("SELECT item_id, marketplace, status, url, price_live FROM listings"):
+    # WO71: a relist deletes the listing and posts a new one at her own price — what was read or dropped BEFORE the
+    # listing a row holds now went up belongs to the old one: not the price now, not a drop of this listing
+    up_since: dict[tuple, str | None] = {}
+    for row in db.query("SELECT item_id, marketplace, status, url, price_live, price_read_at, posted_at FROM listings"):
         if row["item_id"] in items:
             items[row["item_id"]]["listings"][row["marketplace"]] = {"status": row["status"], "url": row["url"]}
-            if row["status"] == "posted" and row["price_live"] is not None:     # WO41: the price on the site now
+            up_since[(row["item_id"], row["marketplace"])] = row["posted_at"]
+            if row["status"] == "posted" and row["price_live"] is not None \
+                    and not _earlier(row["price_read_at"], row["posted_at"]):   # WO41: the price on the site now
                 drops = items[row["item_id"]]["drops"]
                 drops["price_now"] = min(drops.get("price_now") or row["price_live"], row["price_live"])
     for row in db.query("SELECT item_id, marketplace, old_price, new_price, done_at FROM price_changes "
                         "WHERE status = 'done' ORDER BY done_at"):
-        if row["item_id"] in items:
+        if row["item_id"] in items and not _earlier(row["done_at"], up_since.get((row["item_id"], row["marketplace"]))):
             items[row["item_id"]]["drops"]["done"].append(
                 {k: row[k] for k in ("marketplace", "old_price", "new_price", "done_at")})
     rank = {"cancelled": 0, "double_sale": 1}
@@ -1518,6 +1599,12 @@ def dashboard_data(db: Database, now: datetime | None = None) -> dict:
     return {"items": list(items.values()), "unmatched": unmatched, "swept": swept, "generated_at": iso(now),
             "late_takedowns": [{**e, "line": late_line(e)} for e in late], "shares": watch.shares_today(db, now),
             **({"ebay": True} if ebay.on(db) else {})}       # WO57: the fourth column, only while eBay is on
+
+
+def _earlier(a: object, b: object) -> bool:
+    """Both are times and `a` is before `b` (either unknown: can't tell, so no)."""
+    first, second = parse_time(a), parse_time(b)
+    return first is not None and second is not None and first < second
 
 
 def _drops(row: dict, now: datetime) -> dict:
