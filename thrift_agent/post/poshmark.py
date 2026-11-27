@@ -518,6 +518,24 @@ def _letters(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+def _found(obj, key: str, depth: int = 0):
+    """The first value of `key` anywhere inside `obj` (dicts and lists, 8 levels) — None when there is none."""
+    if depth > 8:
+        return None
+    if isinstance(obj, dict):
+        if obj.get(key) not in (None, ""):
+            return obj[key]
+        values = obj.values()
+    elif isinstance(obj, list):
+        values = obj
+    else:
+        return None
+    for v in values:
+        if (got := _found(v, key, depth + 1)) is not None:
+            return got
+    return None
+
+
 def posh_slug(title: str) -> str:
     """The slug Poshmark gives a listing with this title: "Top - Black" -> "Top-Black", "7.5" -> "75"."""
     return "-".join(re.sub(r"[^A-Za-z0-9\s]", "", title).split())
@@ -1820,6 +1838,7 @@ class PoshmarkPoster(Poster):
         "total": Poshmark's own count, "complete": every bundle read in full} | {"error"}. No buyer's name is kept."""
         page = await ctx.new_page()
         stories: dict[str, set] = {}
+        counts: dict[str, int] = {}                     # each bundle's own count of its items
         partial = False
         pending: list[asyncio.Future] = []
         total = None
@@ -1833,11 +1852,13 @@ class PoshmarkPoster(Poster):
                 if str(obj.get("story_type") or "").startswith("bundles") and isinstance(obj.get("content"), dict):
                     content = obj["content"]
                     posts = [p for p in content.get("data") or [] if isinstance(p, dict) and p.get("id")]
-                    key = json.dumps(obj.get("footer_object") or obj.get("header") or [p["id"] for p in posts],
-                                     sort_keys=True, default=str)
-                    stories.setdefault(key, set()).update(str(p["id"]) for p in posts)
-                    if isinstance(content.get("count"), int) and content["count"] > len(posts):
-                        partial = True               # a bundle drawn with fewer of its items than it holds
+                    # ONE bundle, whichever answer drew it (the page's state, the JSON it fetched while scrolled —
+                    # live 2026-11-27 they drew 40 bundles as 60 stories): by its own id, else its buyer's
+                    key = _found(obj, "bundle_id") or _found(obj.get("header"), "user_id") or \
+                        json.dumps(sorted(str(p["id"]) for p in posts))
+                    stories.setdefault(str(key), set()).update(str(p["id"]) for p in posts)
+                    if isinstance(content.get("count"), int):
+                        counts[str(key)] = max(counts.get(str(key), 0), content["count"])
                     return
                 for v in obj.values():
                     take(v)
@@ -1876,18 +1897,24 @@ class PoshmarkPoster(Poster):
                 return {"error": "Poshmark's Bundles page has no buyers' bundles part ($_bundles.bundles.sell)"}
             take(sell)
             first = len(stories)
+
+            def read_all() -> bool:              # every bundle Poshmark counts, each with every item it counts
+                return total is not None and len(stories) >= total and                     all(n <= len(stories.get(key) or ()) for key, n in counts.items())
+
+            def progress() -> tuple:
+                return len(stories), sum(len(v) for v in stories.values())
             for _ in range(self.BUNDLE_SCROLLS):
-                if total is not None and len(stories) >= total:
+                if read_all():
                     break
-                had = len(stories)
+                had = progress()
                 await page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
                 await page.mouse.wheel(0, 20000)
                 await page.wait_for_timeout(1500)
                 await asyncio.gather(*pending, return_exceptions=True)
-                if len(stories) == had:
+                if progress() == had:
                     await page.wait_for_timeout(1500)
                     await asyncio.gather(*pending, return_exceptions=True)
-                    if len(stories) == had:
+                    if progress() == had:
                         break
             await asyncio.gather(*pending, return_exceptions=True)
             # what the bottom of the page offers when not every bundle came (a "Load more"?) — its words only
@@ -1897,9 +1924,11 @@ class PoshmarkPoster(Poster):
         finally:
             await page.close()
         ids = set().union(*stories.values()) if stories else set()
+        short = sum(1 for key, n in counts.items() if n > len(stories.get(key) or ()))   # drawn with fewer items
+        partial = partial or short > 0
         complete = total is not None and len(stories) >= total and not partial
         return {"ids": ids, "bundles": len(stories), "total": total, "complete": complete, "first": first,
-                "partial": partial, "seen": sorted(set(seen))[:20], "more_buttons": more_buttons}
+                "partial": partial, "short": short, "seen": sorted(set(seen))[:20], "more_buttons": more_buttons}
 
     async def in_bundle(self, ctx: BrowserContext, url: str) -> bool | None:
         """WO71: does a buyer's bundle hold this listing? True / False — None when that can't be told (the page

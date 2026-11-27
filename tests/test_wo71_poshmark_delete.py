@@ -163,6 +163,15 @@ class BundlesSite:
             await route.fulfill(status=404, content_type="text/html", body="<html><body>no</body></html>")
 
 
+def test_one_bundle_drawn_twice_is_one_and_its_items_add_up(chrome, posh):  # noqa: F811
+    """Live 2026-11-27: the page's state and the JSON it fetched while scrolled drew 40 bundles as 60 stories, and a
+    bundle drawn short in one answer is whole in the other — one bundle by its own id."""
+    site = BundlesSite(total=2, count=2, later=[story("b2", TWO, FOUR), story("b1", ONE)])
+    got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
+    assert {k: got[k] for k in ("ids", "bundles", "total", "complete", "short")} == {
+        "ids": {ONE, TWO, FOUR}, "bundles": 2, "total": 2, "complete": True, "short": 0}
+
+
 def test_the_buyers_bundles_are_read_to_their_end_nothing_clicked(chrome, posh):  # noqa: F811
     site = BundlesSite()
     got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
