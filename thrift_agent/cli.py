@@ -2072,6 +2072,10 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
                                                   "running poster open that site's delete dialog once, record its "
                                                   "buttons and press Cancel"),
                      item: str = typer.Option(None, "--item", help="with --practice: on this item's listing"),
+                     check_reader: str = typer.Option(None, "--check-reader", help="poshmark | depop | vinted | "
+                                                      "ebay: have the running poster read the buyers' interest of up "
+                                                      "to 3 live listings there, READ ONLY — read in full on every "
+                                                      "one, the reader is recorded (the gate's part)"),
                      record: str = typer.Option(None, "--record", help="poshmark | depop | vinted: have the running "
                                                 "poster READ one page of that site (--url) and keep its scrubbed "
                                                 "shape beside the DB — nothing is clicked"),
@@ -2096,6 +2100,15 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
         print(escape(f"{keep_lower}: " + (f"her lower price is kept at the relist on "
                                            f"{', '.join(crosslist.LABEL[mp] for mp in kept)}" if kept else
                                            "no price of hers below its own on any site — nothing kept")))
+        return
+    if check_reader:
+        site = check_reader.strip().lower()
+        if site not in relistcycle.ORDER:
+            raise typer.BadParameter("--check-reader poshmark | depop | vinted | ebay")
+        relistcycle.request_reader_check(db, site)
+        print(f"asked the running poster to read {crosslist.LABEL[site]}'s buyers' interest on up to "
+              f"{relistcycle.CHECK_ON} live listings on its next idle turn (read only) — one private line says how "
+              "it went")
         return
     if record:
         site = record.strip().lower()

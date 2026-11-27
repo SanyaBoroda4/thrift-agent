@@ -164,7 +164,8 @@ class Poshmark(Adapter):
 
     def unread(self, db: DB) -> str | None:
         if not recorded(db, "poshmark"):
-            return "whether it sits in a buyer's bundle can't be read yet (its seller pages aren't recorded)"
+            return ("its buyers' interest (offers, comments, a buyer's bundle) isn't proven on the live site yet "
+                    "(thrift relist-cycle --check-reader poshmark)")
         return None
 
     async def look(self, s, db, poster, ctx, listing, title, now):
@@ -293,7 +294,8 @@ class Depop(Adapter):
 
     def unread(self, db: DB) -> str | None:
         if not recorded(db, "depop"):
-            return "its offers and messages can't be read yet (not recorded on the live site)"
+            return ("its buyers' interest (offers, messages) isn't proven on the live site yet "
+                    "(thrift relist-cycle --check-reader depop)")
         return None
 
     async def ours(self, poster, listing, title: str) -> dict:

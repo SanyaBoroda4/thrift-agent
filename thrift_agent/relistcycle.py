@@ -925,6 +925,83 @@ def rollout_text(plan_: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- a site's interest reader proven live (asked for)
+
+CHECKS = "relist_reader_checks"              # kv: [site] — `thrift relist-cycle --check-reader <site>`
+CHECK_ON = 3                                 # the live listings a check reads
+
+
+def request_reader_check(db: DB, site: str) -> None:
+    with db.tx():
+        sites = [x for x in loads(db.kv_get(CHECKS)) or [] if x != site] + [site]
+        db.kv_set(CHECKS, json.dumps(sites))
+    db.log(None, "relist_reader_check_asked", {"site": site})
+
+
+def reader_proven(looks: list[dict]) -> tuple[bool, str | None]:
+    """A site's look proven on the live site (pure): every listing read came back live and OURS with nothing it
+    couldn't read ("unknown" empty) — at least two listings, or every one there was. A busy one counts (its reader
+    worked)."""
+    if not looks:
+        return False, "no live listing of ours there to read"
+    for look in looks:
+        if look.get("error"):
+            return False, look["error"]
+        if look.get("state") != "live" or look.get("ours") is False:
+            return False, look.get("why") or f"a listing read {look.get('state')}, not live and ours"
+        if look.get("unknown"):
+            return False, "; ".join(look["unknown"])
+    return True, None
+
+
+async def serve_reader_check(s: Settings, db: DB, site: str, poster, ctx=None, now: datetime | None = None) -> bool:
+    """The site's interest reader proven on the live site, when asked for: its look (`relistsites`) made on up to
+    CHECK_ON live listings of ours — the longest overdue first, else the oldest — READ ONLY, nothing pressed. All of
+    them answered in full → the reader is recorded (kv `relist_readers`: the gate opens for that part); else nothing
+    is recorded and the first thing it couldn't read is said. ONE private line. True when it ran."""
+    from thrift_agent import relistsites
+    from thrift_agent.post.base import AccountBlocked
+    now = now or _now()
+    if site not in (loads(db.kv_get(CHECKS)) or []):
+        return False
+    with db.tx():
+        sites = loads(db.kv_get(CHECKS)) or []
+        if site not in sites:
+            return False
+        db.kv_set(CHECKS, json.dumps([x for x in sites if x != site]))
+    adapter = relistsites.ADAPTERS[site]
+    overdue = [iid for iid, _when in due(s, db, now)]
+    rows = [r for r in db.conn.execute("SELECT * FROM listings WHERE marketplace=? AND status='posted' AND url IS NOT "
+                                       "NULL ORDER BY posted_at", (site,)).fetchall()
+            if not str(r["error"] or "").startswith(HAND)]
+    rows.sort(key=lambda r: (r["item_id"] not in overdue, overdue.index(r["item_id"]) if r["item_id"] in overdue else 0))
+    looks = []
+    for row in rows[:CHECK_ON]:
+        try:
+            looks.append(await adapter.look(s, db, poster, ctx, row, title_of(db, row["item_id"]), now))
+        except AccountBlocked:
+            raise
+        except Exception as e:  # noqa: BLE001 — said: nothing recorded
+            looks.append({"error": f"{type(e).__name__}: {e}"[:200]})
+    ok, why = reader_proven(looks)
+    name = crosslist.LABEL.get(site, site)
+    if ok:
+        with db.tx():
+            data = loads(db.kv_get(relistsites.READERS)) or {}
+            data[site] = {"at": _iso(now), "listings": len(looks),
+                          "busy": sum(1 for x in looks if x.get("busy"))}
+            db.kv_set(relistsites.READERS, json.dumps(data))
+        notify.say(f"🧪 {name}'s buyers' interest read on {len(looks)} live listings of ours — every one read in full "
+                   f"({sum(1 for x in looks if x.get('busy'))} with a buyer in the middle). Recorded: the 30-day "
+                   "relist may read it before a delete there.")
+    else:
+        notify.say(f"🧪 {name}'s buyers' interest couldn't be read in full ({why}) — nothing recorded; no listing "
+                   "is deleted there until it can.")
+    db.log(None, "relist_reader_check", {"site": site, "ok": ok, "why": why, "looks": [
+        {k: x.get(k) for k in ("state", "ours", "busy", "unknown", "error")} for x in looks]})
+    return True
+
+
 # ---------------------------------------------------------------- the practice run (asked for; the running poster's)
 
 REQUESTS = "relist_requests"                 # kv: [{"site", "item"}] — `thrift relist-cycle --practice <site>`

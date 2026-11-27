@@ -921,3 +921,33 @@ def test_a_price_kept_for_her_by_its_item_is_named_in_the_plan_with_its_question
     assert f"• {TITLE} — Vinted $6 (the card says $85)" in text
     rc.plan(s, db, NOW)
     assert site_row(db, tee, "vinted")["price"] == 6 and site_row(db, tee, "poshmark")["price"] == 85
+
+
+def test_a_reader_is_recorded_only_when_it_read_every_listing_in_full(s, db, sites, said):
+    """`thrift relist-cycle --check-reader <site>`: the site's look on up to 3 live listings of ours, read only — the
+    gate's reader part opens only when every one came back live, ours, with nothing it couldn't read."""
+    from thrift_agent import relistsites
+    monkey = sites["depop"]
+    monkey.cannot_read = None
+    for n in (1, 2, 3, 4):
+        up(db, seq=n, days=30 + n)
+
+    def check(site="depop"):
+        return asyncio.run(rc.serve_reader_check(s, db, site, None, None, NOW))
+    assert check() is False                                 # nothing asked
+    monkey.seen = {"state": "live", "ours": True, "busy": [], "unknown": ["its offers couldn't be read (HTTP 401)"]}
+    rc.request_reader_check(db, "depop")
+    assert check() is True and relistsites.recorded(db, "depop") is None
+    assert said.ops[-1] == ("🧪 Depop's buyers' interest couldn't be read in full (its offers couldn't be read (HTTP "
+                            "401)) — nothing recorded; no listing is deleted there until it can.")
+    assert len(monkey.looks) == 3 and monkey.deletes == []  # three listings read, nothing pressed
+    assert monkey.looks[0].endswith("?item=4")              # the longest overdue first
+    monkey.seen = {"state": "live", "ours": True, "busy": ["1 open offer"], "unknown": []}
+    rc.request_reader_check(db, "depop")
+    assert check() is True and relistsites.recorded(db, "depop")["listings"] == 3
+    assert said.ops[-1].startswith("🧪 Depop's buyers' interest read on 3 live listings of ours — every one read in "
+                                   "full (3 with a buyer in the middle). Recorded")
+    assert check() is False                                 # asked once, made once
+    assert rc.reader_proven([]) == (False, "no live listing of ours there to read")
+    assert rc.reader_proven([{"state": "live", "ours": False, "why": "its SKU there is i_9"}]) == (False, "its SKU there is i_9")
+    assert rc.reader_proven([{"error": "PosterError: tab closed"}]) == (False, "PosterError: tab closed")
