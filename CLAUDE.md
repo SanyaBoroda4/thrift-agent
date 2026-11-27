@@ -622,8 +622,11 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
     Depop's next SKU `<item>-r<n>` — ONE counter with the cancelled-sale relists, `relist.next_depop_sku`; Poshmark:
     the item `ready` again). The normal queue posts the new listing at her own price (`relistcycle.price_for` in
     `runner.next_job` / `cross_render_of` / `_run_cross`), reads it back and confirms it — never two live listings
-    of one item on a site. A delete that doesn't take: tried again 6 h later, three in all, then ONE private line and
-    the listing stays.
+    of one item on a site. Right before the delete GET /tasks is asked once more (a sale that just arrived stops
+    the item). A delete not confirmed gone (`relist_sites.deleted_at` remembers the press): looked at again 30 min
+    later (`RETRY`) — gone by then → that was our delete, the row goes back in line (never left deleted and
+    unposted); still there → pressed again, three times in all, then ONE private line and the listing stays; a page
+    that says neither gone nor for sale → ONE private line, nothing more there.
   - **After** (`follow`): the old listing's record `relisted` with both addresses, the ✅ card edited
     (`crosslist.refresh_card`), the cycle `done` once every site is settled — the cut's stage back to 0, the clock
     restarts with the new listings' `posted_at`. ONE silent group line a day once the day's items are settled (or at

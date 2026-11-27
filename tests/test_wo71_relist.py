@@ -423,22 +423,66 @@ def test_a_dialog_that_changed_presses_nothing_and_asks_for_a_new_practice_run(s
     assert turn(s, db, "depop", NOW + timedelta(days=2)) is False and len(sites["depop"].deletes) == 1
 
 
-def test_a_delete_that_does_not_take_is_tried_three_times_then_left_to_her(s, db, sites, said):
+def test_a_delete_that_does_not_take_is_pressed_three_times_then_left_to_her(s, db, sites, said):
     iid = up(db)
     rc.plan(s, db, NOW)
     sites["vinted"].gone = {"gone": False, "error": "Delete pressed, but Vinted's own list still shows it"}
     assert turn(s, db, "vinted") is True
     row = site_row(db, iid, "vinted")
-    assert (row["state"], row["tries"], row["skip_until"]) == ("skipped", 1, iso(NOW + timedelta(hours=6)))
-    assert turn(s, db, "vinted", NOW + timedelta(hours=5)) is False
+    assert (row["state"], row["tries"], row["skip_until"]) == ("skipped", 1, iso(NOW + timedelta(minutes=30)))
+    assert turn(s, db, "vinted", NOW + timedelta(minutes=29)) is False
     sites["vinted"].gone = RuntimeError("the tab went away")
-    assert turn(s, db, "vinted", NOW + timedelta(hours=7)) is True and site_row(db, iid, "vinted")["tries"] == 2
-    assert said.ops == [] and db.listing(iid, "vinted")["status"] == "posted"
-    assert turn(s, db, "vinted", NOW + timedelta(hours=14)) is True
+    assert turn(s, db, "vinted", NOW + timedelta(minutes=31)) is True and site_row(db, iid, "vinted")["tries"] == 2
+    assert turn(s, db, "vinted", NOW + timedelta(minutes=62)) is True and site_row(db, iid, "vinted")["tries"] == 3
+    assert said.ops == [] and db.listing(iid, "vinted")["status"] == "posted" and states(db, iid)["vinted"] == "skipped"
+    assert turn(s, db, "vinted", NOW + timedelta(minutes=93)) is True          # looked at once more: still there
     assert states(db, iid)["vinted"] == "failed" and db.listing(iid, "vinted")["url"] == f"{ADDRESS['vinted']}?item=1"
     assert said.ops == [f"⚠️ {TITLE} couldn't be deleted on Vinted for its fresh listing after 3 tries: RuntimeError: "
                         f"the tab went away. It stays as it is there: {ADDRESS['vinted']}?item=1"]
     assert turn(s, db, "vinted", NOW + timedelta(days=3)) is False and len(sites["vinted"].deletes) == 3
+
+
+def test_a_delete_that_took_after_all_is_never_left_deleted_and_not_posted_again(s, db, sites, said):
+    """Delete pressed, the site's own data still showing the listing a minute later (its data lags) — and gone at the
+    next look: that was OUR delete; the row goes back in line. (A listing gone that the cycle never pressed Delete
+    on is WO56's "gone from <Site>": never relisted.)"""
+    iid = up(db)
+    rc.plan(s, db, NOW)
+    sites["poshmark"].gone = {"gone": False, "error": "Delete pressed, but Poshmark's public page still shows the listing"}
+    assert turn(s, db, "poshmark") is True and db.listing(iid, "poshmark")["status"] == "posted"
+    sites["poshmark"].seen = {"state": "gone", "why": "Poshmark's page answers 404 (the photo check settles it)"}
+    assert turn(s, db, "poshmark", NOW + timedelta(minutes=31)) is True
+    assert states(db, iid)["poshmark"] == "deleted" and db.listing(iid, "poshmark")["status"] == "queued"
+    assert len(sites["poshmark"].deletes) == 1 and len(events(db, "relist_delete_took")) == 1 and said.ops == []
+    other = up(db, seq=2)                                   # … and one whose page then says neither gone nor for sale
+    rc.start(s, db, other, NOW, NOW)
+    sites["depop"].gone = {"gone": False, "error": "Delete listing pressed, but it is still there"}
+    assert turn(s, db, "depop") is True and turn(s, db, "depop") is True       # the first item's, then this one's
+    sites["depop"].seen = {"state": "other", "why": "Depop shows it paused"}
+    for _ in range(2):
+        turn(s, db, "depop", NOW + timedelta(minutes=31))
+    assert states(db, other)["depop"] == "failed" and len([d for d in sites["depop"].deletes if "item=2" in d[0]]) == 1
+    assert [line for line in said.ops if "item=2" in line] == [
+        f"⚠️ {TITLE}: Delete was pressed on Depop for its fresh listing, and its page now says neither gone nor for "
+        f"sale (Depop shows it paused) — nothing more is done there: {ADDRESS['depop']}?item=2"]
+
+
+def test_a_sale_that_arrives_right_before_the_delete_stops_it(s, db, sites, said, monkeypatch):
+    """GET /tasks is asked once more right before the delete (as before a price's Save)."""
+    from thrift_agent import sales
+    iid = up(db)
+    rc.plan(s, db, NOW)
+    asked = []
+
+    def tasks(db_, sites_, force=False):
+        asked.append((tuple(sites_), force))
+        db_.conn.execute("INSERT INTO takedowns (id, item_id, marketplace, status, fetched_at) VALUES ('t_9', ?, "
+                         "'poshmark', 'pending', ?)", (iid, iso(NOW)))
+        return 1
+    monkeypatch.setattr(sales, "fetch_tasks", tasks)
+    assert turn(s, db, "depop") is True
+    assert asked == [(("poshmark", "depop", "vinted"), True)] and sites["depop"].deletes == []
+    assert set(states(db, iid).values()) == {"left"} and db.listing(iid, "depop")["status"] == "posted"
 
 
 def test_a_site_whose_delete_shows_it_sold_stops_the_item(s, db, sites, said):

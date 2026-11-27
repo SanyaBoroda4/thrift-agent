@@ -46,6 +46,7 @@ LISTING_AGE = timedelta(days=30)             # a site's own listing younger than
 AGAIN_AFTER = timedelta(days=7)              # an item's next cycle never starts sooner after its last one (`due`)
 INTEREST_DAYS = 3                            # a buyer's conversation this recent keeps the listing for today
 TRIES = 3                                    # a site's delete failed this often: ONE private line, left to her
+RETRY = timedelta(minutes=30)                # a delete not confirmed gone: the listing is looked at again this soon
 DUE, SKIPPED, DELETED, RELISTED, FAILED, LEFT = "due", "skipped", "deleted", "relisted", "failed", "left"
 OPEN = (DUE, SKIPPED, DELETED)               # a site still to do
 MARK = "relisting: "                         # the `error` of a row between its delete and its new listing
@@ -529,8 +530,7 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
             _leave(db, row, f"its row is {listing['status'] if listing is not None else 'gone'} now — not the "
                             "listing the cycle started with")
             return True
-        if any(r["status"] == "sold" for r in db.listings_for(iid)) or \
-                db.conn.execute("SELECT 1 FROM takedowns WHERE item_id=? LIMIT 1", (iid,)).fetchone():
+        if _sold(db, iid):
             _stop_item(db, iid, row["cycle"], "sold meanwhile: a take-down, never a relist")
             return True
         title = title_of(db, iid)
@@ -544,6 +544,30 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
         site_name = crosslist.LABEL.get(site, site)
         if seen.get("state") == "sold":
             _stop_item(db, iid, row["cycle"], f"{site_name} shows it sold")
+            return True
+        if seen.get("state") == "gone" and row["deleted_at"]:
+            # our own delete, pressed on an earlier turn, took after all (the site's data lagged behind it): the
+            # listing is gone by its own data now — never left deleted and not posted again
+            db.log(iid, "relist_delete_took", {"site": site, "cycle": row["cycle"], "pressed": row["deleted_at"]})
+            _requeue(s, db, row, now)
+            return True
+        if seen.get("state") == "live" and int(row["tries"] or 0) >= TRIES:
+            why = str(row["why"] or "the listing is still there after the delete")[:300]
+            _set(db, row, state=FAILED, why=why)             # three presses, still there: left to her — said once
+            notify.say(f"⚠️ {title} couldn't be deleted on {site_name} for its fresh listing after {TRIES} tries: "
+                       f"{why}. It stays as it is there: {row['old_url']}")
+            db.log(iid, "relist_failed", {"site": site, "cycle": row["cycle"], "why": why, "tries": TRIES})
+            _settle(db, iid, row["cycle"])
+            return True
+        if seen.get("state") != "live" and row["deleted_at"]:
+            # Delete was pressed there and its page now shows it neither for sale nor gone: nothing the cycle knows
+            # — said once, left for a look (never a second press on it, never a new listing beside it)
+            why = seen.get("why") or f"{site_name}'s own data doesn't show it for sale"
+            _set(db, row, state=FAILED, why=f"after Delete was pressed: {why}"[:300])
+            notify.say(f"⚠️ {title}: Delete was pressed on {site_name} for its fresh listing, and its page now says "
+                       f"neither gone nor for sale ({why}) — nothing more is done there: {row['old_url']}")
+            db.log(iid, "relist_failed", {"site": site, "cycle": row["cycle"], "why": why, "after_press": True})
+            _settle(db, iid, row["cycle"])
             return True
         if seen.get("state") != "live":
             _skip(s, db, row, seen.get("why") or f"{site_name}'s own data doesn't show it for sale", now)
@@ -559,6 +583,17 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
         if seen.get("busy"):
             _skip(s, db, row, "a buyer is in the middle of it: " + "; ".join(seen["busy"]), now,
                   until=seen.get("until"))
+            return True
+        # right before the delete: a sale that arrived in the last minutes (GET /tasks once more, as before a price's
+        # Save) stops it — a sold item is never deleted and posted again
+        try:
+            from thrift_agent import sales
+            sales.fetch_tasks(db, [mp for mp in ORDER if mp == "poshmark" or s is None or mp in crosslist.enabled(s)],
+                              force=True)
+        except Exception:  # noqa: BLE001 — the API away: our own records decide
+            pass
+        if _sold(db, iid):
+            _stop_item(db, iid, row["cycle"], "sold meanwhile: a take-down, never a relist")
             return True
         record = practices(db).get(site) or {}
         try:
@@ -577,21 +612,23 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
                        "practice run is needed again before any relist there.")
             return True
         if not got.get("gone"):
+            # the button may have been pressed and the site's data not shown it yet: `deleted_at` remembers the
+            # attempt, the next look decides — gone → posted again (above); still there → pressed again, three
+            # times in all, then left to her (above)
             tries = int(row["tries"] or 0) + 1
             why = str(got.get("error") or "the listing is still there after the delete")[:300]
-            if tries >= TRIES:
-                _set(db, row, state=FAILED, tries=tries, why=why)
-                notify.say(f"⚠️ {title} couldn't be deleted on {site_name} for its fresh listing after {tries} "
-                           f"tries: {why}. It stays as it is there: {row['old_url']}")
-                db.log(iid, "relist_failed", {"site": site, "cycle": row["cycle"], "why": why, "tries": tries})
-                _settle(db, iid, row["cycle"])
-            else:
-                _set(db, row, tries=tries, why=why, state=SKIPPED, skip_until=_iso(now + timedelta(hours=6)))
-                db.log(iid, "relist_failed", {"site": site, "cycle": row["cycle"], "why": why, "tries": tries})
+            _set(db, row, tries=tries, why=why, state=SKIPPED, skip_until=_iso(now + RETRY), deleted_at=_iso(now))
+            db.log(iid, "relist_failed", {"site": site, "cycle": row["cycle"], "why": why, "tries": tries})
             return True
         _requeue(s, db, row, now)
         return True
     return False
+
+
+def _sold(db: DB, iid: str) -> bool:
+    """Our own records hold a sale of the item: a listing `sold`, or a take-down that came for it."""
+    return bool(any(r["status"] == "sold" for r in db.listings_for(iid)) or
+                db.conn.execute("SELECT 1 FROM takedowns WHERE item_id=? LIMIT 1", (iid,)).fetchone())
 
 
 def follow(s: Settings | None, db: DB, site: str) -> bool:
