@@ -400,6 +400,21 @@ def test_a_show_asked_while_the_mac_slept_says_so_in_its_answer(db, said, tmp_pa
     assert caption.startswith("(You asked at ") and "the Mac couldn't answer then; it can now.)" in caption
 
 
+def test_a_sign_in_done_before_its_window_reported_is_answered_as_done_never_tap_show_again(db, said):
+    """Live 2026-11-27 12:14–12:16 AM: "show" for Vinted, the owner signed in 50 s later ("✅ Vinted back" at 12:15),
+    and at 12:16 the one answer said "Nothing came up on the Mac's screen. ✗ Vinted: … tap Show again"."""
+    _sign_in_wanted(db, "vinted")
+    t = datetime.now(timezone.utc)
+    humansteps.request_show(db, at=t)
+    humansteps.take_show(db, ["vinted"], at=t)
+    assert humansteps.confirm_show(db, at=t + timedelta(seconds=30)) is None      # still waiting for its window
+    humansteps.clear(db, "vinted", "its page is unknown now", at=t + timedelta(seconds=50))
+    text = humansteps.confirm_show(db, at=t + timedelta(seconds=55))              # answered at once, not at 90 s
+    assert text == "✓ Vinted: already done — nothing more to do there."
+    assert "Nothing came up" not in " ".join(said.ops) and "tap Show again" not in " ".join(said.ops)
+    assert humansteps.confirm_show(db, at=t + timedelta(seconds=200)) is None     # one answer only
+
+
 # ---------------------------------------------------------------- §3 row 6: the buttons
 
 def test_the_buttons_work_like_the_words(db, said, monkeypatch, settings_override):

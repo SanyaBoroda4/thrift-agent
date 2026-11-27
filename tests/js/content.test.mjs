@@ -368,6 +368,46 @@ test("Depop: the category under the item's department, the lagging size menu, th
   assert.deepEqual(plain(p.fetches), []);
 });
 
+// Live 2026-11-27 12:12 AM (every Depop job and the canary's form check): Depop's form of that night — Source, Age,
+// Style and the attributes folded behind "Enhance your listing › Show All" ("source-input: not on the page"), the
+// category field reading "Women > Bags" ("Mismatch: group-input Women > Bags"), the Shipping section naming no "Depop
+// Shipping" (its own prepaid label instead). The section is opened ONCE, every value goes in, the read-back is ours.
+const DEPOP_2026_11_27 = { ...DEPOP_FIX, enhance2026: true, catDept: true, shipping2026: true, shipping2026b: true };
+
+test("Depop 2026-11-27: the folded 'Enhance your listing' opened once, the 'Women > Pants' category, the new shipping words", async () => {
+  const p = page("depop", undefined, undefined, { ...DEPOP_2026_11_27, aiStyle: "Casual" });
+  await run(p, DEPOP_JOB);
+  const result = p.last();
+  assert.equal(result.event, "result", JSON.stringify(result));
+  assert.deepEqual(plain(result.failed), []);
+  const seen = plain(result.seen);
+  assert.equal(p.d.getElementById("group-input").value, "Women > Pants");    // the page shows the department now
+  assert.deepEqual(seen["group-input"], ["Women > Bottoms > Pants"]);         // ... and that is our pick
+  assert.deepEqual(seen["source-input"], ["Preloved"]);
+  assert.deepEqual(seen["age-input"], ["Modern"]);
+  assert.deepEqual(seen["attributes.material-input"], ["Wool"]);
+  assert.deepEqual(seen["style-input"], []);                                  // Depop's own Style chip removed
+  assert.equal(seen.shipping, "Depop Shipping");
+  assert.equal(p.w.__unfolds, 1);                                             // pressed once, never folded back
+  assert.equal(p.d.getElementById("enhancements-content").hidden, false);
+  const notes = plain(result.notes);
+  assert.ok(!notes.some((n) => /the category read/.test(n)), JSON.stringify(notes));   // never "chosen again"
+  assert.deepEqual(plain(p.fetches), []);
+});
+
+test("Depop 2026-11-27: with nothing of ours in the folded section, Depop's own Style chip there is still removed", async () => {
+  const p = page("depop", undefined, undefined, { ...DEPOP_2026_11_27, aiStyle: "Casual" });
+  const job = { ...DEPOP_JOB, job_id: "depop-folded-tidy",
+                fields: { ...DEPOP_JOB.fields, source: [], age: null, attributes: {} } };
+  await run(p, job);
+  const result = p.last();
+  assert.equal(result.event, "result", JSON.stringify(result));
+  assert.deepEqual(plain(result.failed), []);
+  assert.deepEqual(plain(result.seen["style-input"]), []);
+  assert.deepEqual(plain(p.w.__chosen["style-input"]), []);
+  assert.equal(p.w.__unfolds, 1);
+});
+
 test("Depop: its own suggestions coming late are waited for, then ours go over them (live: the package)", async () => {
   const p = page("depop", undefined, undefined, { sizeLag: 150, brandDelay: 100, aiDelay: 2000 });
   p.w.Thrift.timeoutScale = 1;                          // the real waits: Depop's suggestions 2 s after the photos
@@ -2456,6 +2496,45 @@ test("WO52 Vinted: an option in the site's new wording is taken by the model and
   assert.ok(asked.some((a) => a.kind === "option" && a.field === "condition" && a.want === "New without tags"));
   assert.deepEqual(r.seen.reworded.condition, [{ plan: "New without tags", shown: "Brand new and no tags" }]);
   assert.deepEqual(r.seen.condition, ["Brand new and no tags"]);     // the driver reads it as ours (ext_driver.reworded)
+});
+
+// Live 2026-11-27 12:22 AM (the Southern Tide sweater): Vinted renamed the branch "Jumpers & sweaters" to "Sweaters and
+// sweatshirts" — "category: no 'Jumpers & sweaters' (offered: Outerwear, Sweaters and sweatshirts, …)".
+const SWEATER_JOB = { ...VINTED_JOB, job_id: "vinted-sweater",
+  fields: { ...VINTED_JOB.fields, category_id: 529,
+            category_path: "Women > Clothing > Jumpers & sweaters > Sweaters > Knitted sweaters" } };
+
+test("Vinted 2026-11-27: a category branch renamed as recorded (selectors.json renamed) is walked without asking", async () => {
+  const p = page("vinted", undefined, undefined, { sweaters: "Sweaters and sweatshirts" });
+  const asked = fakeModel(p, () => "none");
+  await run(p, { ...SWEATER_JOB, heal: true });
+  const r = plain(p.last());
+  assert.equal(r.event, "result", JSON.stringify(r));
+  assert.deepEqual(r.seen.category, [SWEATER_JOB.fields.category_path]);
+  assert.equal(p.d.getElementById("category").value, "Knitted sweaters");
+  assert.ok(!asked.some((a) => a.field === "category"), JSON.stringify(asked));
+});
+
+test("Vinted 2026-11-27: a branch renamed with no record — the model's reading of the new wording; a renamed leaf by its id", async () => {
+  const p = page("vinted", undefined, undefined, { sweaters: "Knitwear and sweatshirts", leafName: "Knit sweaters" });
+  const asked = fakeModel(p, (a) => (a.kind === "option" && a.field === "category"
+    ? a.candidates.find((c) => /knitwear/i.test(c.text))?.id : null));
+  await run(p, { ...SWEATER_JOB, heal: true });
+  const r = plain(p.last());
+  assert.equal(r.event, "result", JSON.stringify(r));
+  assert.ok(asked.some((a) => a.kind === "option" && a.field === "category" && a.want === "Jumpers & sweaters"));
+  assert.equal(p.d.getElementById("category").value, "Knit sweaters");   // Vinted's new name for leaf 529
+  assert.deepEqual(r.seen.category, [SWEATER_JOB.fields.category_path]);  // clicked by its id: ours
+});
+
+test("Vinted 2026-11-27: the old branch name still walks as before (nothing asked)", async () => {
+  const p = page("vinted");
+  const asked = fakeModel(p, () => "none");
+  await run(p, { ...SWEATER_JOB, heal: true });
+  const r = plain(p.last());
+  assert.equal(r.event, "result", JSON.stringify(r));
+  assert.deepEqual(r.seen.category, [SWEATER_JOB.fields.category_path]);
+  assert.deepEqual(asked, []);
 });
 
 test("WO52 Depop: a combobox renamed and moved to another section is found by its label, chosen and read back", async () => {

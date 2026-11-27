@@ -79,6 +79,9 @@ const TREE = {"Women": {"Clothing": {"Skirts": 5523, "Pants & leggings": {"Wide-
                         "Shoes": {"Ballerinas": 2955}},
               "Men": {"Clothing": {"Pants": 1234}}, "Kids": {}, "Home": {}};
 const IDS = {"Women": 1904, "Men": 5, "Kids": 1193, "Home": 1918};
+// 2026-11-27 (live): Vinted renamed "Jumpers & sweaters" to "Sweaters and sweatshirts" — window.__FIXTURE.sweaters: the
+// branch's name as shown (default the old one); F.leafName: the leaf 529 shown under another name
+TREE.Women.Clothing[F.sweaters || "Jumpers & sweaters"] = {"Sweaters": {[F.leafName || "Knitted sweaters"]: 529}};
 const SIZES = [["XS / US 2", 2], ["S / US 4-6", 3], ["M / US 8-10", 4]];
 const CONDITIONS = F.conditionWording
   ? [["Brand new with tags attached", 6], ["Brand new and no tags", 1], ["Very good shape", 2], ["Good shape", 3], ["Fair", 4]]

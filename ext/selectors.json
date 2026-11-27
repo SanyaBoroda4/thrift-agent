@@ -112,7 +112,11 @@
         "leaf": [
           "[id='catalog-{id}']"
         ],
-        "how": "the input opens [data-testid=catalog-select-dropdown-content]: a search box and ul[data-testid=category-list] of div#catalog-<id>[role=button] rows (the title in .web_ui__Cell__title); the leaf by its id when shown, else the path walked row by row",
+        "renamed": {
+          "Jumpers & sweaters": "Sweaters and sweatshirts"
+        },
+        "renamed_seen": "2026-11-27 12:22 AM (live, the Southern Tide sweater's job): Women › Clothing offered 'Outerwear, Sweaters and sweatshirts, Suits & blazers, Dresses, Tops & T-shirts, Jeans, Pants & leggings, Shorts & cropped pants' — no 'Jumpers & sweaters'",
+        "how": "the input opens [data-testid=catalog-select-dropdown-content]: a search box and ul[data-testid=category-list] of div#catalog-<id>[role=button] rows (the title in .web_ui__Cell__title); the leaf by its id when shown, else the path walked row by row (a branch Vinted renamed: its new name from `renamed`, else the model's reading of the new wording)",
         "verified": true,
         "seen": "2026-10-06, the first extension dry run on the Mac: the dropdown open with Women (catalog-1904), Men (5), Kids (1193), Home (1918) …; 2026-10-06, the second extension dry run on the Mac: Women (catalog-1904) → Clothing → Pants & leggings walked, the leaf #catalog-1071 'Wide-leg pants' shown as a radio row; 2026-10-06, the third extension dry run on the Mac: Women › Clothing › Pants & leggings › #catalog-1071 'Wide-leg pants' chosen, the input reads 'Wide-leg pants'; 2026-11-01 (WO51): a <button> now (aria-expanded / data-state; its choice in the [data-testid=<testid>--value] span, data-placeholder while none — read by T.fieldValue); the panel's rows unchanged"
       },
@@ -592,14 +596,22 @@
         ],
         "how": "Depop Shipping (via USPS): the USPS radio when the form offers a choice (on by default); since 2026-11 the Shipping section names it as the only way — found by its test id, else its heading; 'Other' (manual) is never chosen",
         "verified": true,
-        "seen": "2026-10-06, the first extension dry run on the Mac: radio name=shipping value=USPS checked; MANUAL the other; 2026-11-01 (WO51, live — three failed jobs' pages): no radio any more — div[data-testid=national-shipping-section] with h2 'Shipping', a 'Shipping info added' note, the label 'Depop Shipping (via USPS)', 'Shipping from' radios ([data-testid=selectAddressRadio], hers checked), the Package size combobox shippingMethods-input (options grouped 'Suggested' / 'Change size') and an 'Offer worldwide shipping' checkbox (left unchecked)",
+        "seen": "2026-10-06, the first extension dry run on the Mac: radio name=shipping value=USPS checked; MANUAL the other; 2026-11-01 (WO51, live — three failed jobs' pages): no radio any more — div[data-testid=national-shipping-section] with h2 'Shipping', a 'Shipping info added' note, the label 'Depop Shipping (via USPS)', 'Shipping from' radios ([data-testid=selectAddressRadio], hers checked), the Package size combobox shippingMethods-input (options grouped 'Suggested' / 'Change size') and an 'Offer worldwide shipping' checkbox (left unchecked); 2026-11-27 (live, the canary's dry run at 12:12 AM): the section no longer names 'Depop Shipping' — h2 'Shipping', 'Once your item sells, you'll receive a free shipping label and QR code to use at a drop-off location.', 'Shipping from' (hers checked), Package size; still no 'Other' — Depop's own prepaid label is the only way",
         "section": [
           "[data-testid='national-shipping-section']",
           "[data-testid*='shipping-section' i]"
         ],
         "heading_text": "^shipping$",
-        "provider_text": "depop shipping",
+        "provider_text": "depop shipping|receive a free shipping label",
         "address": "[data-testid='selectAddressRadio'] input[type='radio']"
+      },
+      "folded": {
+        "selectors": [
+          "[aria-controls]"
+        ],
+        "how": "a field hidden inside a folded section: the control whose aria-controls names that section's id, pressed once (never a forbidden control), then the field waited for",
+        "verified": true,
+        "seen": "2026-11-27 (live, every Depop job from 12:12 AM: 'source-input: not on the page'): h2 'Enhance your listing' + button 'Show All' (data-testid=buttonLink, aria-controls='enhancements-content', aria-expanded='false'); div#enhancements-content[hidden] holds Source, Age, Style, Body fit, Type, Material, Occasion"
       },
       "delete_button": {
         "selectors": [

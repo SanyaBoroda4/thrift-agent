@@ -137,11 +137,42 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
     return (await T.until(() => { const o = optionsOf(menuOf(cid)); return o.length ? o : null; }, timeout)) || [];
   }
 
+  // A folded section (live 2026-11-27 12:12 AM, every Depop job and the form check: "source-input: not on the page"):
+  // Depop moved Source, Age, Style and the attributes (Body fit, Type, Material, Occasion) into "Enhance your listing",
+  // div#enhancements-content[hidden], opened by its own "Show All" button (aria-controls="enhancements-content",
+  // aria-expanded="false"). An element hidden inside such a section: the section's own toggle (the control whose
+  // aria-controls names it — selectors.json `folded`), only a plain disclosure button (T.disclosure).
+  const foldOf = (el) => {
+    for (let n = el && el.parentElement; n && n.nodeType === 1; n = n.parentElement) {
+      if (!n.id || !(n.hidden || getComputedStyle(n).display === "none")) continue;
+      const toggle = T.$$(S().folded?.selectors || ["[aria-controls]"]).find((b) =>
+        !n.contains(b) && (b.getAttribute("aria-controls") || "").split(/\s+/).includes(n.id) && T.visible(b)
+        && T.disclosure(b));
+      if (toggle) return { section: n, toggle };
+    }
+    return null;
+  };
+  // Opened once with a real click (pressed again only if it didn't open: a second press would fold it back), then the
+  // element waited for. True when it shows.
+  async function unfold(el, st = null, timeout = 3000) {
+    if (!el || T.visible(el)) return true;
+    const fold = foldOf(el);
+    if (!fold) return false;
+    if (fold.toggle.getAttribute("aria-expanded") !== "true" || fold.section.hidden) {
+      await T.click(fold.toggle);
+      if (st) st.notes.push(`opened Depop's folded section '${T.labelOf(fold.toggle) || fold.section.id}'`);
+    }
+    return Boolean(await T.until(() => (T.visible(el) ? true : null), timeout));
+  }
+
   // A combobox, once the form shows it (the size and the attributes come after the category: fast, they may not be
-  // there yet — the live miss, WO32b), then a real click.
+  // there yet — the live miss, WO32b), then a real click. One inside a folded section: the section opened first.
   async function open(cid, timeout = 5000) {
-    let box = await T.until(() => { const b = T.byId(cid); return b && T.visible(b) ? b : null; },
-                            timeout);
+    let box = await T.until(() => {
+      const b = T.byId(cid);
+      return b && (T.visible(b) || foldOf(b)) ? b : null;
+    }, timeout);
+    if (box && !T.visible(box) && !(await unfold(box))) box = null;
     if (!box) box = await T.heal(cid);                  // WO52 §2: the field by its label, else by the model
     if (!box) throw new T.SiteChanged(`${cid}: not on the page`);
     await T.click(box);
@@ -165,6 +196,13 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
     return best;
   };
   const DEPARTMENT = { women: /\bwom[ae]n/i, men: /\bmen/i, kids: /\bkid/i };
+  // What the category field shows for our path "Women > Accessories > Bags": its leaf ("Bags", until 2026-11) or, since
+  // Depop's 2026-11 form (live 2026-11-27, the canary's bag: "Women > Bags"), the department and the leaf.
+  const catIs = (shown, path) => {
+    const parts = String(path || "").split(" > ");
+    const leaf = parts[parts.length - 1], n = T.norm(shown);
+    return Boolean(n) && (n === T.norm(leaf) || n === T.norm(`${parts[0]} > ${leaf}`) || n === T.norm(path));
+  };
 
   // A multi-select's chosen values: its chips, each with a "Remove <value>" button (recorded 2026-10-06).
   const chipButtons = (cid) => {
@@ -851,6 +889,7 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
       for (const b of chipButtons(cid)) {
         if (!want.some((w) => T.norm(w) === T.norm(chipValue(b)))) {
           st.notes.push(`removed '${chipValue(b)}' from ${cid} (Depop's own suggestion)`);
+          await unfold(b);                               // a chip in the folded section: shown first
           await T.click(b);
           await T.until(() => !b.isConnected, 1500);
           n++;
@@ -1032,7 +1071,7 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
         // first: the size and the attributes come after it)
         const leaf = String(f.category || "").split(" > ").pop();
         const valueOf = (cid) => T.byId(cid)?.value || "";
-        if (st.picked[ids.category] && !st.categoryFallback && T.norm(valueOf(ids.category)) !== T.norm(leaf)) {
+        if (st.picked[ids.category] && !st.categoryFallback && !catIs(valueOf(ids.category), f.category)) {
           st.notes.push(`the category read '${valueOf(ids.category)}': chosen again`);
           await choose(st, ids.category, f.category, { typed: leaf, category: true });
         }
@@ -1172,8 +1211,9 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
       };
       const leaf = String(f.category || "").split(" > ").pop();
       const cat = of(ids.category);
-      seen[ids.category] = cat ? [T.norm(cat) === T.norm(leaf) && st.picked[ids.category] ? f.category
-        : st.categoryFallback && T.norm(cat) === "other" ? st.categoryFallback : cat] : [];
+      seen[ids.category] = cat ? [catIs(cat, f.category) && st.picked[ids.category] ? f.category
+        : st.categoryFallback && (T.norm(cat) === "other" || catIs(cat, st.categoryFallback)) ? st.categoryFallback
+          : cat] : [];
       seen.category_fallback = st.categoryFallback || null;      // WO52 §1: the family's Other, chosen on purpose
       for (const cid of [ids.condition, ids.size, ids.package]) if (of(cid)) seen[cid] = [of(cid)];
       seen[ids.brand] = of(ids.brand) || null;

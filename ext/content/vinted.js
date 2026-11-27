@@ -32,12 +32,14 @@
   // A row's own words: its title cell when it has one (Vinted's rows carry a title and sometimes a description).
   const rowText = (r) => (T.$(S().rows.title, r) || r).textContent.replace(/\s+/g, " ").trim();
 
-  async function clickRow(text, timeout = 8000, { st = null, name = null } = {}) {
+  // `also`: the row's other names (a category branch Vinted renamed, selectors.json category.renamed).
+  async function clickRow(text, timeout = 8000, { st = null, name = null, also = [] } = {}) {
     let texts = [];
+    const want = [text, ...also].map(T.norm);
     let found = await T.until(() => {                    // the row, as soon as the panel shows it
       const rows = T.$$(S().rows.selectors).filter(T.visible);
       texts = rows.map(rowText);
-      const i = texts.findIndex((t) => T.norm(t) === T.norm(text) || T.norm(t.split(" | ")[0]) === T.norm(text));
+      const i = texts.findIndex((t) => want.includes(T.norm(t)) || want.includes(T.norm(t.split(" | ")[0])));
       return i >= 0 ? { row: rows[i], shown: texts[i] } : null;
     }, timeout);
     if (!found && st && name) {                          // WO52 §2: the site's new wording for our value, by the model
@@ -52,6 +54,33 @@
     if (found.row.getAttribute("aria-checked") !== "true") await T.click(found.row);   // chosen already: leave it
     await T.sleep(120);
     return found.shown;
+  }
+
+  // The category: the tree level by level; at every level the leaf by its id when it shows (a leaf row is a radio, a
+  // branch a button: recorded 2026-10-06). A branch Vinted renamed (live 2026-11-27 12:22 AM, the Southern Tide
+  // sweater: "no 'Jumpers & sweaters' (offered: Outerwear, Sweaters and sweatshirts, …)") — its new name from
+  // selectors.json category.renamed, else the model's reading of the site's new wording (WO52 §2, the row only when it
+  // IS our branch reworded). The leaf clicked by its id is ours whatever Vinted calls it now (`st.leafById`).
+  async function walkCategory(st, f) {
+    await open("category");
+    const leafSel = S().category.leaf.map((s) => s.replace("{id}", f.category_id));
+    const parts = (f.category_path || "").split(" > ");
+    const renamed = S().category.renamed || {};
+    st.leafById = null;
+    for (let k = 0; ; k++) {
+      const leaf = T.$(leafSel);
+      if (leaf && T.visible(leaf)) {
+        await T.click(leaf);
+        st.leafById = true;
+        break;
+      }
+      if (k >= parts.length) throw new Error(`the leaf ${f.category_id} isn't under ${f.category_path}`);
+      await clickRow(parts[k], 8000, { st, name: "category", also: [].concat(renamed[parts[k]] || []) });
+    }
+    await T.until(() => valueOf("category").trim(), 3000);   // the field shows the leaf
+    if (st.leafById) st.leafById = valueOf("category").trim();
+    T.picked(st, "category", f.category_path, valueOf("category"));
+    escape();
   }
 
   // The package sizes: a cell each, its name in the title's own span ("Recommended" is a badge beside it).
@@ -550,23 +579,7 @@
         T.type(await T.need(S().description.selectors, "description"), job.copy.description));
       // The tree, level by level; at every level the leaf by its id when it shows (a leaf row is a radio, a branch a
       // button: recorded 2026-10-06).
-      await T.step("category", st, async () => {
-        await open("category");
-        const leafSel = S().category.leaf.map((s) => s.replace("{id}", f.category_id));
-        const parts = f.category_path.split(" > ");
-        for (let k = 0; ; k++) {
-          const leaf = T.$(leafSel);
-          if (leaf && T.visible(leaf)) {
-            await T.click(leaf);
-            break;
-          }
-          if (k >= parts.length) throw new Error(`the leaf ${f.category_id} isn't under ${f.category_path}`);
-          await clickRow(parts[k]);
-        }
-        await T.until(() => valueOf("category").trim(), 3000);   // the field shows the leaf
-        T.picked(st, "category", f.category_path, valueOf("category"));
-        escape();
-      });
+      await T.step("category", st, async () => walkCategory(st, f));
       // Vinted requires a brand (live 2026-10-09, WO35: the Solid & Striped set — Upload refused, "Fill in brand to
       // continue"). WO36 (the owner, 2026-10-12): our names in order (T.brandNames: the brand as shops list it, the
       // label's text, the alias file's names, the two parts of "MNG (Mango)"), each searched as written and in the other
@@ -607,23 +620,7 @@
       st.notes.push(`before the change: brand ${before.brand || "none"}, condition ${before.condition || "none"}, `
                     + `package ${before.package || "none"}`);
       if (f.category_id) {
-        await T.step("category", st, async () => {
-          await open("category");
-          const leafSel = S().category.leaf.map((s) => s.replace("{id}", f.category_id));
-          const parts = (f.category_path || "").split(" > ");
-          for (let k = 0; ; k++) {
-            const leaf = T.$(leafSel);
-            if (leaf && T.visible(leaf)) {
-              await T.click(leaf);
-              break;
-            }
-            if (k >= parts.length) throw new Error(`the leaf ${f.category_id} isn't under ${f.category_path}`);
-            await clickRow(parts[k]);
-          }
-          await T.until(() => valueOf("category").trim(), 3000);
-          T.picked(st, "category", f.category_path, valueOf("category"));
-          escape();
-        });
+        await T.step("category", st, async () => walkCategory(st, f));
       }
       if (f.size) {
         await T.quiet(600, 4000);                        // the size grid follows the category
@@ -670,10 +667,12 @@
       seen.brand_choice = st.brandChoice ?? null;         // WO36: what the brand step picked ("" = without a brand)
       seen.left = st.left;                                 // WO36 §3: optional values the form didn't offer
       seen.reworded = st.reworded || {};                   // WO52 §2: an option in the site's new wording (the model's)
-      // The category input shows the leaf's name: our path only when it is that name.
+      // The category input shows the leaf's name: our path when it is that name, or when the leaf was clicked by its
+      // own id and the field still shows what it showed then (Vinted renamed the leaf: still ours).
       const cat = value("category") || "";
       const leaf = String(job.fields.category_path || "").split(" > ").pop();
-      seen.category = cat ? [T.norm(cat) === T.norm(leaf) ? job.fields.category_path : cat] : [];
+      const byId = st && typeof st.leafById === "string" && T.norm(cat) === T.norm(st.leafById);
+      seen.category = cat ? [T.norm(cat) === T.norm(leaf) || byId ? job.fields.category_path : cat] : [];
       return seen;
     },
 

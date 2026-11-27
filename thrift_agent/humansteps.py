@@ -802,6 +802,8 @@ def confirm_show(db: DB, at: datetime | None = None, force: bool = False, s=None
     def decided(mp: str) -> bool:          # its window spoke, or its browser took it CONFIRM_WAIT ago (a cold Thrift
         if mp in results:                  # Chrome starts within that), or nobody took it in FALLBACK_AFTER
             return True
+        if not pending(db, mp):            # live 2026-11-27: she signed in before its window spoke — done
+            return True
         took = loads(db.kv_get(TAKEN + mp)) or {}
         when = _when(took.get("at")) if took.get("req") == req["id"] else None
         if when is not None:
@@ -845,8 +847,11 @@ def show_answer(db: DB, req: dict, results: dict, t: datetime, asked: datetime, 
     come up and why, a window that may be behind another, a locked screen, a Mac that was asleep when she asked."""
     sites = req.get("sites") or []
     up = [mp for mp in sites if (results.get(mp) or {}).get("ok")]
-    down = [mp for mp in sites if mp not in up]
     data = _all(db)
+    # live 2026-11-27 12:15 AM: the owner signed in to Vinted 50 s after "show", before its window reported — the
+    # answer said "Nothing came up … tap Show again" a minute after "✅ Vinted back". A site whose step cleared is done.
+    done = [mp for mp in sites if mp not in up and mp not in data]
+    down = [mp for mp in sites if mp not in up and mp not in done]
     parts = []
     asked_at = _when(req.get("asked_at")) or asked
     if t - asked_at > LATE_ASK:
@@ -874,7 +879,9 @@ def show_answer(db: DB, req: dict, results: dict, t: datetime, asked: datetime, 
         else:
             parts.append(f"✗ {LABEL.get(mp, mp)}: couldn't open its sign-in window ({why}) — tap Show again in a "
                          "minute.")
-    if not up:
+    if done:
+        parts.append(f"✓ {_names(done)}: already done — nothing more to do there.")
+    if not up and down:
         parts.insert(0, "Nothing came up on the Mac's screen.")
     shots = [Path(r["shot"]) for mp in up if (r := results.get(mp)) and r.get("shot") and Path(r["shot"]).is_file()]
     pic = screen_picture(shots, _pic_path(db, s)) if up else None

@@ -56,7 +56,10 @@ if (F.shipping2026) {
   const sec = document.querySelector("[data-testid='national-shipping-section']");
   sec.querySelectorAll("#usps__shipping, #manual__shipping, label[for$='__shipping']").forEach((e) => e.remove());
   const info = document.createElement("div");
-  info.innerHTML = '<p>Shipping info added</p><p>Depop Shipping (via USPS)</p><p>Shipping from</p>'
+  // 2026-11-27 (live, window.__FIXTURE.shipping2026b): no "Depop Shipping" any more — the label's own words
+  info.innerHTML = (F.shipping2026b
+    ? '<p>Once your item sells, you’ll receive a free shipping label and QR code to use at a drop-off location.</p><h3>Shipping from</h3>'
+    : '<p>Shipping info added</p><p>Depop Shipping (via USPS)</p><p>Shipping from</p>')
     + '<label data-testid="selectAddressRadio"><input type="radio" name="address" checked> Home, Charleston SC</label>';
   sec.insertBefore(info, sec.querySelector(".field"));
   if (F.shippingNoTestId) sec.removeAttribute("data-testid");
@@ -68,6 +71,28 @@ if (F.shipping2026) {
       sec.insertBefore(head, sec.firstChild); info.hidden = false; sec.insertBefore(info, sec.querySelector(".field"));
     }, F.shippingLate);
   }
+}
+// 2026-11-27 (live, every Depop job: "source-input: not on the page"; window.__FIXTURE.enhance2026): Source, Age, Style
+// and the attributes folded into "Enhance your listing" — div#enhancements-content[hidden], opened by its "Show All"
+// button (aria-controls, aria-expanded); window.__unfolds counts its presses.
+window.__unfolds = 0;
+if (F.enhance2026) {
+  const head = document.createElement("div");
+  head.innerHTML = '<h2>Enhance your listing</h2><button data-testid="buttonLink" aria-controls="enhancements-content" '
+    + 'aria-expanded="false" type="button"><span>Show All</span></button>';
+  const box = document.createElement("div");
+  box.id = "enhancements-content"; box.hidden = true;
+  for (const id of ["source-input", "age-input", "style-input"]) box.appendChild(document.getElementById(id).closest(".field"));
+  box.appendChild(document.getElementById("material-field"));
+  const sku = document.getElementById("SKU__input").closest(".field");
+  sku.after(head); head.after(box);
+  const toggle = head.querySelector("button");
+  toggle.addEventListener("click", () => {
+    window.__unfolds++;
+    box.hidden = !box.hidden;
+    toggle.setAttribute("aria-expanded", String(!box.hidden));
+    toggle.querySelector("span").textContent = box.hidden ? "Show All" : "Show Less";
+  });
 }
 const DEPTS ={"Men > Bottoms": ["Sweatpants", "Pants"], "Women > Bottoms": ["Sweatpants", "Pants", "Skirts"],
                "Kids > Bottoms": ["Sweatpants", "Pants"]};
@@ -134,7 +159,9 @@ function wire(id) {
         h.textContent = heading;
         menu.appendChild(h);
         for (const n of hits) menu.appendChild(option(n, (t) => {
-          input.value = t; menu.innerHTML = ""; dept = heading.split(" > ")[0]; categoryAt = Date.now();
+          // 2026-11-27 (live, window.__FIXTURE.catDept): the field reads "<department> > <leaf>" ("Women > Bags")
+          input.value = F.catDept ? heading.split(" > ")[0] + " > " + t : t;
+          menu.innerHTML = ""; dept = heading.split(" > ")[0]; categoryAt = Date.now();
           window.__picked.category = heading + " > " + t;
           document.getElementById("size-field").classList.remove("later");
           document.getElementById("material-field").classList.remove("later");

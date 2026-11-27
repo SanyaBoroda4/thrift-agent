@@ -177,6 +177,25 @@
                    el.getAttribute("name") || ""].join(" ");
     return pressable(el) && PRESS.test(words);
   };
+  // A folded section's own disclosure toggle ("Show All", Depop 2026-11-27) — never anything that publishes, saves,
+  // deletes or pays: a plain button (type=button) that says whether it is open (aria-expanded), outside any dialog,
+  // whose words name none of the forbidden actions, never one of the site's recorded submit / save / delete controls
+  // (Depop's catch-all `mark_sold: button` — it has no mark-sold control — aside: it would forbid every button).
+  T.disclosure = (el) => {
+    if (!el || el.tagName !== "BUTTON" || !el.hasAttribute("aria-expanded")) return false;
+    if ((el.getAttribute("type") || "submit").toLowerCase() !== "button") return false;
+    if (el.closest("[role='dialog'], [aria-modal='true'], a[href]")) return false;
+    const steps = (T.selectors && T.site && T.selectors[T.site] && T.selectors[T.site].steps) || {};
+    for (const k of ["submit", "edit_save", "delete_button", "never_click", "hide", "list_item", "publish", "save_draft",
+                     "upload"]) {
+      for (const s of [].concat((steps[k] && steps[k].selectors) || [])) {
+        try { if (el.matches(s) || el.closest(s)) return false; } catch (e) { /* */ }
+      }
+    }
+    const words = [T.labelOf(el), el.textContent || "", el.getAttribute("data-testid") || "",
+                   el.getAttribute("name") || ""].join(" ");
+    return !PRESS.test(words);
+  };
   const CONTROLS = "input:not([type=hidden]):not([type=file]),textarea,select,button,[role=combobox],[role=button],"
     + "[role=listbox],[role=radio],[role=checkbox],[role=option],[role=menuitem],[contenteditable=true]";
   // The form's controls as the model sees them: an id each (data-thrift-ai), labels, roles, the visible text of
