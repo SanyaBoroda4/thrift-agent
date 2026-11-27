@@ -1,7 +1,9 @@
 """eBay as thrift-api talks to it (WO57), for the tests: one object in place of thrift_api.ebay.SENDER — the token
 endpoint (the three grants), the GraphQL Listing API (a listing read by id, the active / ended ones by SKU, endListing)
 and the Fulfillment API's orders (with the buyer's name, address and notes in every order, as eBay sends them: the
-tests assert none of it is ever kept). Every call is recorded; nothing reaches the network."""
+tests assert none of it is ever kept). WO68: the Trading API's orders, preferences, invoices and messages, the unpaid
+orders' cancellation. WO71: GetBestOffers (a listing's Best Offers, each with its buyer) and GetSellerList (a count).
+Every call is recorded; nothing reaches the network."""
 import base64
 import json
 import xml.etree.ElementTree as ET
@@ -91,6 +93,15 @@ class FakeEbay:
         self.cancel_scope = True                     # the token carries sell.commitment.read and sell.cancellation
         self.cancel_refused: list[str] = []          # createItemCommitmentCancellation's ineligibility codes
         self.cancels: list[dict] = []                # {"commitment", "reason", "relist"}
+        # WO71 — the relist check's two Trading calls. Their shapes are thrift_api.relistcheck's ASSUMPTIONS (no
+        # production call was made): a change there after the real answers are seen is a change here
+        self.offers: dict[str, list[str]] = {}       # GetBestOffers: listing id → the Status of each Best Offer on it
+        self.no_offers_code: str | None = None       # … a listing with none: this error code (None: an empty list)
+        self.offers_errors: list[str] = []           # … answers Failure with these codes
+        self.offers_xml: bytes | None = None         # … answers exactly this
+        self.month_listings = 0                      # GetSellerList: its TotalNumberOfEntries
+        self.seller_list_errors: list[str] = []      # … answers Failure with these codes
+        self.seller_lists: list[tuple] = []          # … the (StartTimeFrom, StartTimeTo) of each one asked
 
     # --- what the tests set up
 
@@ -173,6 +184,30 @@ class FakeEbay:
                                   "body": m.findtext("Body"), "to": m.findtext("RecipientID"),
                                   "type": m.findtext("QuestionType")})
             return 200, _ok(name, "")
+        if name == "GetBestOffers":                     # WO71: one listing's Best Offers, each with its buyer
+            item = root.findtext("ItemID") or ""
+            assert item.isdigit() and root.findtext("BestOfferStatus") in ("Active", "All")
+            assert root.find("DetailLevel") is None     # no more of a buyer asked for than eBay sends anyway
+            if self.offers_xml is not None:
+                return 200, self.offers_xml
+            if self.offers_errors:
+                return 200, _failure(name, *self.offers_errors)
+            statuses = self.offers.get(item) or []
+            if not statuses and self.no_offers_code:
+                return 200, _failure(name, self.no_offers_code)
+            return 200, _ok(name, "<BestOfferArray>" + "".join(_offer_xml(n, s) for n, s in enumerate(statuses, 1))
+                            + f"</BestOfferArray><Item><ItemID>{item}</ItemID><Title>{TITLE}</Title></Item>")
+        if name == "GetSellerList":                     # WO71: the listings started in a window — only its count
+            assert root.findtext("Pagination/EntriesPerPage") == "1" and root.findtext("Pagination/PageNumber") == "1"
+            self.seller_lists.append((root.findtext("StartTimeFrom"), root.findtext("StartTimeTo")))
+            if self.seller_list_errors:
+                return 200, _failure(name, *self.seller_list_errors)
+            n = self.month_listings
+            return 200, _ok(name, f"<PaginationResult><TotalNumberOfPages>{n}</TotalNumberOfPages>"
+                                  f"<TotalNumberOfEntries>{n}</TotalNumberOfEntries></PaginationResult>"
+                                  f"<HasMoreItems>{'true' if n > 1 else 'false'}</HasMoreItems>"
+                            + (f"<ItemArray><Item><ItemID>{LISTING}</ItemID></Item></ItemArray>" if n else "")
+                            + "<ItemsPerPage>1</ItemsPerPage><PageNumber>1</PageNumber>")
         raise AssertionError(f"a Trading call the API shouldn't make: {name}")
 
     def commitments(self) -> list[dict]:
@@ -341,6 +376,17 @@ def _failure(name: str, *codes: str) -> bytes:
                      "<SeverityCode>Error</SeverityCode></Errors>" for c in codes)
     return (f'<?xml version="1.0" encoding="UTF-8"?><{name}Response xmlns="urn:ebay:apis:eBLBaseComponents">'
             f"<Ack>Failure</Ack>{errors}</{name}Response>").encode()
+
+
+def _offer_xml(n: int, status: str) -> str:
+    """One Best Offer as GetBestOffers answers it (WO71) — with its buyer's id, email, address and message: the tests
+    assert none of it is read, kept, logged or returned."""
+    return (f"<BestOffer><BestOfferID>90{n:04d}</BestOfferID><ExpirationTime>2026-10-10T15:00:00.000Z</ExpirationTime>"
+            f"<Buyer><Email>{EMAIL}</Email><FeedbackScore>12</FeedbackScore><UserID>{BUYER_ID}</UserID>"
+            f"<ShippingAddress><Name>{BUYER[0]}</Name><Street1>{BUYER[2]}</Street1><PostalCode>62704</PostalCode>"
+            f'</ShippingAddress></Buyer><Price currencyID="USD">30.0</Price><Status>{status}</Status>'
+            f"<Quantity>1</Quantity><BuyerMessage>{NOTES}</BuyerMessage>"
+            "<BestOfferCodeType>BuyerBestOffer</BestOfferCodeType></BestOffer>")
 
 
 def _order_xml(o: dict) -> str:

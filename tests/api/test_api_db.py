@@ -19,7 +19,8 @@ COLUMNS = {
               "status", "priced", "test", "photos", "priced_at"],                                                 # WO45 §7
     "listings": ["item_id", "marketplace", "status", "url", "listing_id", "sku", "price", "posted_at", "updated_at",
                  "price_live", "price_read_at",                                                      # WO41
-                 "error", "photos_sent", "photos_live", "photos_read_at"],                            # WO45 §6/§7
+                 "error", "photos_sent", "photos_live", "photos_read_at",                             # WO45 §6/§7
+                 "former"],                                              # WO71: the listings a row held before a relist
     "email_events": ["message_id", "thread_id", "marketplace", "kind", "subject", "received_at", "parsed_json",
                      "raw_text", "status", "attempts", "created_at"],
     "sales": ["id", "marketplace", "item_id", "listing_id", "title_seen", "price", "order_id", "sold_at", "ship_by",

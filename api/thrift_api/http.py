@@ -38,6 +38,10 @@ without one: /ebay/account-deletion, /ebay/oauth/callback, /ebay/oauth/declined,
   GET  /ebay/token?kind=user|app               {"access_token", "expires_at", "environment"} for the Mac; 409 not
                                                connected, 404 eBay not set up, 503 eBay away
   GET  /ebay/status                            configured / connected / the consent's end / the orders read (no secret)
+  GET  /ebay/relist-check?listing_id=          WO71, the Mac before it ends its own eBay listing for a relist:
+                                               {"listing_id", "pending_offers", "offers_error", "free": {"used",
+                                               "limit", "error"}} — counts only; what can't be read is null, never 0
+                                               (relistcheck.py); 400 only without a listing_id
   GET /tasks then also answers "ended": the eBay take-downs thrift-api did itself (an eBay take-down is never the Mac's).
 
 The database is DATABASE_URL's, opened at the first request that needs it (migrations then, once per process). In live
@@ -52,7 +56,7 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 
-from . import core, dashboard, ebay, orders, shiplist, uploads, util
+from . import core, dashboard, ebay, orders, relistcheck, shiplist, uploads, util, watch
 from .db import Database
 from .schema import migrate
 from .util import ApiError, BadRequest
@@ -188,7 +192,8 @@ def _dashboard(db, body, query, params, now):
 
 
 def _health(db, body, query, params, now):
-    return 200, {**core.health(db, now), "ship_list": shiplist.status(db, now)}       # WO60: the 10 PM list
+    return 200, {**core.health(db, now), "ship_list": shiplist.status(db, now),       # WO60: the 10 PM list
+                 "relists": watch.relists(db)}          # WO71: the Mac's relist cycle, as its last heartbeat said it
 
 
 # WO45 §2 — the upload routes answer a refusal as {"ok": false, "error": …} (the Shortcut shows "ok")
@@ -269,6 +274,13 @@ def _ebay_status(db, body, query, params, now):
     return 200, ebay.status(db, now)
 
 
+def _ebay_relist_check(db, body, query, params, now):
+    """WO71: the Mac's question right before it ends one of its own eBay listings for a relist — the Best Offers still
+    open on it and the month's listings against the free ones. Counts only; no line of this package carries an
+    answer of eBay's."""
+    return 200, relistcheck.check(db, _param(query, "listing_id"), now)
+
+
 Route = tuple[str, re.Pattern, Callable, bool]          # method, path, handler, needs the database; a fifth element
 #                                                         "raw" hands the handler the body as it came (http.Raw)
 ROUTES: tuple[tuple, ...] = (
@@ -300,6 +312,7 @@ ROUTES: tuple[tuple, ...] = (
     ("GET", re.compile(r"/ebay/privacy"), _ebay_privacy, False),
     ("GET", re.compile(r"/ebay/token"), _ebay_token, True),
     ("GET", re.compile(r"/ebay/status"), _ebay_status, True),
+    ("GET", re.compile(r"/ebay/relist-check"), _ebay_relist_check, True),                                # WO71
 )
 
 

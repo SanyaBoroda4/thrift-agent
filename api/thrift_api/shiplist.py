@@ -37,7 +37,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from . import core, deadlines, emails, util
+from . import core, deadlines, emails, match, util
 from .db import Database
 from .util import EBAY, iso, parse_time, site_name
 
@@ -220,7 +220,8 @@ def open_sales(db: Database, now: datetime) -> tuple[list[tuple[Sale, str | None
     rows = db.query(
         "SELECT s.id, s.marketplace, s.item_id, s.listing_id, s.title_seen, s.price, s.order_id, s.sold_at, s.ship_by, "
         "s.created_at, s.payment, s.committed_at, s.cancel_from, s.pay_ref, "
-        "i.title AS item_title, i.size AS item_size, l.url AS held_url, o.status AS site_status, "
+        "i.title AS item_title, i.size AS item_size, l.url AS held_url, l.former AS held_before, "
+        "o.status AS site_status, "
         "o.order_id AS site_order_id, o.label_at AS site_label_at, o.seen_json AS site_seen_json, e.parsed_json "
         "FROM sales s LEFT JOIN items i ON i.id = s.item_id "
         "LEFT JOIN listings l ON l.item_id = s.item_id AND l.marketplace = s.marketplace "
@@ -260,11 +261,15 @@ def open_sales(db: Database, now: datetime) -> tuple[list[tuple[Sale, str | None
         parsed = _parsed(row["parsed_json"])
         title, size = title_and_size(row["item_title"] or row["title_seen"] or parsed.get("title"), row["item_size"])
         own, is_page = order_url(site, row["site_order_id"], row["order_id"], parsed.get("order_id"))
+        sold_id = row["listing_id"] or parsed.get("listing_id")
+        held = row["held_url"]
+        if sold_id and str(sold_id).strip().lower() in match.former_ids(site, row["held_before"]):
+            held = None           # WO71: the listing that sold is one the row held BEFORE its relist — its own
+            #                       address (the email's, or by its id), never the new listing's
         sale = Sale(id=sid, site=site, title=title, size=size,
                     price=float(row["price"]) if row["price"] is not None else None, ship_by=day, approx=approx,
                     hers=core.hers(site, row["item_id"]), sold=deadlines.local(sold).date() if sold else None,
-                    url=listing_url(site, row["held_url"], parsed.get("listing_url"),
-                                    row["listing_id"] or parsed.get("listing_id")),
+                    url=listing_url(site, held, parsed.get("listing_url"), sold_id),
                     order_url=own, order_page=is_page)
         if (label := labels.get(sid)) is not None:
             sale.label_day = deadlines.local(label).date()
