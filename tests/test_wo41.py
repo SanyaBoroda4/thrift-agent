@@ -1,5 +1,6 @@
-"""WO41 — automatic price drops (the owner, 2026-10-17): 10% off on every site 30 days after the item is live on all
-of them, 10% again 30 days later, then never again. The clock, who drops, the price math, exactly two drops, one Save
+"""WO41 — automatic price drops (the owner, 2026-10-17), on WO71's schedule (the owner, 2026-11-27: ONE 10% cut on
+every site 14 days after the item is live on all of them, never a second; WO41's was 30 days, then 30 more — the
+schedule's own tests: test_wo71_schedule.py). The clock, who drops, the price math, exactly one cut, one Save
 and never a second without the site's own data, a sale mid-drop, the one group line a day, 'no drop'; the extension
 driver's edit-page job (Depop's blank fields filled, a refusal reported, a dry run never saved); the API's mirror and
 dashboard. The sites are stand-ins: nothing reaches a real one."""
@@ -111,21 +112,21 @@ def rows(db, iid):
 
 def test_the_clock_starts_when_the_last_site_went_live(db):
     iid = live(db, {"poshmark": NOW - timedelta(days=40), "depop": NOW - timedelta(days=35),
-                    "vinted": NOW - timedelta(days=29)})
-    assert pricedrop.plan(db, NOW) == []                                    # Vinted live 29 days: not yet
+                    "vinted": NOW - timedelta(days=13)})
+    assert pricedrop.plan(db, NOW) == []                                    # Vinted live 13 days: not yet
     it = db.item(iid)
-    assert it["all_live_at"] == iso(NOW - timedelta(days=29))
+    assert it["all_live_at"] == iso(NOW - timedelta(days=13))
     assert it["next_drop_at"] == iso(NOW + timedelta(days=1))
     assert pricedrop.plan(db, NOW + timedelta(days=1)) == [f"{iid}:auto_1"]
 
 
 def test_a_site_that_never_goes_live_starts_the_clock_7_days_after_the_first(db):
-    iid = live(db, {"poshmark": NOW - timedelta(days=36), "depop": NOW - timedelta(days=36), "vinted": None})
+    iid = live(db, {"poshmark": NOW - timedelta(days=20), "depop": NOW - timedelta(days=20), "vinted": None})
     assert db.item(iid)["all_live_at"] is None
-    pricedrop.plan(db, NOW - timedelta(days=31))                            # day 5: no clock yet
+    pricedrop.plan(db, NOW - timedelta(days=15))                            # day 5: no clock yet
     assert db.item(iid)["all_live_at"] is None
     assert pricedrop.plan(db, NOW) == []
-    assert db.item(iid)["all_live_at"] == iso(NOW - timedelta(days=29))    # first live + 7 days
+    assert db.item(iid)["all_live_at"] == iso(NOW - timedelta(days=13))    # first live + 7 days
     assert [k for k in pricedrop.plan(db, NOW + timedelta(days=1))] == [f"{iid}:auto_1"]
     assert set(rows(db, iid)) == {("poshmark", "auto_1"), ("depop", "auto_1")}   # only the live sites
 
@@ -136,25 +137,25 @@ def test_a_backfilled_item_counts_from_when_it_reached_all_three(db):
                     "depop": datetime(2026, 10, 8, 18, tzinfo=timezone.utc),
                     "vinted": datetime(2026, 10, 9, 14, tzinfo=timezone.utc)})
     pricedrop.plan(db, datetime(2026, 10, 20, tzinfo=timezone.utc))
-    assert db.item(iid)["next_drop_at"] == iso(datetime(2026, 11, 8, 14, tzinfo=timezone.utc))
+    assert db.item(iid)["next_drop_at"] == iso(datetime(2026, 10, 23, 14, tzinfo=timezone.utc))   # 14 days after Vinted
 
 
 def test_a_relisted_site_starts_a_new_clock(s, db, said):
-    iid = live(db, {"poshmark": NOW - timedelta(days=31), "depop": NOW - timedelta(days=31)})
+    iid = live(db, {"poshmark": NOW - timedelta(days=15), "depop": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
     drop_all(s, db, {"poshmark": Site(25), "depop": Site(25)})
     assert db.item(iid)["drop_stage"] == 1
     db.upsert_listing(iid, "depop", posted_at=iso(NOW + timedelta(days=3)), url=URLS["depop"] + "?new")   # deleted, posted again
     pricedrop.plan(db, NOW + timedelta(days=4))
     it = db.item(iid)
-    assert it["drop_stage"] == 0 and it["next_drop_at"] == iso(NOW + timedelta(days=33))
+    assert it["drop_stage"] == 0 and it["next_drop_at"] == iso(NOW + timedelta(days=17))   # 14 days after the new one
 
 
 # ---------------------------------------------------------------- who drops
 
 @pytest.mark.parametrize("how", ["sold", "takedown", "delisted", "excluded", "not posted"])
 def test_no_drop_for_an_item_sold_taken_down_hidden_or_excluded(db, how):
-    iid = live(db, {"poshmark": NOW - timedelta(days=40), "depop": NOW - timedelta(days=40)})
+    iid = live(db, {"poshmark": NOW - timedelta(days=15), "depop": NOW - timedelta(days=15)})
     if how == "sold":
         db.upsert_listing(iid, "depop", status="sold")
     elif how == "takedown":
@@ -170,7 +171,7 @@ def test_no_drop_for_an_item_sold_taken_down_hidden_or_excluded(db, how):
 
 
 def test_a_listing_reserved_on_vinted_is_skipped_there_the_others_drop(s, db, said):
-    iid = live(db, {"poshmark": NOW - timedelta(days=31), "vinted": NOW - timedelta(days=31)})
+    iid = live(db, {"poshmark": NOW - timedelta(days=15), "vinted": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
     posh, vinted = Site(25), Site(25, state="reserved")
     drop_all(s, db, {"poshmark": posh, "vinted": vinted})
@@ -189,8 +190,8 @@ def test_whole_dollars_rounded_down_from_90_percent(old, new):
 
 def test_each_site_drops_from_its_own_live_price(s, db, said):
     """The J. Crew pants: Poshmark at a price she changed by hand, Depop and Vinted at the approved one."""
-    iid = live(db, {"poshmark": NOW - timedelta(days=31), "depop": NOW - timedelta(days=31),
-                    "vinted": NOW - timedelta(days=31)}, price=45)
+    iid = live(db, {"poshmark": NOW - timedelta(days=15), "depop": NOW - timedelta(days=15),
+                    "vinted": NOW - timedelta(days=15)}, price=45)
     pricedrop.plan(db, NOW)
     sites = {"poshmark": Site(40), "depop": Site(45), "vinted": Site(45)}
     drop_all(s, db, sites)
@@ -202,7 +203,7 @@ def test_each_site_drops_from_its_own_live_price(s, db, said):
 
 def test_the_floor_and_a_sites_minimum_skip_that_site_never_a_smaller_cut(s, db, said):
     s.data.setdefault("price_drop", {})["floor"] = 15
-    iid = live(db, {"poshmark": NOW - timedelta(days=31), "depop": NOW - timedelta(days=31)}, price=16)
+    iid = live(db, {"poshmark": NOW - timedelta(days=15), "depop": NOW - timedelta(days=15)}, price=16)
     pricedrop.plan(db, NOW)
     posh, depop = Site(16), Site(30)
     drop_all(s, db, {"poshmark": posh, "depop": depop})
@@ -212,26 +213,29 @@ def test_the_floor_and_a_sites_minimum_skip_that_site_never_a_smaller_cut(s, db,
     assert pricedrop.too_low("poshmark", 2, None) and not pricedrop.too_low("depop", 2, None)
 
 
-# ---------------------------------------------------------------- exactly two, once each
+# ---------------------------------------------------------------- exactly one, once
 
-def test_exactly_two_drops_ever_whatever_the_reruns(s, db, said):
-    iid = live(db, {"poshmark": NOW - timedelta(days=31), "depop": NOW - timedelta(days=31)}, price=40)
+def test_exactly_one_cut_ever_whatever_the_reruns(s, db, said):
+    """WO71: one cut a listing (WO41 made two: 40 → 36 → 32). The same listings left up — her 'no relist' — are never
+    cut again, however long."""
+    iid = live(db, {"poshmark": NOW - timedelta(days=15), "depop": NOW - timedelta(days=15)}, price=40)
     sites = {"poshmark": Site(40), "depop": Site(40)}
     for day in range(0, 200, 5):                                          # the poster's turns, restarts and all
         when = NOW + timedelta(days=day)
         pricedrop.plan(db, when)
         pricedrop.plan(db, when)
         drop_all(s, db, sites, when)
-    assert [r["stage"] for r in rows(db, iid).values()].count("auto_1") == 2
-    assert {k[1] for k in rows(db, iid)} == {"auto_1", "auto_2"}
-    assert sites["poshmark"].saves == 2 and sites["poshmark"].price == 32   # 40 → 36 → 32, then nothing
+    made = db.conn.execute("SELECT marketplace, stage FROM price_changes WHERE item_id=? ORDER BY marketplace",
+                           (iid,)).fetchall()
+    assert [tuple(r) for r in made] == [("depop", "auto_1"), ("poshmark", "auto_1")]   # one row a site, never auto_2
+    assert sites["poshmark"].saves == 1 and sites["poshmark"].price == 36   # 40 → 36, then nothing
     it = db.item(iid)
-    assert it["drop_stage"] == 2 and it["next_drop_at"] is None
+    assert it["drop_stage"] == 1 and it["next_drop_at"] is None
     assert pricedrop.plan(db, NOW + timedelta(days=400), item=iid, force=True) == []
 
 
 def test_a_save_the_site_doesnt_show_is_read_again_never_saved_twice_blind(s, db, said, monkeypatch):
-    iid = live(db, {"depop": NOW - timedelta(days=31)})
+    iid = live(db, {"depop": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
     depop = Site(25, stale=True)
     drop_all(s, db, {"depop": depop})
@@ -244,7 +248,7 @@ def test_a_save_the_site_doesnt_show_is_read_again_never_saved_twice_blind(s, db
 
 
 def test_a_save_that_didnt_take_counts_and_waits_for_the_next_window(s, db, said, monkeypatch):
-    iid = live(db, {"vinted": NOW - timedelta(days=31)})
+    iid = live(db, {"vinted": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
     vinted = Site(25, stale=True)
     drop_all(s, db, {"vinted": vinted})
@@ -256,7 +260,7 @@ def test_a_save_that_didnt_take_counts_and_waits_for_the_next_window(s, db, said
 
 
 def test_three_failures_ask_the_owner_once(s, db, said, monkeypatch):
-    iid = live(db, {"depop": NOW - timedelta(days=31)})
+    iid = live(db, {"depop": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
     depop = Site(25, fail="refused: Category: This field is required")
     for n in range(4):
@@ -270,7 +274,7 @@ def test_three_failures_ask_the_owner_once(s, db, said, monkeypatch):
 
 
 def test_a_price_she_changed_by_hand_counts_as_done(s, db, said, monkeypatch):
-    iid = live(db, {"depop": NOW - timedelta(days=31)})
+    iid = live(db, {"depop": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
     depop = Site(25, fail="Save stayed disabled")
     drop_all(s, db, {"depop": depop})
@@ -282,7 +286,7 @@ def test_a_price_she_changed_by_hand_counts_as_done(s, db, said, monkeypatch):
 
 
 def test_a_sale_mid_drop_stops_it_before_the_save(s, db, said, monkeypatch):
-    iid = live(db, {"poshmark": NOW - timedelta(days=31), "depop": NOW - timedelta(days=31)})
+    iid = live(db, {"poshmark": NOW - timedelta(days=15), "depop": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
 
     def sold_now(db_, sites, force=False):                                 # GET /tasks right before Save: it sold
@@ -296,7 +300,7 @@ def test_a_sale_mid_drop_stops_it_before_the_save(s, db, said, monkeypatch):
 
 
 def test_a_sold_item_calls_off_its_open_drops(s, db):
-    iid = live(db, {"poshmark": NOW - timedelta(days=31)})
+    iid = live(db, {"poshmark": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
     sales.skip_sold(db, iid)
     assert rows(db, iid)[("poshmark", "auto_1")]["status"] == "skipped"
@@ -308,14 +312,14 @@ def test_one_group_line_a_day_once_the_drops_are_done_none_without(s, db, said, 
     monkeypatch.setattr(pricedrop, "short_name", lambda db_, iid: {1: "Levi's 501 shorts", 2: "Zara skirt"}[
         int(db_.item(iid)["seq"])])
     assert pricedrop.announce(s, db, NOW) is None                         # a day without drops: nothing
-    a = live(db, {"poshmark": NOW - timedelta(days=31), "depop": NOW - timedelta(days=31)}, seq=1)
-    b = live(db, {"vinted": NOW - timedelta(days=31)}, seq=2)
+    a = live(db, {"poshmark": NOW - timedelta(days=15), "depop": NOW - timedelta(days=15)}, seq=1)
+    b = live(db, {"vinted": NOW - timedelta(days=15)}, seq=2)
     pricedrop.plan(db, NOW)
     assert pricedrop.announce(s, db, NOW) is None                         # not done yet
     drop_all(s, db, {"poshmark": Site(25), "depop": Site(25), "vinted": Site(25)})
-    db.conn.execute("UPDATE price_changes SET stage='auto_2' WHERE item_id=?", (b,))
+    db.conn.execute("UPDATE price_changes SET stage='auto_2' WHERE item_id=?", (b,))   # a WO41 second cut, said late
     text = pricedrop.announce(s, db, NOW)
-    assert text == "🔻 Prices down 10% today: Levi's 501 shorts $25 → $22 · Zara skirt $25 → $22 (last drop)."
+    assert text == "🔻 Prices down 10% today: Levi's 501 shorts $25 → $22 · Zara skirt $25 → $22."   # no "(last drop)"
     assert said.group == [text]
     assert pricedrop.announce(s, db, NOW) is None and said.group == [text]   # once
     assert a
@@ -333,7 +337,7 @@ class Bot:
 
 
 def test_a_no_drop_reply_to_the_items_card_excludes_it_and_is_answered(s, db, said):
-    iid = live(db, {"poshmark": NOW - timedelta(days=31)})
+    iid = live(db, {"poshmark": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
     db.conn.execute("INSERT INTO outbox (chat_id, message_id, kind, ref, text, sent_at) VALUES "
                     "('-100', 55, 'posted', ?, 'card', ?)", (iid, iso(NOW)))
@@ -420,7 +424,7 @@ def test_vinted_reserved_is_read_from_its_own_data():
 def test_the_price_changes_reach_the_api_never_a_dry_run(s, db, said, monkeypatch):
     calls = []
     client = SimpleNamespace(post=lambda path, body: calls.append((path, body)) or {"ok": True})
-    iid = live(db, {"poshmark": NOW - timedelta(days=31)})
+    iid = live(db, {"poshmark": NOW - timedelta(days=15)})
     pricedrop.plan(db, NOW)
     pricedrop.dry_rows(db, iid)
     drop_all(s, db, {"poshmark": Site(25)})
@@ -429,4 +433,4 @@ def test_the_price_changes_reach_the_api_never_a_dry_run(s, db, said, monkeypatc
     assert [c["stage"] for c in body["price_changes"]] == ["auto_1"]
     assert body["price_changes"][0]["new_price"] == 22
     item = next(i for _, b in calls for i in b["items"] if i["id"] == iid)
-    assert item["drop_stage"] == 1 and item["next_drop_at"]
+    assert item["drop_stage"] == 1 and item["next_drop_at"] is None       # WO71: the one cut made, none to come

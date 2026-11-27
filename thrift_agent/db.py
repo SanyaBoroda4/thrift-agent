@@ -118,7 +118,8 @@ END;
 #        direct upload are one share): source icloud | azure | both, the photos expected and received, the time of
 #        each step (received → complete → grouped → carded), the outcome (carded | repeat | empty | same_share |
 #        failed | joined) with its reason; synced to thrift-api (its watchdog and the dashboard's Shares panel).
-# price_changes (WO41): one row per item, site and drop stage (auto_1 | auto_2; `dry` rows are the owner's dry runs,
+# price_changes (WO41): one row per item, site and cut (stage auto_1 — WO71: one a cycle; auto_2 was WO41's second,
+#        in old rows only; owner: her own price; `dry` rows are the owner's dry runs,
 #        never synced): pending → saving (the moment before the one Save) → done | unconfirmed (saved, the site's data
 #        not yet showing it: read again before anything else) | failed (3 attempts: the owner is asked) | skipped.
 # outbox: every Telegram message the agent sent that expects a reply (kind batch | condition | kids | item | owner_q),
@@ -138,9 +139,10 @@ MIGRATIONS = {"items": {"cover_hash": "TEXT", "owner_price": "INTEGER", "owner_c
                         "agent_size": "TEXT",            # WO58: the agent's own size for an item no photo shows one
               #                                            for (the card's ⭐) — listed at once; her tap replaces it
                         "all_live_at": "TEXT",           # WO41: the price-drop clock — live on every site since
-                        "drop_stage": "INTEGER",         # WO41: 0, 1, 2 — drops made (never a third)
-                        "last_drop_at": "TEXT",          # WO41: when the last stage started
-                        "next_drop_at": "TEXT",          # WO41: when the next stage is due (none after the second)
+                        "drop_stage": "INTEGER",         # WO71: 0, 1 — the cycle's one cut made (2: WO41's two; 0
+              #                                            again once the item is listed again: a new cycle)
+                        "last_drop_at": "TEXT",          # WO41: when the cut started
+                        "next_drop_at": "TEXT",          # WO71: when the cut is due (none once made, or past day 30)
                         "no_drop": "TEXT",               # WO41: the owner's 'no drop' (when she said it)
                         "test": "INTEGER",               # WO45 §2: a test share's item — its card goes to the private
               #                                            chat marked 🧪, the poster refuses it

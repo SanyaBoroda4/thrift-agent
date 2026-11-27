@@ -159,8 +159,8 @@ crosslist:
   refresh_days: 7          # the catalogs re-read from the logged-in sites this often, in the daily window (Playwright
                            # driver only: on the extension driver the poster profile never visits the site, WO32)
 
-price_drop:                # WO41: 10% off on every site 30 days after an item is live on all of them, 10% again 30
-  enabled: true            #   days later, then never again (the owner, 2026-10-17)
+price_drop:                # WO71: ONE 10% cut on every site 14 days after an item is live on all of them; at day 30 it
+  enabled: true            #   is listed again as new at her own price (the owner, 2026-11-27; WO41's was 30 + 30 days)
   floor: null              # e.g. 15: a site whose new price would be under it is skipped for that drop (off by default)
 
 formcheck:                 # WO52 §3: each site's form filled for the canary item, never published — at these local

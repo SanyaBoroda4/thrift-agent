@@ -52,7 +52,8 @@ TABLES = (
         price DOUBLE PRECISION, sold_at TEXT, status TEXT NOT NULL, status_text TEXT, seen_json TEXT,
         last_seen TEXT NOT NULL, first_seen TEXT NOT NULL,
         PRIMARY KEY (marketplace, order_id))""",
-    # WO41: the Mac's price drops (one row per item, site and stage auto_1 | auto_2), mirrored by /sync
+    # WO41: the Mac's price drops, mirrored by /sync (one row per item, site and cut: stage auto_1 — WO71: one a
+    # cycle; auto_2 was WO41's second cut, in old rows only; owner: her own price)
     """CREATE TABLE IF NOT EXISTS price_changes (
         id TEXT PRIMARY KEY, item_id TEXT NOT NULL, marketplace TEXT NOT NULL, stage TEXT,
         old_price DOUBLE PRECISION, new_price DOUBLE PRECISION, pct DOUBLE PRECISION, status TEXT, attempts INTEGER,

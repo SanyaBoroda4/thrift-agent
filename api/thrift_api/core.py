@@ -1522,7 +1522,8 @@ def dashboard_data(db: Database, now: datetime | None = None) -> dict:
 
 def _drops(row: dict, now: datetime) -> dict:
     """WO41: an item's price drops for the dashboard — live on all its sites since, days live, the stage, the next
-    drop (none after the second, or with the owner's 'no drop'); the drops made are added from price_changes."""
+    drop (none once it is made — WO71: one cut a cycle; WO41 made two — or with the owner's 'no drop'); the drops made
+    are added from price_changes."""
     since = parse_time(row.get("all_live_at"))
     nxt = parse_time(row.get("next_drop_at")) if not row.get("no_drop") else None
     return {"live_since": iso(since) if since else None, "days_live": (now - since).days if since else None,
