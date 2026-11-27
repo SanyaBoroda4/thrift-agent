@@ -771,7 +771,10 @@ async def last_look(s: Settings | None, db: DB, ps: dict, ctx, iid: str, mp: str
 
 def _render_for(db: DB, iid: str, mp: str) -> Render:
     if mp == "poshmark":
-        return Render.model_validate((loads(db.item(iid)["renders"]) or {})["poshmark"])
+        render = Render.model_validate((loads(db.item(iid)["renders"]) or {})["poshmark"])
+        from thrift_agent import relistcycle     # WO71: a relist being verified is looked for at HER price there (one
+        own = relistcycle.price_for(db, iid, mp)  # she had raised by hand isn't the card's), as it was posted
+        return render.model_copy(update={"price": own}) if own is not None and own != render.price else render
     return cross_render_of(db, iid, mp)
 
 
@@ -1785,7 +1788,7 @@ async def reconcile_stale(s: Settings, db: DB, ps: dict, ctx) -> list[str]:
         renders = (loads(it["renders"]) or {}) if it is not None else {}
         if poster is None or "poshmark" not in renders:
             continue
-        render = Render.model_validate(renders["poshmark"]) if mp == "poshmark" else cross_render_of(db, iid, mp)
+        render = _render_for(db, iid, mp)
         since = datetime.fromisoformat(row["updated_at"]).timestamp()        # the claim: just before the form
         try:
             url, seen = await poster.find_live(ctx, render, since=since)

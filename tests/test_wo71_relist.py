@@ -805,3 +805,20 @@ def test_vinteds_title_may_be_the_one_its_own_form_was_given():
     info = {"title": "Zara Top White", "conversations": 0}
     assert rs.vinted_look(info, ["ZARA TOP WHITE!!", "Zara Top White"], NOW)["ours"] is True
     assert rs.vinted_look(info, ["Another", None], NOW)["ours"] is False
+
+
+def test_a_relist_being_verified_is_looked_for_at_her_price_there(s, db, sites, said):
+    """An unconfirmed publish of the new listing (WO53's verifying) and the reconciler look for OUR title at OUR
+    price: for a relist that is her own price on Poshmark, not the card's."""
+    from thrift_agent import reconcile
+    from thrift_agent.post import runner
+    iid = up(db, price=85, on=("poshmark",))
+    change(db, iid, "poshmark", 120, 108)
+    assert runner._render_for(db, iid, "poshmark").price == 85
+    rc.plan(s, db, NOW)
+    turn(s, db, "poshmark")
+    assert runner._render_for(db, iid, "poshmark").price == 120
+    assert [o["price"] for o in reconcile._ours(db) if o["id"] == iid] == [120]
+    posted_again(db, iid, "poshmark", price=120)
+    turn(s, db, "poshmark")
+    assert runner._render_for(db, iid, "poshmark").price == 85 and reconcile._ours(db)[0]["price"] == 85
