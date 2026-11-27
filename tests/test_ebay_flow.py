@@ -563,12 +563,14 @@ def test_the_first_five_are_planned_alone_and_the_rest_waits_for_its_start(env):
 
 def test_a_backfilled_listing_never_resets_the_price_drop_clock(env):
     s, db, said = env
-    iid = item(s, db, posted="2026-10-15T12:00:00+00:00")
+    iid = item(s, db, posted="2026-11-01T12:00:00+00:00")
     db.set_item(iid, status="posted")
     now = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)
     pricedrop.plan(db, now)
     was = (db.item(iid)["all_live_at"], db.item(iid)["next_drop_at"])
-    assert was[0] and was[1] == "2026-11-14T12:00:00+00:00"                           # 30 days after it went live
+    assert was[0] and was[1] == "2026-11-15T12:00:00+00:00"                           # WO71: the cut, 14 days after
+    relist = pricedrop.relist_due(db, db.item(iid), now=now)                          # … and its relist, 30 days
+    assert relist == datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
     backfill.plan(s, db)
     assert backfill.tick(s, db, now, lambda url: (True, None)) == iid
     pricedrop.plan(db, now)
@@ -577,6 +579,7 @@ def test_a_backfilled_listing_never_resets_the_price_drop_clock(env):
     go(s, db, {"ebay": poster}, iid)                                                  # live on eBay today
     pricedrop.plan(db, now + timedelta(hours=1))
     assert (db.item(iid)["all_live_at"], db.item(iid)["next_drop_at"]) == was         # … and still no reset
+    assert pricedrop.relist_due(db, db.item(iid), now=now + timedelta(hours=1)) == relist      # nor of its relist
     fresh = item(s, db, 2, status="posted", posted="2026-11-10T12:00:00+00:00")       # a new item: eBay counts
     db.upsert_listing(fresh, "ebay", status="posted", url="https://www.ebay.com/itm/256000009999",
                       posted_at="2026-11-11T09:00:00+00:00", price=48)
