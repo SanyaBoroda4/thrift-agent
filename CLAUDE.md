@@ -617,7 +617,8 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   unused" dialog on New without tags); **ON again 9:46 PM** after the four fixes (all ten Depop deletes and new
   listings done by 9:56 PM, never two live), **OFF again ~10:15 PM**: four Poshmark relists waited 1.5 h after their
   deletes — the queue's approval asked the render's (older) price to be hers; a relist's own price is the approval
-  now (`runner.next_job`). The first day's ten stand as report 83 lists. The switch:
+  now (`runner.next_job`). The first day's ten stand as report 83 lists. **ON again 11:22 PM with the brake**
+  (below; Alex: "before switching WO71 on again, add one safety for unattended nights"). The switch:
   `relist_cycle.enabled` / `.start` in the repo's `config/settings.yaml` (never the Mac's local settings); nothing
   is planned before `start`; a row already deleted still gets its new listing while it is off (`follow`). The
   owner's rule of 2026-11-27: "if there is any doubt, it is always better to delete and relist".**
