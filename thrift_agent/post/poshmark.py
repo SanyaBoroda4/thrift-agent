@@ -564,13 +564,19 @@ def bundle_items(page: dict, drawn: set, count: int) -> set | None:
     return None
 
 
+LISTING_KEYS = ("inventory", "price_amount", "cover_shot", "original_price_amount")   # what makes a listing a listing
+
+
 def _listing_objects(obj, depth: int = 0) -> int:
-    """How many listing objects (a dict with a 24-hex "id") are anywhere inside `obj`."""
+    """How many listing objects are anywhere inside `obj`: a dict with a 24-hex "id" and a listing's own parts (its
+    price, inventory or cover photo — live 2026-11-27 a bundle's page also holds its buyer, its seller and the bundle
+    itself with ids of the same kind: those aren't listings)."""
     if depth > 12:
         return 0
     if isinstance(obj, dict):
         lid = obj.get("id")
-        own = 1 if isinstance(lid, str) and re.fullmatch(r"[0-9a-f]{24}", lid) else 0
+        own = 1 if isinstance(lid, str) and re.fullmatch(r"[0-9a-f]{24}", lid) and \
+            any(k in obj for k in LISTING_KEYS) else 0
         return own + sum(_listing_objects(v, depth + 1) for v in obj.values())
     if isinstance(obj, list):
         return sum(_listing_objects(v, depth + 1) for v in obj)
