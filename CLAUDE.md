@@ -106,7 +106,9 @@ official API with no browser, LIVE since 2026-11-11** (the section "eBay — the
   showing an old one of ours is an edit of ours not landed, never hers; nothing while a text / brand edit of ours is
   under way there; a brand that is one of our names or a site's longer form of it — "lululemon athletica", "Frame
   Denim", "MONAT GLOBAL", picked by our brand rule — is ours; an EMPTY brand is a site's fallback, never hers). Hers →
-  ONE text / brand edit on each other live site (each carrying what that site shows now: one she changed there too is
+  ONE text / brand edit on each other live site (a brand from another site goes to Poshmark through the weekly brand
+  look, `brandcheck.add` — none of its three brand edits spent on a look — and ours stays the next name tried, so a
+  site lacking hers keeps ours, never "Other") (each carrying what that site shows now: one she changed there too is
   left as it is), the item's own (`owner_title` / `owner_brand`, the Poshmark render every relist posts from, every
   site's fields), a WO71 relist left "not ours" for her title put back in line (the looks take her title and our
   earlier ones, `handedits.titles`), ONE private "✍️ <name>: her own edit on Poshmark is now the item's — …".

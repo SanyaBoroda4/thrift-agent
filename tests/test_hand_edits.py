@@ -103,6 +103,24 @@ def test_her_brand_goes_everywhere_but_a_name_of_ours_or_an_empty_brand_is_no_ed
     assert "brand SKIMS" in said.ops[0]
 
 
+def test_her_brand_from_vinted_is_looked_up_on_poshmark_first_and_ours_stays_the_next_name(s, db, said):
+    """Live 2026-11-27: Vinted's "RALPH Ralph Lauren" (Vinted had no "Lauren Ralph Lauren"), "Polo Sport Ralph
+    Lauren" — Poshmark's list may lack them, and a look on its edit page can spend one of its three brand edits."""
+    from thrift_agent import brandcheck
+    iid = live_everywhere(db)
+    taken = handedits.seen(s, db, db.listing(iid, "vinted"), {"title": TITLE, "brand": "Tory Burch Sport"})
+    assert taken == {}                                   # a longer form of ours: ours
+    taken = handedits.seen(s, db, db.listing(iid, "vinted"), {"brand": "Miller by Tory"})
+    assert taken["found"] == {"brand": "Miller by Tory"} and taken["poshmark_brand_looked_up"] is True
+    brand = edits(db, iid, "brand")
+    assert set(brand) == {"depop"}                       # no blind edit on Poshmark: its look first
+    assert brand["depop"]["fields"]["brand_candidates"][:2] == ["Miller by Tory", "Tory Burch"]   # ours next
+    assert brandcheck.entries(db)[iid]["brand"] == "Miller by Tory"
+    render = loads(db.item(iid)["renders"])["poshmark"]
+    assert (render["brand"], render["brand_label"]) == ("Miller by Tory", "Tory Burch")
+    assert "looked up in its list first" in said.ops[-1]
+
+
 def test_her_depop_description_is_the_items_description_on_every_site(s, db, said):
     iid = live_everywhere(db)
     mine = f"{TITLE}\n\nRed suede flats with a little bow.\n\n#toryburch #flats"

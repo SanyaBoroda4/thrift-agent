@@ -166,7 +166,7 @@ price_drop:                # WO71: ONE 10% cut on every site 14 days after an it
                            #   a site changes before it); true: the cut runs although the relist is still off
 
 hand_edits:                # the owner, 2026-11-27: her hand edit of a listing's title / brand / description on any site
-  enabled: false           #   is the item's own — brought to the other sites, kept on every relist, said privately
+  enabled: true            #   is the item's own — brought to the other sites, kept on every relist, said privately
                            #   (thrift_agent/handedits.py; `thrift hand-edits --scan` lists what it would take)
 
 relist_cycle:              # WO71 (the owner, 2026-11-27): unsold at day 30 → deleted on every site and posted again as a

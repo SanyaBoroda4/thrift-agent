@@ -202,8 +202,21 @@ def adopt(s, db: DB, row, found: dict, now: datetime | None = None, say: bool = 
                 else:
                     descs[r["marketplace"]] = desc
         made += edits.queue_text(db, iid, title=title, sites=names, descriptions=descs)
+    looked_up = False
     if brand and names:
-        made += edits.queue_brand(s, db, iid, sites=names, brand=brand)
+        # the brand of ours stays the NEXT name tried: a site whose list lacks hers keeps ours, never "Other" (live
+        # 2026-11-27: Vinted's "RALPH Ralph Lauren" — Vinted had no "Lauren Ralph Lauren", the other sites do)
+        old_brand = posh.get("brand")
+        if old_brand and not posh.get("brand_label") and not _same("brand", old_brand, brand):
+            posh["brand_label"] = old_brand
+            renders["poshmark"] = posh
+            db.set_item(iid, renders=renders)
+        made += edits.queue_brand(s, db, iid, sites=[n for n in names if n != "poshmark"], brand=brand)
+        if "poshmark" in names:
+            # Poshmark: looked up on a NEW form first (brandcheck — none of the listing's three brand edits is spent on
+            # a look); found → ONE brand edit
+            from thrift_agent import brandcheck
+            looked_up = brandcheck.add(db, iid, brand, now)
     # then the item's own: the render every relist posts from, every site's record
     if title:
         posh["title"] = title
@@ -239,11 +252,13 @@ def adopt(s, db: DB, row, found: dict, now: datetime | None = None, say: bool = 
             f["brand"] = brand
         db.upsert_listing(iid, mp, fields_json=f)
     back = _relist_again(db, iid, site) if title else []
-    db.log(iid, "hand_edit_adopted", {"site": site, "found": found, "edits": made, "to": names, "relist_again": back})
+    db.log(iid, "hand_edit_adopted", {"site": site, "found": found, "edits": made, "to": names, "relist_again": back,
+                                      "poshmark_brand_looked_up": looked_up})
     if say:
         from thrift_agent import notify
-        notify.say(line(db, iid, site, found, names, back))
-    return {"item": iid, "site": site, "found": found, "edits": made, "to": names, "relist_again": back}
+        notify.say(line(db, iid, site, found, names, back, looked_up))
+    return {"item": iid, "site": site, "found": found, "edits": made, "to": names, "relist_again": back,
+            "poshmark_brand_looked_up": looked_up}
 
 
 def _relist_again(db: DB, iid: str, site: str) -> list[str]:
@@ -271,7 +286,7 @@ def _relist_again(db: DB, iid: str, site: str) -> list[str]:
     return out
 
 
-def line(db: DB, iid: str, site: str, found: dict, to: list[str], back: list[str]) -> str:
+def line(db: DB, iid: str, site: str, found: dict, to: list[str], back: list[str], looked_up: bool = False) -> str:
     from thrift_agent import crosslist
     parts = []
     if found.get("title"):
@@ -285,6 +300,9 @@ def line(db: DB, iid: str, site: str, found: dict, to: list[str], back: list[str
             f"{', '.join(parts)}. ")
     text += (f"Going to {where} (a site she changed herself is left as it is); " if to else "")
     text += "every relist keeps it."
+    if looked_up:
+        text += (f" Poshmark's brand: {found['brand']} is looked up in its list first (its brand edits are limited to "
+                 "three) — changed once found.")
     if back:
         text += f" Its relist on {', '.join(LABEL.get(m, m) for m in back)} goes ahead with it."
     return text
