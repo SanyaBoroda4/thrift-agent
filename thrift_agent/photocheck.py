@@ -156,7 +156,7 @@ async def bulk_reads(s: Settings, db: DB, ps: dict, sites: list[str], now: datet
 
 
 SHOP_KEYS = ("id", "slug", "url", "title", "price", "sold", "sku", "photos", "is_closed", "is_hidden", "is_draft",
-             "is_reserved", "closing")
+             "is_reserved", "closing", "brand", "description")    # 2026-11-27: her hand edits read from them too
 
 
 def save_shop(s: Settings, mp: str, bulk: dict, now: datetime) -> Path | None:
@@ -289,6 +289,16 @@ def apply(s: Settings, db: DB, row, live: dict) -> str:
     return note
 
 
+def _hand(s: Settings, db: DB, row, live: dict) -> None:
+    """Her hand edit of the title / brand / description on this listing — the item's own from now (handedits.py).
+    A failure there never stops the photo check."""
+    from thrift_agent import handedits
+    try:
+        handedits.seen(s, db, row, {k: v for k, v in live.items() if v is not None})
+    except Exception as e:  # noqa: BLE001
+        db.log(row["item_id"], "hand_edit_failed", {"site": row["marketplace"], "error": f"{type(e).__name__}: {e}"[:200]})
+
+
 def _price_read(row) -> float | None:
     try:
         value = row["price_live"]
@@ -353,6 +363,7 @@ async def run(s: Settings, db: DB, ps: dict, limit: int = PER_RUN) -> list[str]:
                           not_for_sale=status != "gone")        # her Not for Sale: down elsewhere too (a 404: not)
                     continue
                 _back(db, row, mp)                             # for sale: a first 'gone' reading forgotten
+                _hand(s, db, row, {k: live.get(k) for k in ("title", "description", "brand")})
                 done.append(apply(s, db, row, live))
                 continue
             poster = ps.get(mp)
@@ -376,6 +387,8 @@ async def run(s: Settings, db: DB, ps: dict, limit: int = PER_RUN) -> list[str]:
                         _gone(db, row, mp, f"its own data: closed on {crosslist.LABEL.get(mp, mp)} ({closing})", False)
                     continue                                 # hidden (by hand, or our own take-down): nothing to say
                 live = {"photos": rec.get("photos"), "price": rec.get("price")}
+                _hand(s, db, row, {"title": rec.get("title"), "brand": rec.get("brand")} if mp == "vinted"
+                      else {"description": rec.get("description")} if mp == "depop" else {})
             elif key and (mp in bulk or here in absent):
                 # WO56 §0.3: missing from the shop's data — never "gone" for that: its own data is read (below)
                 if here not in absent:

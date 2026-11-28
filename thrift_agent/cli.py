@@ -1614,6 +1614,31 @@ def delist(run: bool = typer.Option(False, "--run", help="do the pending take-do
         print(escape(line))
 
 
+@app.command("hand-edits")
+def hand_edits(scan: bool = typer.Option(False, "--scan", help="every listing whose title / brand / description on its "
+                                         "site isn't ours: her hand edits (nothing changed)"),
+               apply: bool = typer.Option(False, "--apply", help="those made the items' own: brought to the other "
+                                          "sites, kept on every relist, each said privately"),
+               item: str = typer.Option(None, "--item", help="only this item")) -> None:
+    """The owner's rule (2026-11-27): her hand edit of a listing's title, brand or description on any site is the
+    item's own. The photo check takes them by itself (settings `hand_edits.enabled`); this reads every live listing
+    now — Poshmark's public pages (one GET each), Vinted's and Depop's shop lists as the poster's last bulk read kept
+    them."""
+    from thrift_agent import handedits
+    if scan == apply:
+        raise typer.BadParameter("one of --scan, --apply")
+    s, db = settings(), _db()
+    found = [d for d in handedits.scan(s, db) if not item or d["item"] == item]
+    for d in found:
+        what = "; ".join(f"{k}: {str(v)[:90]!r}" for k, v in d["found"].items())
+        print(escape(f"{d['item']} {d['site']}: {what}"))
+        if apply:
+            done = handedits.adopt(s, db, db.listing(d["item"], d["site"]), d["found"])
+            print(escape(f"  → the item's own; edits on {', '.join(done.get('to') or []) or 'no other site'}"
+                         + (f"; relist again on {', '.join(done['relist_again'])}" if done.get("relist_again") else "")))
+    print(f"{len(found)} hand edit{'s' if len(found) != 1 else ''}" + (" taken" if apply else " found (nothing changed)"))
+
+
 @app.command("cover-fix")
 def cover_fix(items: list[str] = typer.Argument(..., help="the items whose live covers are fixed"),
               marketplace: list[str] = typer.Option(None, "--marketplace", help="poshmark | depop | vinted (repeat)"),

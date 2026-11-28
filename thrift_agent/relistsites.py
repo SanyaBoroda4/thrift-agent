@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 
+from thrift_agent import handedits
 from thrift_agent.db import DB, loads
 
 INTEREST = timedelta(days=3)
@@ -128,8 +129,9 @@ def posh_details(url: str) -> dict | None:
     return d or None
 
 
-def posh_look(d: dict | None, title: str, now: datetime) -> dict:
-    """What Poshmark's own page says of the listing (pure: `d` is `posh_details`' answer)."""
+def posh_look(d: dict | None, title: str | list[str], now: datetime) -> dict:
+    """What Poshmark's own page says of the listing (pure: `d` is `posh_details`' answer; `title`: ours — the item's,
+    and its earlier ones while an edit of ours brings her new one there, handedits.titles)."""
     from thrift_agent.postcheck import title_key
     if d is None:                                    # doubt relists (the owner, 2026-11-27): ours by our record
         return {"state": "live", "ours": None, "busy": [], "reserved": [], "interest": [],
@@ -142,8 +144,9 @@ def posh_look(d: dict | None, title: str, now: datetime) -> dict:
     reserved = status in ("reserved", "pending", "held", "sale_pending")
     if status != "available" and not reserved:
         return {"state": "other", "why": f"Poshmark shows it {status or 'in no state it names'}"}
-    out: dict = {"state": "live", "ours": title_key(d.get("title")) == title_key(title), "busy": [], "reserved": [],
-                 "interest": [], "unknown": []}
+    titles = [t for t in ([title] if isinstance(title, str) else title) if t]
+    out: dict = {"state": "live", "ours": any(title_key(d.get("title")) == title_key(t) for t in titles), "busy": [],
+                 "reserved": [], "interest": [], "unknown": []}
     if reserved:
         out["reserved"].append(f"Poshmark shows it {status}")
     if not out["ours"]:
@@ -178,7 +181,8 @@ class Poshmark(Adapter):
         return None
 
     async def look(self, s, db, poster, ctx, listing, title, now):
-        out = posh_look(await asyncio.to_thread(posh_details, listing["url"]), title, now)
+        out = posh_look(await asyncio.to_thread(posh_details, listing["url"]),
+                        [title, *handedits.titles(db, listing["item_id"])], now)
         if out.get("state") == "live" and hasattr(poster, "in_bundle"):
             held = await poster.in_bundle(ctx, listing["url"])        # True | False | None (unreadable)
             if held is None:
@@ -256,7 +260,8 @@ class Vinted(Adapter):
     name = "vinted"
 
     async def look(self, s, db, poster, ctx, listing, title, now):
-        return vinted_look(await poster.vinted_interest(listing["url"]), [title, _fields(listing).get("title")], now)
+        return vinted_look(await poster.vinted_interest(listing["url"]),
+                           [title, _fields(listing).get("title"), *handedits.titles(db, listing["item_id"])], now)
 
     async def practice(self, s, db, poster, ctx, listing, shots):
         if shots is not None:

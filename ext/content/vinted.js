@@ -123,6 +123,8 @@
     // WO56 §0.3: why a closed item closed (the wardrobe carries item_closing_action): a closed one that didn't close by
     // a sale is no sale (the Mac takes the other sites' listings down only for a sale)
     closing: x.item_closing_action != null && x.item_closing_action !== "" ? String(x.item_closing_action) : null,
+    // 2026-11-27: her hand edits are the item's own — the brand the listing shows (a string, or Vinted's object)
+    brand: typeof x.brand === "string" ? x.brand : (x.brand?.title ?? x.brand_title ?? null),
   });
 
   // WO56 §0.3: the wardrobe JSON read to its END. Until WO56 a fixed 5 pages of 96 (`page=` swapped by a pattern that

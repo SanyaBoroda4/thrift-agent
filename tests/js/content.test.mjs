@@ -1659,7 +1659,9 @@ test("Depop: the shop read in bulk from its products JSON with the page's token;
   p.d.cookie = "access_token=tok123";
   const asked = [];
   p.w.fetch = async (u, opts) => { asked.push([String(u), opts?.headers?.Authorization]); return { ok: true, status: 200,
-    json: async () => ({ objects: [{ id: 7, slug: "example-shirt-24cb", price: { priceAmount: "40.0" }, pictures: [{}, {}], sold: false }],
+    json: async () => ({ objects: [{ id: 7, slug: "example-shirt-24cb", price: { priceAmount: "40.0" }, pictures: [{}, {}], sold: false },
+                                   { id: 8, slug: "example-skirt-91aa", price: { priceAmount: "25.0" }, pictures: [{}],
+                                     sold: false, description: "Example Skirt\n\nA skirt.\n\n#skirt" }],
                           meta: { end: true } }) }; };
   await p.w.Thrift.run({ job: { job_id: "d-bulk", site: "depop", mode: "find", shop: "exampleshopname", all: true },
                          selectors: SELECTORS, photos: [], pace: "fast" });
@@ -1670,7 +1672,11 @@ test("Depop: the shop read in bulk from its products JSON with the page's token;
   assert.ok(asked[0][0].startsWith("https://webapi.depop.com/api/v1/shop/products/?") && asked[0][1] === "Bearer tok123",
             asked);
   assert.deepEqual(r.listings, [{ id: "7", slug: "example-shirt-24cb", price: "40.0", sold: false, photos: 2,
-                                  url: "https://www.depop.com/products/example-shirt-24cb/" }]);
+                                  url: "https://www.depop.com/products/example-shirt-24cb/" },
+                                // 2026-11-27: the description its JSON gives (her hand edits are the item's own)
+                                { id: "8", slug: "example-skirt-91aa", price: "25.0", sold: false, photos: 1,
+                                  description: "Example Skirt\n\nA skirt.\n\n#skirt",
+                                  url: "https://www.depop.com/products/example-skirt-91aa/" }]);
 });
 
 // ---------------------------------------------------------------- WO56 §0.3: a whole shop; a missing listing's own data

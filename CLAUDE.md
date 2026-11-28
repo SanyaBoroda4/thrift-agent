@@ -97,6 +97,22 @@ official API with no browser, LIVE since 2026-11-11** (the section "eBay — the
   no style tags on any site; the cover is the FRONT of the whole item; a set goes under its bottom; no trademark that
   isn't the item's own.
 - **Her hand edits are never undone** (price, title, brand changed on a site: recorded, left as they are).
+- **Her hand edit is the item's truth** (the owner, 2026-11-27: "when she edits a listing's title, brand or
+  description by hand on any site, her version becomes the item's truth. Bring it to the other sites, and keep it on
+  every relist. Tell me in the private chat each time"; `thrift_agent/handedits.py`, settings `hand_edits.enabled`,
+  `tests/test_hand_edits.py`): the photo check's readings (Poshmark's public JSON: title, description, brand; Vinted's
+  wardrobe: title, brand; Depop's products JSON: the description, its first line the title; eBay's read has no title)
+  against every value of ours (now, and before — `items.hand_edits` {kind: {value, site, at, was}}: a site still
+  showing an old one of ours is an edit of ours not landed, never hers; nothing while a text / brand edit of ours is
+  under way there; a brand that is one of our names or a site's longer form of it — "lululemon athletica", "Frame
+  Denim", "MONAT GLOBAL", picked by our brand rule — is ours; an EMPTY brand is a site's fallback, never hers). Hers →
+  ONE text / brand edit on each other live site (each carrying what that site shows now: one she changed there too is
+  left as it is), the item's own (`owner_title` / `owner_brand`, the Poshmark render every relist posts from, every
+  site's fields), a WO71 relist left "not ours" for her title put back in line (the looks take her title and our
+  earlier ones, `handedits.titles`), ONE private "✍️ <name>: her own edit on Poshmark is now the item's — …".
+  `thrift hand-edits --scan | --apply [--item <id>]`. The first scan (2026-11-27, 94 Poshmark listings + Vinted's
+  titles): the silk pants (title, brand SKIMS), three titles (two Poshmark, one Vinted) and one description line —
+  and the three brand forms above, now ours.
 
 ## Working on the Mac (over SSH) and the live sites
 - Find the Mac with `tailscale status` and SSH to its Tailscale address with `-o HostKeyAlias=192.168.x.x`; fallback

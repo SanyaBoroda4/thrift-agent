@@ -319,6 +319,8 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
     return { id: p.id != null ? String(p.id) : null, slug,
              price: price != null && typeof price !== "object" ? String(price) : null,
              sold: !!(p.sold || p.isSold || p.status === "SOLD"), photos: pics,
+             // 2026-11-27: her hand edits are the item's own — the description (its first line is the title)
+             ...(typeof p.description === "string" ? { description: p.description } : {}),
              url: slug ? `${location.origin}/products/${slug}/` : null };
   };
   async function shopAll(job) {
