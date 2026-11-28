@@ -557,7 +557,24 @@ def bundle_items(page: dict, drawn: set, count: int) -> set | None:
     for ids_ in (page.get("in_bundle") or set(), page.get("ids") or set()):
         if len(ids_) == count and drawn <= ids_:
             return set(ids_)
+    # live 2026-11-27: 15 bundles drawn with no listing whose own page lists none either — its item sold or taken
+    # away: no listing of hers left in it. Only when the bundle's part is on the page and holds no listing of anyone
+    if not drawn and not page.get("ids") and page.get("part") and page.get("part_listings") == 0:
+        return set()
     return None
+
+
+def _listing_objects(obj, depth: int = 0) -> int:
+    """How many listing objects (a dict with a 24-hex "id") are anywhere inside `obj`."""
+    if depth > 12:
+        return 0
+    if isinstance(obj, dict):
+        lid = obj.get("id")
+        own = 1 if isinstance(lid, str) and re.fullmatch(r"[0-9a-f]{24}", lid) else 0
+        return own + sum(_listing_objects(v, depth + 1) for v in obj.values())
+    if isinstance(obj, list):
+        return sum(_listing_objects(v, depth + 1) for v in obj)
+    return 0
 
 
 def _found(obj, key: str, depth: int = 0):
@@ -1963,7 +1980,7 @@ class PoshmarkPoster(Poster):
             await page.close()
         found = bundles_of([r[:3] for r in raw])
         report: list[dict] = []
-        whole: list[tuple[set, int]] = []
+        whole: list[tuple] = []                   # (its listing ids, its count[, read on its own page])
         for ids_, n, keys in found:
             if n <= len(ids_):
                 whole.append((ids_, n))
@@ -1975,10 +1992,12 @@ class PoshmarkPoster(Poster):
             took = bundle_items(got, ids_, n)
             report.append({"count": n, "drawn": len(ids_), "found": len(got.get("ids") or ()),
                            "in_bundle_part": len(got.get("in_bundle") or ()), "taken": took is not None,
+                           "empty": took == set(), "part": got.get("part"), "part_keys": got.get("part_keys"),
+                           "part_listings": got.get("part_listings"),
                            "where": got.get("where"), "http": got.get("http"), "error": got.get("error")})
-            whole.append((took if took is not None else ids_, n))
-        ids = set().union(*(ids_ for ids_, _n in whole)) if whole else set()
-        unresolved = sum(1 for ids_, n in whole if n > len(ids_))
+            whole.append((took if took is not None else ids_, n, took is not None))
+        ids = set().union(*(w[0] for w in whole)) if whole else set()
+        unresolved = sum(1 for w in whole if len(w) == 3 and not w[2])
         return {"ids": ids, "bundles": len(found), "complete": ended() and unresolved == 0, "ended": ended(),
                 "first": first, "stories": len(raw), "with_id": sum(1 for r in raw if r[0] is not None),
                 "short": len(report), "unresolved": unresolved, "pages": report[:20],
@@ -2030,8 +2049,11 @@ class PoshmarkPoster(Poster):
                 return {"error": f"answered {resp.status if resp else 'nothing'}", "http": resp.status if resp else None}
             if "/login" in page.url:
                 raise AccountBlocked("Poshmark's bundle page asks for a sign-in", page="login")
+            part = None
             try:
-                walk(parse_state(await page.content()), "state")
+                state = parse_state(await page.content())
+                walk(state, "state")
+                part = (state.get("$_bundle") or {}).get("bundle") if isinstance(state.get("$_bundle"), dict) else None
             except ValueError:
                 pass
             await asyncio.gather(*pending, return_exceptions=True)
@@ -2040,7 +2062,11 @@ class PoshmarkPoster(Poster):
         where = sorted({re.sub(r"\[\]", "", p.split(".data")[0])[:60] for paths in found.values() for p in paths})[:6]
         return {"ids": set(found), "in_bundle": {lid for lid, paths in found.items()
                                                  if any("bundle" in p.lower() for p in paths)},
-                "where": where, "http": resp.status}
+                "where": where, "http": resp.status,
+                # the bundle's own part of the page (live: `$_bundle.bundle`): there, and how many listing objects
+                # of ANYONE it holds — an empty bundle is one whose part is there and lists none
+                "part": isinstance(part, dict) and bool(part), "part_keys": sorted(part)[:30] if isinstance(part, dict)
+                else None, "part_listings": _listing_objects(part) if isinstance(part, dict) else None}
 
     async def in_bundle(self, ctx: BrowserContext, url: str) -> bool | None:
         """WO71: does a buyer's bundle hold this listing? True / False — None when that can't be told (the page

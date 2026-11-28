@@ -278,3 +278,19 @@ def test_bundle_items_takes_only_exactly_the_bundles_items():
     assert bundle_items({"ids": {ONE, TWO, FIVE, SIX}, "in_bundle": set()}, {TWO}, 3) is None
     assert bundle_items({"ids": {TWO, FIVE}, "in_bundle": set()}, {TWO}, 3) is None
     assert bundle_items({"error": "answered 404"}, {TWO}, 3) is None
+
+
+@pytest.mark.parametrize("page,empty", [
+    ({"$_bundle": {"bundle": {"id": "b4", "posts": [], "status": "<str>"}}}, True),        # its part, no listing
+    ({"$_bundle": {"bundle": {"posts": [{"id": FIVE, "title": "x"}]}}}, False),            # a listing of no one known
+    ({"$_bundle": {"bundle": {}}}, False),                                                    # no part to read
+    ({"$_closet": {}}, False),                                                                # not a bundle page
+])
+def test_a_bundle_whose_own_page_lists_nothing_holds_none_of_her_listings(chrome, posh, page, empty):  # noqa: F811
+    """Live 2026-11-27: 15 bundles drawn with no listing whose own page lists none either (its item sold or taken
+    away) — empty only when the bundle's part is on the page and holds no listing of anyone."""
+    site = BundlesSite(later=[story("b3", THREE), {**story("b4"), "content": {"type": "post", "count": 1, "data": []}}],
+                       bundle_pages={"b4": page})
+    got = run(chrome, site, lambda ctx: posh.bundled_listings(ctx))
+    assert got["complete"] is empty and got["pages"][0]["empty"] is empty
+    assert got["ids"] == {ONE, TWO, THREE}
