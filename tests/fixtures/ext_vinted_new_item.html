@@ -103,27 +103,55 @@ function cell(title, id, role, body) {
   li.appendChild(d);
   return [li, d];
 }
+function chooseLeaf(name) {
+  const box = document.getElementById("catalog-content");
+  document.getElementById("category").value = name;
+  box.innerHTML = "";
+  document.getElementById("details").classList.remove("hidden-until-category");
+  if (F.packageLag) { document.getElementById("package_size").innerHTML = ""; setTimeout(packages, F.packageLag); }
+  else packages();
+}
+// Live 2026-11-28 10:04 AM (the Club Monaco sweater): Vinted's "Suggested" group above the tree —
+// div#catalog-suggestion-<id>[role=radio], the leaf's path below its title — already CHECKED, the field reading the
+// leaf; and a click on a top-level branch left the tree where it was. window.__FIXTURE.suggested: [[name, id, path]];
+// F.suggestedChecked: the first one chosen by Vinted before we came; F.treeStuck: the branches don't open.
+function suggestions(box) {
+  if (!F.suggested) return;
+  const label = document.createElement("div");
+  label.id = "catalog-suggestions-label";
+  label.textContent = "Suggested";
+  const group = document.createElement("div");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-labelledby", "catalog-suggestions-label");
+  const ul = document.createElement("ul");
+  F.suggested.forEach(([name, id, path], i) => {
+    const [li, d] = cell(name, "catalog-suggestion-" + id, "radio", path);
+    if (F.suggestedChecked && i === 0) d.setAttribute("aria-checked", "true");
+    d.addEventListener("click", () => { window.__suggestionClicks = (window.__suggestionClicks || 0) + 1; chooseLeaf(name); });
+    ul.appendChild(li);
+  });
+  group.appendChild(ul);
+  box.insertBefore(group, box.querySelector("ul"));
+  box.insertBefore(label, group);
+}
 function level(node) {
   const box = document.getElementById("catalog-content");
   box.innerHTML = '<input placeholder="Find a category"><ul data-testid="category-list"></ul>';
   const ul = box.querySelector("ul");
+  if (node === TREE) suggestions(box);
   for (const [name, sub] of Object.entries(node)) {
     const leaf = typeof sub === "number";
     const id = leaf ? "catalog-" + sub : (IDS[name] ? "catalog-" + IDS[name] : undefined);
     const [li, d] = cell(name, id, leaf ? "radio" : "button");
     d.addEventListener("click", () => {
-      if (leaf) {
-        document.getElementById("category").value = name;
-        box.innerHTML = "";
-        document.getElementById("details").classList.remove("hidden-until-category");
-        if (F.packageLag) { document.getElementById("package_size").innerHTML = ""; setTimeout(packages, F.packageLag); }
-        else packages();
-      } else {
-        level(sub);
-      }
+      if (leaf) chooseLeaf(name);
+      else if (!(F.treeStuck && node === TREE)) level(sub);
     });
     ul.appendChild(li);
   }
+}
+if (F.suggested && F.suggestedChecked) {                  // Vinted chose the first suggestion before we came
+  setTimeout(() => chooseLeaf(F.suggested[0][0]), 0);
 }
 document.getElementById("category").addEventListener("click", () => level(TREE));
 // live 2026-10-20: Vinted's Recommended package size comes from its server a moment after the price

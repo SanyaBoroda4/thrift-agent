@@ -250,7 +250,9 @@ edit_photos, edit_save, delete_*, listing_*; UNVERIFIED: captcha, mark_sold (Dep
   and QR code …" (`shipping.provider_text`; still no "Other"); **a Kids category needs its Gender** (1:09 AM: "Please
   select a gender"): `div[role=radiogroup][aria-labelledby=gender-label]`, buttons Boys / Girls / Unisex
   (aria-pressed) — `DepopFields.gender` (`catalogs.depop.kids_gender`: Boys / Girls when the reading is sure or hers,
-  else Unisex — eBay's rule), pressed once, read back (`seen.gender`), expected only where the form shows it.
+  else Unisex — eBay's rule), pressed once, read back (`seen.gender`), expected only where the form shows it — the
+  job carries it (`fields.gender`; live 2026-11-28 10:05 AM it didn't: the page pressed "Unisex", the read-back
+  wanted the Zara top's "Girls", its relist stopped).
 **Vinted** (verified: photos, title, description, price, category, brand, empty_brand, size, condition, color,
 material, package, submit, after_publish, listed_later, never_click, hide, wardrobe, shop_links, edit_photos,
 edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listing_title / price / photos, confirm):
@@ -273,7 +275,10 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   Sweaters and sweatshirts …)"): `vinted.js walkCategory` — each branch by our path's name, else its recorded new name
   (selectors.json `category.renamed`), else the model's reading of the new wording (WO52 §2: the row only when it IS
   our branch reworded); the leaf still by its id, and a leaf clicked by its id reads back as ours whatever Vinted
-  calls it now (`st.leafById`). The catalog's paths keep the old names until a refresh.
+  calls it now (`st.leafById`). The catalog's paths keep the old names until a refresh. **Our leaf in Vinted's
+  "Suggested" group** (live 2026-11-28 10:04 AM, the Club Monaco sweater's relist refused "no 'Clothing'"):
+  `div#catalog-suggestion-<id>[role=radio]` — taken by its id like the tree's (selectors.json `category.leaf`); a
+  leaf already chosen (`aria-checked=true`, Vinted pre-picks it) is never clicked again and the tree isn't walked.
 **Blocks** seen: Depop's login page and 403 "Forbidden - Depop" in a driven browser; Vinted logged-out
 `[data-testid=header--login-button]` — why Depop / Vinted go through the extension. Chromium: `captureVisibleTab` needs
 `<all_urls>` or `activeTab`.

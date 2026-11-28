@@ -110,8 +110,10 @@
           "input#category"
         ],
         "leaf": [
-          "[id='catalog-{id}']"
+          "[id='catalog-{id}']",
+          "[id='catalog-suggestion-{id}']"
         ],
+        "leaf_seen": "2026-11-28 10:04 AM (live, the Club Monaco sweater's relist): Vinted's 'Suggested' group above the tree — div#catalog-suggestion-529[role=radio][aria-checked=true] 'Knitted sweaters', its path 'Women > Clothing > Sweaters and sweatshirts > Sweaters' below the title — already chosen, the field reading 'Knitted sweaters'",
         "renamed": {
           "Jumpers & sweaters": "Sweaters and sweatshirts"
         },

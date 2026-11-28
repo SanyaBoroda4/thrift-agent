@@ -2583,6 +2583,42 @@ test("Vinted 2026-11-27: a branch renamed with no record — the model's reading
   assert.deepEqual(r.seen.category, [SWEATER_JOB.fields.category_path]);  // clicked by its id: ours
 });
 
+// Live 2026-11-28 10:04 AM (the Club Monaco sweater's relist): Vinted's "Suggested" group above the tree held our leaf
+// (#catalog-suggestion-529), already chosen, the field reading it — and the walk from the top lost its way: "category:
+// no 'Clothing' (offered: Women, Men, Kids, …)"; the old listing had been deleted, the sweater stayed off Vinted.
+const SUGGESTED = [["Knitted sweaters", 529, "Women > Clothing > Sweaters and sweatshirts > Sweaters"],
+                   ["Crew neck sweaters", 1813, "Men > Clothing > Sweaters & sweatshirts"]];
+
+test("Vinted 2026-11-28: our leaf suggested and already chosen is kept — never clicked again, the tree never walked", async () => {
+  const p = page("vinted", undefined, undefined, { sweaters: "Sweaters and sweatshirts", suggested: SUGGESTED,
+                                                   suggestedChecked: true, treeStuck: true });
+  await run(p, SWEATER_JOB);
+  const r = plain(p.last());
+  assert.equal(r.event, "result", JSON.stringify(r));
+  assert.equal(p.d.getElementById("category").value, "Knitted sweaters");
+  assert.deepEqual(r.seen.category, [SWEATER_JOB.fields.category_path]);   // our leaf by its id: ours
+  assert.equal(p.w.__suggestionClicks || 0, 0);
+});
+
+test("Vinted 2026-11-28: our leaf suggested and not chosen yet is clicked once there", async () => {
+  const p = page("vinted", undefined, undefined, { sweaters: "Sweaters and sweatshirts", suggested: SUGGESTED,
+                                                   treeStuck: true });
+  await run(p, SWEATER_JOB);
+  const r = plain(p.last());
+  assert.equal(r.event, "result", JSON.stringify(r));
+  assert.equal(p.d.getElementById("category").value, "Knitted sweaters");
+  assert.equal(p.w.__suggestionClicks, 1);
+});
+
+test("Vinted 2026-11-28: another leaf suggested — ours is walked to in the tree as before, the suggestion untouched", async () => {
+  const p = page("vinted", undefined, undefined, { sweaters: "Sweaters and sweatshirts", suggested: [SUGGESTED[1]] });
+  await run(p, SWEATER_JOB);
+  const r = plain(p.last());
+  assert.equal(r.event, "result", JSON.stringify(r));
+  assert.equal(p.d.getElementById("category").value, "Knitted sweaters");
+  assert.equal(p.w.__suggestionClicks || 0, 0);
+});
+
 test("Vinted 2026-11-27: the old branch name still walks as before (nothing asked)", async () => {
   const p = page("vinted");
   const asked = fakeModel(p, () => "none");

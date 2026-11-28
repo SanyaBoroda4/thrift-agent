@@ -68,9 +68,12 @@
     const renamed = S().category.renamed || {};
     st.leafById = null;
     for (let k = 0; ; k++) {
-      const leaf = T.$(leafSel);
-      if (leaf && T.visible(leaf)) {
-        await T.click(leaf);
+      // our leaf by its id — in the tree, or in Vinted's "Suggested" group above it (#catalog-suggestion-<id>: live
+      // 2026-11-28 10:04 AM the Club Monaco sweater's leaf was suggested AND already chosen there; the walk from the
+      // top then lost its way and the sweater's relist was refused). A leaf already chosen is never clicked again.
+      const leaf = T.$$(leafSel).find(T.visible);
+      if (leaf) {
+        if (leaf.getAttribute("aria-checked") !== "true") await T.click(leaf);
         st.leafById = true;
         break;
       }
