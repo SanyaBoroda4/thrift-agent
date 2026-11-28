@@ -66,6 +66,7 @@ INFRA_RE = re.compile(
     r"Browser closed|Connection closed|Execution context was destroyed|Illegal invocation|"
     r"\b(?:TypeError|ReferenceError|RangeError|SyntaxError|EvalError)\b|is not a function|Cannot read propert|"
     r"is not defined|didn't take the job|extension (?:isn't|is not|away|disconnected)|bridge|"
+    r"another (?:depop|vinted) job is running|ended as not taken|never took the job|"
     r"the page doesn't answer|Receiving end does not exist|Could not establish connection|the form wasn't done in|"
     r"no answer in \d+|net::ERR_|ConnectError|ConnectTimeout|ReadTimeout|Network is unreachable|ECONNRESET|"
     r"the browser (?:closed|couldn't)", re.I)

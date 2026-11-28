@@ -122,6 +122,9 @@ def test_it_is_never_quit_with_work_waiting_under_her_hands_or_with_a_page_waiti
         job = b.submit("vinted", "publish", {"fields": {}})
         b.queue.clear()
         job.handed = time.monotonic()
+        # a job in hand that the extension speaks of (2026-11-28: one that says nothing in 3 min is ended "not taken"
+        # — a frozen extension, tests/test_frozen_extension.py — and an idle Chrome may then quit)
+        b._event({"job_id": job.id, "event": "progress", "what": "tab opened"})
     elif keep == "owner":
         b._pinged({"type": "ping", "using": True, "tabs": 3, "windows": 2})
         assert b.ext_tabs == 3 and b.ext_windows == 2

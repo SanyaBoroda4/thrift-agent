@@ -530,12 +530,14 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
                   now: datetime | None = None) -> bool:
     """The site's next relist step (see the module), by its worker. True when it worked on one."""
     from thrift_agent import relistsites
-    from thrift_agent.post.base import AccountBlocked
+    from thrift_agent.post.base import AccountBlocked, NotStarted
     now = now or _now()
     if follow(s, db, site):
         return True
     if not on(s, now) or ready(s, db, site) is not None:
         return False
+    if (until := _t((_site_waits(db)).get(site))) is not None and until > now:
+        return False                                   # its extension refused a job a moment ago: the site waits
     brake = guard(s, db, now)
     flight = _in_flight(db, site)
     adapter = relistsites.ADAPTERS[site]
@@ -559,6 +561,9 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
             seen = await adapter.look(s, db, poster, ctx, listing, title, now)
         except AccountBlocked:
             raise
+        except NotStarted as e:                         # Alex, 2026-11-28 (b): the site's tool was busy, not the buyer
+            _site_wait(s, db, row, f"its look never started: {e}", now)
+            return True
         except Exception as e:  # noqa: BLE001 — the owner, 2026-11-27: doubt relists — the listing is OURS by our
             # own record of its address; its delete reads the site again and proves it gone before a new one goes up
             seen = {"state": "live", "ours": None, "busy": [], "reserved": [], "interest": [],
@@ -645,6 +650,9 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
             got = await adapter.delete(s, db, poster, ctx, listing, record, shots)
         except AccountBlocked:
             raise
+        except NotStarted as e:                         # Alex, 2026-11-28 (b): refused before it began — nothing pressed,
+            _site_wait(s, db, row, f"its delete never started: {e}", now)     # no relist failure: the site waits
+            return True
         except Exception as e:  # noqa: BLE001
             got = {"gone": False, "error": f"{type(e).__name__}: {e}"}
         if got.get("sold"):
@@ -670,6 +678,26 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
         _requeue(s, db, row, now)
         return True
     return False
+
+
+SITE_WAIT = "relist_site_wait"               # kv {site: until} — a site whose extension refused a job a moment ago
+BUSY_WAIT = timedelta(minutes=10)
+
+
+def _site_waits(db: DB) -> dict:
+    data = loads(db.kv_get(SITE_WAIT)) or {}
+    return data if isinstance(data, dict) else {}
+
+
+def _site_wait(s: Settings | None, db: DB, row, why: str, now: datetime) -> None:
+    """Alex, 2026-11-28, option (b): a look or a delete the extension refused before it began (another job of that
+    site in hand) or never took — nothing was opened, nothing pressed: no relist failure, no press recorded (a press
+    of an earlier turn stays as it was), and the whole site waits BUSY_WAIT before its next relist step."""
+    with db.tx():
+        data = _site_waits(db)
+        data[row["marketplace"]] = _iso(now + BUSY_WAIT)
+        db.kv_set(SITE_WAIT, json.dumps(data))
+    db.log(row["item_id"], "relist_waited", {"site": row["marketplace"], "cycle": row["cycle"], "why": why[:300]})
 
 
 def _sold(db: DB, iid: str) -> bool:
@@ -867,6 +895,8 @@ def resume(db: DB, by: str, now: datetime | None = None) -> dict | None:
         was = paused(db)
         db.kv_set(BRAKE, json.dumps({"paused_at": None, "why": None, "resumed_at": _iso(now), "by": by,
                                      "last": (was or {}).get("why")}))
+        db.kv_set(FAILS, "[]")                         # the failures before no longer count — a listing among them
+        db.kv_set(SITE_WAIT, "{}")                     # that fails again is noted again; no site waits
     db.log(None, "relist_resumed", {"by": by, "was": (was or {}).get("why")})
     return was
 

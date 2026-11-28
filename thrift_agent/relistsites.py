@@ -272,7 +272,7 @@ class Vinted(Adapter):
         return {"ok": ok, "why": why, "window": out.get("window") or {}, "shot": out.get("shot")}
 
     async def delete(self, s, db, poster, ctx, listing, record, shots):
-        from thrift_agent.post.base import PosterError
+        from thrift_agent.post.base import NotStarted, PosterError
         text = confirm_button(record.get("window"))
         if not text:
             return {"gone": False, "dialog_differs": True, "error": "no recorded delete button"}
@@ -280,6 +280,8 @@ class Vinted(Adapter):
             poster.shot = shots / f"{listing['item_id']}-vinted-{datetime.now():%Y%m%d-%H%M%S}-relist-delete.png"
         try:
             return {"gone": bool(await poster.vinted_delete(listing["url"], text))}
+        except NotStarted:
+            raise                                            # never started: the cycle's site waits (no failure)
         except PosterError as e:
             differs = "dialog has no" in str(e) or "no confirm text" in str(e)
             return {"gone": False, "dialog_differs": differs, "error": str(e)[:300]}

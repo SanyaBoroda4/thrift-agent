@@ -111,8 +111,15 @@ async def takedowns(site: str, poster, db: DB, ctx, sites: list[str] | None = No
     """The site's take-downs before its next listing (WO33 Part D): the API asked for every poster site at once, at
     most every `sales.TASKS_EVERY` (WO35: each worker had asked on each idle turn — three workers every 20 s, ~5,600
     calls on 2026-10-09 — and the API's log hit its 0.1 GB daily cap), then one done."""
-    sales.fetch_tasks(db, sites or [site])
-    return await sales.run_takedown(site, poster, db, ctx, ready=delist_ready, shots=shots)
+    sales.fetch_tasks(db, sites or [site], force=sales.take_first(db))   # after a Chrome restart: asked at once
+    if await sales.run_takedown(site, poster, db, ctx, ready=delist_ready, shots=shots):
+        return True
+    if sales.first_waits(db, site):
+        # Alex, 2026-11-28: after a restart of the Thrift Chrome a sale's take-downs go first — one the extension
+        # refused a moment ago is tried again before anything else runs on this site (sales.FIRST_FOR at most)
+        await asyncio.sleep(5)
+        return True
+    return False
 
 
 async def relist_turn(s: Settings, db: DB, site: str, poster, ctx) -> bool:
@@ -1169,7 +1176,8 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
                     except Exception as e:  # noqa: BLE001 — each site's turn asks it again before any delete
                         db.log(None, "relist_brake_failed", f"{type(e).__name__}: {e}"[:200])
                     relistcycle.announce(s, db)               # WO71: the day's ONE "♻️ Fresh listings" line
-            if not dry and photocheck.due(db) and not runner._paused(db) and not quiet_hold(s, db):   # WO45 §6, WO54
+            if (not dry and photocheck.due(db) and not runner._paused(db) and not quiet_hold(s, db)   # WO45 §6, WO54
+                    and not any(sales.first_waits(db, mp) for mp in cross)):    # 2026-11-28: a sale's take-downs first
                 await photocheck.run(s, db, ps)
             if (not dry and isinstance(ps.get("poshmark"), runner.PoshmarkPoster)   # WO53 §7: the closet vs our records
                     and not quiet_hold(s, db)):                                    # WO54 §3: not from 8:20

@@ -469,12 +469,56 @@ def report(db: DB, task_id: str, result: str, error: str | None = None, evidence
     call(db, f"/tasks/{task_id}", {"result": result, "error": error, "evidence": evidence, "manual": manual})
 
 
+FIRST = "takedowns_first"              # kv {"at", "why", "asked"}: the Thrift Chrome was restarted — a sale's take-downs
+FIRST_FOR = 900                        # first, for this long at most (Alex, 2026-11-28)
+NOT_STARTED_WAIT = 60                  # a take-down the extension never started: tried again this soon, no attempt spent
+_NOT_BEFORE: dict[str, float] = {}     # task id → monotonic time (this poster process)
+
+
+def takedowns_first(db: DB, why: str) -> None:
+    """The Thrift Chrome was restarted (frozen, or its extension missing): the pending take-downs are asked for at
+    once (GET /tasks, `take_first`) and go before anything else on their site (`first_waits`) — a sold item never
+    waits behind a form check or a photo check (live 2026-11-28: the sold Mary Janes stayed up on Depop and Vinted
+    for an hour behind a frozen Chrome)."""
+    db.kv_set(FIRST, json.dumps({"at": now(), "why": str(why)[:200], "asked": False}))
+    _NOT_BEFORE.clear()                                # the new Chrome: every waiting take-down may go now
+    db.log(None, "takedowns_first", {"why": str(why)[:200]})
+
+
+def _first(db: DB) -> dict | None:
+    data = loads(db.kv_get(FIRST)) if db.kv_get(FIRST) else None
+    if not isinstance(data, dict) or not data.get("at"):
+        return None
+    try:
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(data["at"])).total_seconds()
+    except (TypeError, ValueError):
+        return None
+    return data if age < FIRST_FOR else None
+
+
+def take_first(db: DB) -> bool:
+    """True once after a restart: GET /tasks is asked at once, not after TASKS_EVERY."""
+    data = _first(db)
+    if data is None or data.get("asked"):
+        return False
+    db.kv_set(FIRST, json.dumps({**data, "asked": True}))
+    return True
+
+
+def first_waits(db: DB, site: str) -> bool:
+    """Right after a restart of the Thrift Chrome, a take-down of this site still to do (one the extension refused
+    a moment ago, waiting NOT_STARTED_WAIT): nothing else runs on the site meanwhile."""
+    return _first(db) is not None and bool(pending(db, site))
+
+
 async def run_takedown(site: str, poster, db: DB, ctx, ready=None, shots: Path | None = None) -> bool:
     """One pending take-down of this site, before any new listing (the site's worker): the item's queued rows skipped,
     the reversible action, the listing marked delisted, the result to the API. `ready(site, poster)` → None when the
     site's control is recorded, else why not — then nothing is tried and the owner is asked to do it by hand. True
-    when one was handled."""
-    rows = pending(db, site)
+    when one was handled. A take-down the extension never started (NotStarted: another job in hand there, never
+    taken) spends no attempt — the API's three are for real tries — and is tried again NOT_STARTED_WAIT later."""
+    clock = time.monotonic()
+    rows = [r for r in pending(db, site) if _NOT_BEFORE.get(r["id"], 0.0) <= clock]
     if not rows:
         return False
     t = rows[0]
@@ -485,7 +529,7 @@ async def run_takedown(site: str, poster, db: DB, ctx, ready=None, shots: Path |
         report(db, t["id"], "failed", error=f"not done automatically: {why}", manual=True)
         return True
     from thrift_agent import crosslist
-    from thrift_agent.post.base import AccountBlocked
+    from thrift_agent.post.base import AccountBlocked, NotStarted
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     if shots is not None:
         shots.mkdir(parents=True, exist_ok=True)
@@ -495,11 +539,20 @@ async def run_takedown(site: str, poster, db: DB, ctx, ready=None, shots: Path |
         else:
             if shots is not None:                   # the job's pictures next to the poster's evidence (WO40)
                 poster.shot = shots / f"{iid}-{site}-{stamp}-takedown.png"
-            ok = await poster.delist(url)
+            poster.takedown_job = True              # 2026-11-28: a sale's job — the bridge hands it first
+            try:
+                ok = await poster.delist(url)
+            finally:
+                poster.takedown_job = False
     except AccountBlocked as e:                 # a login / CAPTCHA / block page: the site stops (WO56: a human step's
         crosslist.block(db, site, str(e), e.page, getattr(e, "shot", None))   # one private message); the take-down
         #                                         waits — not an attempt
         db.conn.execute("UPDATE takedowns SET status=?, error=? WHERE id=?", (WAITING, str(e)[:300], t["id"]))
+        return True
+    except NotStarted as e:                     # never started there: nothing opened — no attempt, tried again soon
+        _NOT_BEFORE[t["id"]] = time.monotonic() + NOT_STARTED_WAIT
+        db.conn.execute("UPDATE takedowns SET error=? WHERE id=?", (f"not started: {e}"[:300], t["id"]))
+        db.log(iid, "takedown_not_started", {"site": site, "why": str(e)[:200]})
         return True
     except Exception as e:  # noqa: BLE001 — a take-down never stops the worker; tried again (3 attempts in all)
         report(db, t["id"], "failed", error=f"{type(e).__name__}: {e}"[:300])

@@ -37,8 +37,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from thrift_agent import brands, bridge as bridge_mod, heal
-from thrift_agent.post.base import (AccountBlocked, Mode, Outcome, Poster, PosterError, _joined, _norm, _shows_price,
-                                    compare)
+from thrift_agent.post.base import (AccountBlocked, Mode, NotStarted, Outcome, Poster, PosterError, _joined, _norm,
+                                    _shows_price, compare)
 from thrift_agent.post.cross import Chosen
 from thrift_agent.schema import Render
 
@@ -278,6 +278,12 @@ def refusal_text(message) -> str:
     if m.startswith("refused: "):
         return m[len("refused: "):]
     return f"it kept the sell form ({m})" if m else "it kept the sell form"
+
+
+def not_started(ev: dict) -> bool:
+    """An error event that says the job never started (pure): the extension refused it before it began — another job
+    of that site in hand ("busy") — or the bridge ended it as not taken (it said nothing in 3 minutes)."""
+    return ev.get("stage") in ("busy", "not_taken")
 
 
 class ExtensionPoster(Poster):
@@ -742,12 +748,18 @@ class ExtensionPoster(Poster):
                                                "listing_url": None, **payload}, shot=shot)
         self._last_job = job                      # WO56: a stop page's screenshot for the human step (`_stop`)
         try:
-            return await self._await(job, ("result", "error"), time.monotonic() + timeout)
+            ev = await self._await(job, ("result", "error"), time.monotonic() + timeout)
         except TimeoutError:
+            if getattr(job, "heard", None) is None:  # never a word from the extension: nothing was opened (Alex, 11-28)
+                raise NotStarted(f"{self.site} {mode}: the extension never took the job in {timeout / 60:.1f} min "
+                                 "(nothing was opened)") from None
             raise PosterError(f"{self.site} {mode}: no answer from the extension in {timeout / 60:.1f} min") from None
         finally:
             if not job.done:
                 bridge.drop(job)
+        if ev.get("event") == "error" and not_started(ev):
+            raise NotStarted(f"{self.site} {mode}: {ev.get('message')}")
+        return ev
 
     # ---- WO37: a live listing's cover fixed on its edit page (the owner, 2026-10-12)
 
@@ -1589,8 +1601,9 @@ class ExtensionPoster(Poster):
         address = self.listing_address(url)
         if address is None:
             raise PosterError(f"not a {self.name} listing address: {url!r}")
+        first = {"takedown": True} if getattr(self, "takedown_job", False) else {}   # a sale's: handed first (bridge)
         if self.name != "depop":
-            ev = await self._job("delist", {"listing_url": address}, 180, shot=self.shot)
+            ev = await self._job("delist", {"listing_url": address, **first}, 180, shot=self.shot)
             if ev.get("event") == "error":
                 if ev.get("page") in STOP_PAGES:
                     raise self._stop(ev)
@@ -1605,8 +1618,8 @@ class ExtensionPoster(Poster):
         if before == "sold":
             return "sold"
         self.lines = []
-        ev = await self._job("delist", {"listing_url": address.rstrip("/") + "/manage/", "check_url": address}, 180,
-                             shot=self.shot)
+        ev = await self._job("delist", {"listing_url": address.rstrip("/") + "/manage/", "check_url": address, **first},
+                             180, shot=self.shot)
         if ev.get("event") == "result" and ev.get("sold"):
             return "sold"
         pressed = ev.get("delete_pressed") or any(line.startswith("delete_listing") for line in self.lines)

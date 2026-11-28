@@ -38,6 +38,13 @@ class AccountBlocked(PosterError):
         self.shot = shot
 
 
+class NotStarted(PosterError):
+    """The extension never started the job: it refused it before it began (another job of that site in hand), or never
+    took it / took it and said nothing (the bridge ended it "not taken"). Nothing was opened, nothing pressed — the
+    work waits and is tried again; never a failure of the listing, a take-down attempt or a relist (Alex, 2026-11-28:
+    a frozen Thrift Chrome after the Mac's wake refused every Depop and Vinted job for an hour)."""
+
+
 class Skipped(PosterError):
     """A REQUIRED field the form can't take, even as a best guess (WO27: the poster never stops to ask — a brand, a
     subcategory, a size or a colour it can't match exactly is guessed and reported instead). Raised by an adapter's

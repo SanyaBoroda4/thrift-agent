@@ -79,6 +79,13 @@ OWNER_PAGES = ("login", "captcha", "verify")    # the pages only she can act on,
 WATCH_EVERY = 15.0           # the watch's tick
 MAX_BODY = 40 * 1024 * 1024  # a screenshot with the page's HTML fits easily
 DRAIN = 90.0                 # a job called off: the next one waits this long at most for the extension to let it go
+NO_WORD = 180.0              # Alex, 2026-11-28: a job taken (or taken again) that says nothing this long is ended as
+#                              "not taken" and frees its site (live: a frozen Thrift Chrome after the Mac's wake held a
+#                              Vinted and a Depop job for an hour — a sale's take-downs, the relists, the sweeps all refused)
+FROZEN_STRIKES = 2           # ... the second such job in a row (or a refusal naming one) → the Thrift Chrome restarted
+FROZEN_AGAIN = 600.0         # ... never restarted for that more often than this
+NOT_TAKEN = ("the extension took the job but said nothing about it in 3 min — ended as not taken (nothing was "
+             "opened)")
 RELOAD_HOLD = 5.0            # an extension told of new files reloads at once: no job for its socket meanwhile (WO56b:
 #                              5 s, not 2 — a Chrome cold-started beside Poshmark's on a busy 8 GB Mac answers slowly)
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -146,6 +153,10 @@ def ext_event_row(ev: dict) -> tuple[str, dict] | None:
     "mode", "job"}). None for anything else."""
     if ev.get("event") == "rehanded":
         return "ext_job_rehanded", {k: str(ev.get(k) or "")[:80] for k in ("site", "mode", "job")}
+    if ev.get("event") == "not_taken":                  # 2026-11-28: the bridge ended a job its extension never spoke of
+        return "ext_job_not_taken", {k: str(ev.get(k) or "")[:80] for k in ("site", "mode", "job")}
+    if ev.get("event") == "frozen":                     # ... and restarted the Thrift Chrome for it
+        return "thrift_chrome_frozen", {"why": str(ev.get("why") or "")[:300]}
     if ev.get("event") != "tidied":
         return None
 
@@ -190,6 +201,7 @@ class Job:
     extra: float = 0.0                    # WO56: more time — its page waited out a "Just a moment" (CHALLENGE_EXTRA)
     sock: object | None = None            # the socket it was pushed to: its go-ahead goes there first
     heard: float | None = None            # WO56b: when the extension last said anything about it (never: maybe lost)
+    silent: bool = False                  # 2026-11-28: ended by the bridge — taken, never a word in NO_WORD
     steps: list[dict] = field(default_factory=list)
     shots: list[dict] = field(default_factory=list)
     final: dict | None = None
@@ -271,6 +283,12 @@ class Bridge:
         self.pending_shows: dict[str, float] = {}
         self.show_places: dict[str, tuple[int, int]] = {}   # WO69: a show waiting for its extension: its place
         self.shots_dir: Path | None = None
+        # 2026-11-28 (Alex): a frozen extension — jobs taken and never spoken of (NO_WORD), or refused as "busy" for one
+        # of those: two in a row → the Thrift Chrome restarted (at most once per FROZEN_AGAIN)
+        self.strikes: dict[str, int] = {}       # per site: a site's ghost job freezes that site's part
+        self.frozen_why: str | None = None
+        self.frozen_restart_at: float | None = None
+        self.restart_why: str | None = None     # why the restart_chrome() in progress is made (the poster's own reads it)
 
     # ------------------------------------------------------------ lifecycle
 
@@ -599,7 +617,8 @@ class Bridge:
         the Thrift Chrome is being quit (WO54 §4: the job would die with it; it waits for the next start)."""
         if self.quitting:
             return None
-        for job in list(self.queue):
+        # a sale's take-down goes before any other job of its site (Alex, 2026-11-28); otherwise the oldest first
+        for job in sorted(list(self.queue), key=lambda j: not j.payload.get("takedown")):
             if job.done:
                 self.queue.remove(job)
                 continue
@@ -642,6 +661,13 @@ class Bridge:
             return []
         kind = ev.get("event")
         self.last_work = job.heard = time.monotonic()    # WO54 §4: the idle clock; WO56b: the job is known over there
+        if kind == "error" and ev.get("stage") == "busy" and job.final is None:
+            held = self._held_in(str(ev.get("message") or ""))
+            if self._ghost(held):                        # it refuses for a job that ended, or one it never spoke of
+                self._strike(job.site, f"the extension refused a {job.site} job for {held}, a job it took and never "
+                                       "spoke of")
+        elif job.final is None:
+            self.strikes[job.site] = 0                   # a real word about a job of that site: it works there
         if kind in FINAL and job.final is None:  # WO54 §4: a page left there for the owner keeps the Thrift Chrome open
             if kind == "error" and ev.get("page") in OWNER_PAGES:
                 self.left_for_owner[job.site] = (str(ev.get("page")), self.last_work)
@@ -699,6 +725,52 @@ class Bridge:
             n += 1
             self._ext_event({"event": "rehanded", "site": job.site, "mode": job.mode, "job": job.id})
         return n
+
+    @staticmethod
+    def _held_in(message: str) -> str | None:
+        """The job a "busy" refusal names: "another vinted job is running (vinted-02c637bf73)"."""
+        import re
+        m = re.search(r"\(([a-z]+-[0-9a-f]{6,})\)", message)
+        return m[1] if m else None
+
+    def _ghost(self, held: str | None) -> bool:
+        """A job the extension says it holds that is no longer one in hand here: unknown, ended (as not taken too), or
+        given up on without the extension ever speaking of it."""
+        if not held:
+            return False
+        job = self.jobs.get(held)
+        return job is None or job.final is not None or job.silent or (job.dropped is not None and job.heard is None)
+
+    def _strike(self, site: str, why: str) -> None:
+        self.strikes[site] = self.strikes.get(site, 0) + 1
+        if self.strikes[site] >= FROZEN_STRIKES and self.frozen_why is None:
+            self.frozen_why = why
+
+    def expire_silent(self, now: float | None = None) -> list[Job]:
+        """Alex, 2026-11-28: a job taken (or taken again) that has said nothing for NO_WORD is ended as "not taken": its
+        driver hears an error (stage "not_taken": nothing was opened — the work waits and is tried again, never a
+        failure of the listing), its site is free, the extension is told to let it go, and it is a strike (`_strike`;
+        the second in a row restarts the Thrift Chrome — `watch_tick`). Returns the jobs ended now."""
+        now = time.monotonic() if now is None else now
+        out = []
+        for job in list(self.jobs.values()):
+            if job.handed is None or job.heard is not None or job.final is not None or job.silent:
+                continue
+            if now - job.handed < NO_WORD + job.extra:
+                continue
+            job.silent = True
+            job.final = {"event": "error", "job_id": job.id, "stage": "not_taken", "page": "unknown",
+                         "message": NOT_TAKEN}
+            job.done = True
+            job._events.put_nowait(job.final)       # a driver still waiting hears it at once
+            if not job.cancelled:
+                self.command(job, "cancel")           # the extension, if it works at all, lets it go
+            self._ext_event({"event": "not_taken", "site": job.site, "mode": job.mode, "job": job.id})
+            self._strike(job.site, f"a {job.site} {job.mode} job taken and never spoken of in {NO_WORD / 60:.0f} min")
+            out.append(job)
+        if out:
+            self._push()
+        return out
 
     def _ext_event(self, ev: dict) -> None:
         """One of the extension's own events (no job): kept, and handed to `on_ext_event` — never breaking the link."""
@@ -772,6 +844,17 @@ class Bridge:
         when the window opens. WO56: first the pending human steps and the owner's "show" asks (`sync_steps`). Returns
         what it did."""
         self.sync_steps(now)
+        self.expire_silent(now)
+        if (self.frozen_why and restart_chrome is not None and in_window
+                and (self.frozen_restart_at is None or now - self.frozen_restart_at >= FROZEN_AGAIN)):
+            why, self.frozen_why, self.strikes = self.frozen_why, None, {}
+            self.frozen_restart_at, self.restart_why = now, f"frozen: {why}"
+            self._ext_event({"event": "frozen", "why": why})
+            try:
+                restart_chrome()
+            finally:
+                self.restart_why = None
+            return "chrome restarted (frozen)"
         if self.connected():
             self.wanted_at = self.woke_at = None
             self.chrome_started, self.chrome_restarted, self.said_missing = None, None, False

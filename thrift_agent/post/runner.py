@@ -275,9 +275,11 @@ async def open_bridge(s: Settings, db: DB | None, ps: dict, watch: bool = True, 
         db.log(None, "thrift_chrome_started", {"why": "work waiting, no extension for 2 min", "out": out})
 
     def restart_chrome() -> None:
+        why = b.restart_why or "work waiting, no extension for 5 min"   # 2026-11-28: or frozen (jobs never spoken of)
         out = restart_thrift_chrome(s)
-        db.log(None, "thrift_chrome_restarted", {"why": "work waiting, no extension for 5 min", "out": out})
-        from thrift_agent import formcheck                     # WO52 §3: a form check once the browser is back
+        db.log(None, "thrift_chrome_restarted", {"why": why, "out": out})
+        from thrift_agent import formcheck, sales              # WO52 §3: a form check once the browser is back —
+        sales.takedowns_first(db, why)                          # after a sale's take-downs (Alex, 2026-11-28)
         formcheck.request(db, [mp for mp in ext], "the Thrift Chrome was restarted")
 
     def squeeze() -> str | None:                 # WO54 §4: the Mac short of memory → it quits at once when idle

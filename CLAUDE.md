@@ -635,7 +635,11 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
     counts). Settings `relist_cycle.pause_after_hours` / `pause_after_failures`. With it, **ONE item off a site at a
     time** (`_in_flight`): a site's next listing is deleted only once the last one's new listing is up there (live
     2026-11-27: Depop deleted ten in two minutes while its new listings waited for memory). A site's rows go
-    longest-overdue first within a day's batch. `--status` / doctor / the heartbeat show the pause.
+    longest-overdue first within a day's batch. `--status` / doctor / the heartbeat show the pause. **Option (b)**
+    (Alex, 2026-11-28, after the brake tripped at 7:14 AM on two deletes a frozen Thrift Chrome refused): a look or a
+    delete refused before it started (`NotStarted`: another job of that site in hand, or never taken) is no relist
+    failure and no press — that site waits 10 min (`_site_wait`, kv `relist_site_wait`, event `relist_waited`); a
+    delete that ran and didn't take still counts. A resume forgets the failures and the waits.
   - **Who** (`due`): an item past day 30 of its clock, for sale on its sites (`pricedrop.relist_due`), not a test
     item, not excluded by her "no relist" (a reply to its card: `items.no_relist`, `approve._reply_no_relist`), no
     cycle under way, none started in the last 7 days (`AGAIN_AFTER`: a cycle that closed with nothing posted again —
@@ -1195,7 +1199,20 @@ Both sites turn away any browser driven over DevTools; the extension runs in the
   `…-login.png`). **The watch** (`watch_tick`, 15 s, lid-open time only): no extension 2 min → `services.sh start chrome`
   (event `thrift_chrome_started`); 5 min → restart it (`runner.restart_thrift_chrome`); 10 min → ONE private line
   (`MISSING_LINE`, kv `ext_missing_said`). kv `ext_link` {connected, at}; `crosslist.reachable`. No token / port taken →
-  the extension sites off for that run (one private line), Poshmark goes on.
+  the extension sites off for that run (one private line), Poshmark goes on. **A frozen extension** (Alex, 2026-11-28 —
+  live that morning: after the Mac's night asleep the Thrift Chrome came up connected, "0 tabs in 0 windows", holding
+  a Vinted and a Depop job it never ran, and refused every later job of those sites "another … job is running" for an
+  hour, a SALE's take-downs among them; `tests/test_frozen_extension.py`): a job taken (or taken again) that says
+  nothing in 3 min (`NO_WORD`) is ended "not taken" (`Bridge.expire_silent`: its driver hears stage `not_taken`, the
+  site is free, a cancel goes to the extension, event `ext_job_not_taken`); the second such job in a row on a site — or
+  a "busy" refusal naming one (`_ghost`) — restarts the Thrift Chrome (`watch_tick`, lid open, at most once per 10 min
+  `FROZEN_AGAIN`; events `thrift_chrome_frozen`, `thrift_chrome_restarted` {why "frozen: …"}); a real word of a site's
+  job resets its count (`strikes` per site). The driver raises **`NotStarted`** (post/base.py, a PosterError) for a job
+  refused before it began (stage `busy`) or never taken / never heard (`ext_driver.not_started`): nothing was opened —
+  infra for `health.kind_of`, never the listing's fault. **After any restart of the Thrift Chrome a sale's take-downs go
+  first** (`sales.takedowns_first`, kv `takedowns_first`, 15 min `FIRST_FOR`): GET /tasks at once (`take_first`),
+  nothing else on a site while one of its take-downs waits (`first_waits`; the photo check too); a take-down job is
+  handed before any other job of its site, always (payload `takedown`, `Bridge._next`).
 - **The job**: bridge → extension `{"job_id", "site", "mode": check_login | dry_run | publish | verify | find | delist |
   price | fields | photos | text | cover | orders | read_only, "fields", "copy": {"title", "description"}, "price",
   "photos", "listing_url", "shop", "pace", "learned"}`; extension → bridge `step` {name, ok, detail, ms}, `progress`
@@ -1565,7 +1582,9 @@ backfill waits for its plan (`--not-before`).**
   `/products/<slug>/manage/` — the bin, the window, Delete listing once, the address gone = done (judged by the address
   even when the job errors on Depop's reload); a listing already SoldOut is never deleted (`sold`, "⚠️ Sold twice").
   A take-down finding the listing gone marks it `delisted` (`sales.repair_gone` at start). A failure is `waiting` until
-  GET /tasks leases it again (the API counts attempts on leased tasks only); three leased failures → the group's
+  GET /tasks leases it again (the API counts attempts on leased tasks only) — one the extension never started
+  (`NotStarted`, 2026-11-28) spends no attempt: tried again a minute later (`NOT_STARTED_WAIT`, event
+  `takedown_not_started`); three leased failures → the group's
   "Couldn't take … down on <Site> — please mark it sold there."; a site whose control is UNVERIFIED → `manual`. All
   done → "✓ <title> taken down on …". Evidence to `failed/shots/`. `thrift delist --verify --marketplace m --url …`
   (records a control without using it), `--practice --marketplace depop --url …` (the window, Cancel), `--run`, `--item
