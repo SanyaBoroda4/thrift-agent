@@ -1093,3 +1093,35 @@ def test_the_drivers_depop_read_is_one_page_job_for_ten_minutes(monkeypatch):
     again = asyncio.run(poster.depop_interest("https://www.depop.com/products/x-z/", 1018358593, NOW))
     assert (got["messages"], got["offers"], again["offers"]) == (1, 0, 2)
     assert jobs == [(rs.DEPOP_PAGE, (rs.DEPOP_OFFERS, rs.DEPOP_TALKS))]                # one job for both looks
+
+
+def test_the_days_line_waits_for_the_days_items_until_half_past_nine(s, db, sites, said, monkeypatch):
+    """Live 2026-11-27: past 8 PM the line went at once, with the one item done by then."""
+    from datetime import datetime, timezone
+    a = up(db, seq=1, on=("poshmark", "depop"))
+    evening = datetime(2026, 11, 21, 1, 0, tzinfo=timezone.utc)          # 8:00 PM New York, Nov 20
+    monkeypatch.setattr(rc, "_now", lambda: evening)                     # the records' own stamps that evening
+    rc.plan(s, db, evening)
+    asyncio.run(rc.run_one(s, db, "poshmark", None, None, None, evening))
+    posted_again(db, a, "poshmark", evening, price=40)
+    asyncio.run(rc.run_one(s, db, "poshmark", None, None, None, evening))   # Poshmark's new listing: relisted
+    assert site_row(db, a, "poshmark")["state"] == "relisted"
+    late = datetime(2026, 11, 21, 2, 10, tzinfo=timezone.utc)             # 9:10 PM: Depop still to do
+    assert rc.announce(s, db, late) is None and said.group == []
+    asyncio.run(rc.run_one(s, db, "depop", None, None, None, late))
+    posted_again(db, a, "depop", late, price=40)
+    assert rc.follow(s, db, "depop") is True
+    text = rc.announce(s, db, late)                                      # settled: it goes at once, with both
+    assert text and "Poshmark $40 · Depop $40" in text and len(said.group) == 1
+    b = up(db, seq=2, on=("poshmark",))                                  # another day: one stuck past 9:30 PM
+    nxt = evening + timedelta(days=1)
+    monkeypatch.setattr(rc, "_now", lambda: nxt)
+    rc.plan(s, db, nxt)
+    asyncio.run(rc.run_one(s, db, "poshmark", None, None, None, nxt))
+    posted_again(db, b, "poshmark", nxt, price=40)
+    asyncio.run(rc.run_one(s, db, "poshmark", None, None, None, nxt))
+    c = up(db, seq=3, days=45, on=("depop",))
+    rc.start(s, db, c, nxt, nxt)                                         # started that day, never settles
+    assert rc.announce(s, db, nxt + timedelta(hours=1, minutes=20)) is None          # 9:20 PM: waits
+    assert rc.announce(s, db, nxt + timedelta(hours=1, minutes=31)) is not None      # 9:31 PM: goes all the same
+

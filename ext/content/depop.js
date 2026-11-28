@@ -1194,6 +1194,13 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
         }
         st.refilled.push("colour");
       }
+      // WO71 (live 2026-11-27 8:21 PM: 13 of the day-14 cuts on Kids listings refused, "Please select a gender |
+      // Gender: marked invalid" — posted before Depop asked for one): its Gender, when the edit page shows the choice
+      // with none pressed — the item's own (Boys / Girls when sure or hers, else Unisex: the driver sends it)
+      if (/^kids\b/i.test(String(f.category || "")) && (await T.until(genderGroup, 1500)) && !genderShown()) {
+        await T.step("gender", st, async () => gender(st, f));
+        st.refilled.push("gender");
+      }
       if (st.refilled.length) st.notes.push(`blank on the edit page, filled from the listing: ${st.refilled.join(", ")}`);
     },
 

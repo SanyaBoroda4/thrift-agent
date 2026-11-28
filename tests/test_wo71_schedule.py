@@ -322,3 +322,37 @@ def test_the_list_shows_each_items_cut_and_its_relist_date(s, db, said):
         f"{sold} {TITLE} — live on all since 2026-11-15 — no cut: sold or taken down on a site",
         f"{fresh} {TITLE} — no cut: not live on all sites yet"]
     assert asyncio
+
+
+# ---------------------------------------------------------------- WO71: Depop's Kids gender for a cut; a retry after a fix
+
+def test_a_depop_kids_listing_gets_its_gender_for_the_edit_page(db):
+    """Live 2026-11-27: 13 of the day-14 cuts on Kids listings refused by Depop's edit page ("Please select a gender")
+    — posted before Depop asked for one, their fields carry none: the item's own is sent with the price."""
+    iid = live(db, {"depop": NOW - timedelta(days=15)})
+    db.upsert_listing(iid, "depop", fields_json={"category": "Kids > Bottoms > Pants"})
+    db.set_item(iid, facts={"kids_gender": "boys", "kids_gender_confidence": 0.9})
+    row = db.listing(iid, "depop")
+    assert pricedrop._fields(row, db)["gender"] == "Boys"
+    db.set_item(iid, facts={"kids_gender": "girls", "kids_gender_confidence": 0.55})      # not sure: Depop's Unisex
+    assert pricedrop._fields(row, db)["gender"] == "Unisex"
+    db.set_item(iid, owner_kids_gender="girls")                                          # hers: always
+    assert pricedrop._fields(row, db)["gender"] == "Girls"
+    db.upsert_listing(iid, "depop", fields_json={"category": "Women > Bottoms > Pants"})   # not Kids: none
+    assert "gender" not in pricedrop._fields(db.listing(iid, "depop"), db)
+    db.upsert_listing(iid, "depop", fields_json={"category": "Kids > Tops > Sweaters", "gender": "Boys"})
+    assert pricedrop._fields(db.listing(iid, "depop"), db)["gender"] == "Boys"           # one it was posted with
+
+
+def test_the_cuts_a_site_refused_are_tried_again_at_once_after_a_fix(db):
+    a = live(db, {"depop": NOW - timedelta(days=15)}, seq=1)
+    b = live(db, {"depop": NOW - timedelta(days=15)}, seq=2)
+    pricedrop.plan(db, NOW)
+    later = NOW + timedelta(hours=6)
+    for iid, why in ((a, "Depop refused the change (Please select a gender | Gender: marked invalid)"),
+                     (b, "the price field wasn't found")):
+        db.conn.execute("UPDATE price_changes SET error=?, attempts=1, retry_at=? WHERE item_id=?", (why, iso(later), iid))
+    assert pricedrop.due_rows(db, "depop", NOW) == []
+    assert pricedrop.retry_now(db, "depop", refused="select a gender") == [a]
+    assert [r["item_id"] for r in pricedrop.due_rows(db, "depop", NOW)] == [a]
+    assert pricedrop.retry_now(db, "poshmark") == []

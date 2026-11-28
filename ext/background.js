@@ -626,8 +626,12 @@ async function onNavigatedMidJob(j) {
   // nothing was pressed yet — the job is handed to it
   const passed = !!j.challengeAt && !j.readyAt;
   if (passed) await challengePassed(j);
-  if (!passed && (j.readyAt || (j.mode === "delist" && j.site !== "vinted") || j.mode === "delete"
-                  || (j.reloads || 0) >= 2)) {
+  // WO71 (live 2026-11-27 8:23 PM: all ten of Depop's deletes "reloaded during the take-down" — Depop's /manage/ page
+  // now navigates by itself as it opens, before anything is pressed): a Depop take-down is handed to the new page
+  // like Vinted's, when its Delete listing was NOT pressed yet (`pressed`: its click is announced before it is made);
+  // once pressed it is never handed again — the driver reads the listing's address instead (WO49)
+  const pressedDelete = j.mode === "delist" && j.site !== "vinted" && !!j.pressed;
+  if (!passed && (j.readyAt || pressedDelete || j.mode === "delete" || (j.reloads || 0) >= 2)) {
     // WO52 follow-up: a delete is never handed again (no second press) — the driver reads the listing's address
     const why = j.readyAt ? "the page reloaded while it waited for POST — nothing was published"
       : j.mode === "delete" ? "the page reloaded during the delete"

@@ -733,16 +733,23 @@ def day_line(s: Settings | None, db: DB, now: datetime | None = None) -> str | N
     return "♻️ Fresh listings today (her prices): " + "; ".join(parts) + " (links on the cards)." + tail
 
 
+LINE_LATEST = (21, 30)                       # the day's line waits for the day's items until 9:30 PM at the latest
+
+
 def announce(s: Settings | None, db: DB, now: datetime | None = None) -> str | None:
-    """ONE silent group line a day, once today's started items are settled (or it is past 8 PM New York)."""
+    """ONE silent group line a day, once the items started today are settled — every site of theirs deleted and
+    posted again, or left — and 9:30 PM New York at the latest (live 2026-11-27: at 8:20 PM it went with the one item
+    done by then)."""
     now = now or _now()
     day = local_day(s, now)
     if db.kv_get(SAID) == day or not relisted_today(s, db, now):
         return None
-    under_way = db.conn.execute("SELECT COUNT(*) FROM relist_sites s JOIN relist_cycles c ON c.item_id=s.item_id "
-                                "AND c.cycle=s.cycle WHERE c.state='running' AND s.state IN (?, ?)",
-                                (DUE, DELETED)).fetchone()[0]
-    if under_way and now.astimezone(_tz(s)).hour < 20:
+    under_way = sum(1 for r in db.conn.execute(
+        "SELECT c.started_at FROM relist_sites s JOIN relist_cycles c ON c.item_id=s.item_id AND c.cycle=s.cycle "
+        "WHERE c.state='running' AND s.state IN (?, ?)", (DUE, DELETED))
+        if (t := _t(r[0])) is not None and local_day(s, t) == day)
+    local = now.astimezone(_tz(s))
+    if under_way and (local.hour, local.minute) < LINE_LATEST:
         return None
     text = day_line(s, db, now)
     if text is None:

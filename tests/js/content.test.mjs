@@ -2771,3 +2771,52 @@ test("WO56: a held page carries \"<Site> — human step\" in front of its own ti
   p.w.Thrift.stepTitle(null);
   assert.equal(p.d.title, "Vinted");
 });
+
+// ---------------------------------------------------------------- WO71: Vinted's "Item must be unused" (live 2026-11-27)
+
+test("vinted (WO71): \"New without tags\" — Vinted's \"Item must be unused\" is answered Keep, the condition takes", async () => {
+  const p = page("vinted", undefined, undefined, { unusedModal: true });
+  await run(p, VINTED_JOB);
+  const result = p.last();
+  assert.equal(result.event, "result", JSON.stringify(result));
+  assert.deepEqual(plain(result.seen.condition), ["New without tags"]);
+  assert.equal(p.w.__unusedAnswered, "New without tags");                    // Keep, never "Change to Very good"
+  assert.equal(p.d.querySelector("[data-testid='new-without-tags-education-modal']"), null);
+  assert.ok(plain(result.notes || []).some((n) => /kept New without tags/.test(n)) ||
+            p.events().some((e) => /kept New without tags/.test(JSON.stringify(e))));
+});
+
+test("vinted (WO71): the dialog that comes late is answered too; never for another condition", async () => {
+  const late = page("vinted", undefined, undefined, { unusedModal: true, unusedLate: true });
+  await run(late, VINTED_JOB);
+  assert.equal(late.last().event, "result", JSON.stringify(late.last()));
+  assert.equal(late.w.__unusedAnswered, "New without tags");
+  const good = page("vinted", undefined, undefined, { unusedModal: true });
+  await run(good, { ...VINTED_JOB, fields: { ...VINTED_JOB.fields, condition: "Very good" } });
+  assert.equal(good.w.__unusedAnswered, undefined);                          // no dialog asked, none answered
+  assert.deepEqual(plain(good.last().seen.condition), ["Very good"]);
+});
+
+// ---------------------------------------------------------------- WO71: Depop's edit page wants a Kids gender (live)
+
+test("depop (WO71): a Kids listing's edit page with no gender picked gets the item's own before the price", async () => {
+  const p = priceEdit("depop");
+  p.w.__FIXTURE.gender2026 = true;
+  p.w.genderChoice(true);                                         // the edit page shows the choice, none pressed
+  const kids = { ...DEPOP_JOB.fields, category: "Kids > Bottoms > Pants", gender: "Boys" };
+  await run(p, priceJob("depop", { dry: true, fields: kids }));
+  const r = plain(p.last());
+  assert.equal(r.event, "result", JSON.stringify(r));
+  assert.equal(p.w.__gender, "Boys");
+  assert.ok(r.seen.refilled.includes("gender"), JSON.stringify(r.seen.refilled));
+  assert.equal(r.seen.price, "22");
+  const set = priceEdit("depop");                                 // one already picked on the page: never touched
+  set.w.__FIXTURE.gender2026 = true;
+  set.w.genderChoice(true);
+  set.d.querySelectorAll("#gender-group button")[1].click();      // Girls, hers
+  const presses = set.w.__genderPresses;
+  await run(set, priceJob("depop", { dry: true, fields: kids }));
+  assert.equal(set.w.__gender, "Girls");
+  assert.equal(set.w.__genderPresses, presses);
+  assert.ok(!plain(set.last()).seen.refilled.includes("gender"));
+});

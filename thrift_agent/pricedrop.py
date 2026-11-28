@@ -344,6 +344,20 @@ def dry_rows(db: DB, iid: str) -> list[str]:
     return out
 
 
+def retry_now(db: DB, site: str, refused: str | None = None) -> list[str]:
+    """`thrift price-drop --retry <site> [--refused <words>]`: the site's cuts waiting for their next try (pending,
+    a failure recorded, fewer than MAX attempts) tried at the site's next idle turn instead of 6 hours later — after a
+    fix (WO71: Depop's edit page refused 13 cuts for want of a gender). `refused`: only those whose failure says it.
+    Nothing is saved here: the site's own worker makes each, with every check of a cut. Returns the item ids."""
+    rows = db.conn.execute("SELECT * FROM price_changes WHERE marketplace=? AND status='pending' AND dry=0 AND "
+                           "error IS NOT NULL AND attempts < ? AND retry_at IS NOT NULL", (site, MAX_ATTEMPTS)).fetchall()
+    rows = [r for r in rows if not refused or refused.lower() in str(r["error"] or "").lower()]
+    for r in rows:
+        _update(db, r["id"], retry_at=_iso(_now()))
+    db.log(None, "price_drop_retry_now", {"site": site, "items": [r["item_id"] for r in rows], "refused": refused})
+    return [r["item_id"] for r in rows]
+
+
 def exclude(db: DB, iid: str) -> int:
     """The owner's 'no drop': this item never drops; its open drops are called off. Returns how many. (Its 30-day
     relist goes on: `relist_due`.)"""
@@ -542,7 +556,7 @@ async def apply(s: Settings, db: DB, row, poster, ctx, sites: list[str]) -> str:
     shots = s.path("failed") / "shots"
     shots.mkdir(parents=True, exist_ok=True)
     try:
-        out = await poster.set_price(ctx, url, old, new, dry=dry, shots=shots, go=go, fields=_fields(listing))
+        out = await poster.set_price(ctx, url, old, new, dry=dry, shots=shots, go=go, fields=_fields(listing, db))
     except Exception as e:  # noqa: BLE001
         if isinstance(e, AccountBlocked):
             if _fresh(db, row["id"])["status"] == "saving":
@@ -581,12 +595,34 @@ def _fresh(db: DB, rid: str):
     return db.conn.execute("SELECT * FROM price_changes WHERE id=?", (rid,)).fetchone()
 
 
-def _fields(listing) -> dict:
+def _fields(listing, db: DB | None = None) -> dict:
     """The fields the listing was posted with (Depop's blank ones are filled from them), its item id as the SKU (the
-    evidence is named by it)."""
+    evidence is named by it). WO71: a Depop Kids listing posted before Depop asked for a gender (2026-11-27) gets the
+    item's own — Boys / Girls when the reading is sure or hers, else Unisex (catalogs.depop.kids_gender's rule) — its
+    edit page refuses a save without one."""
     from thrift_agent.db import loads
     fields = (loads(listing["fields_json"]) or {}) if listing["fields_json"] else {}
-    return {**fields, "sku": fields.get("sku") or listing["item_id"]}
+    out = {**fields, "sku": fields.get("sku") or listing["item_id"]}
+    if db is not None and listing["marketplace"] == "depop" and not out.get("gender") and \
+            str(out.get("category") or "").startswith("Kids"):
+        out["gender"] = kids_gender_of(db, listing["item_id"])
+    return out
+
+
+def kids_gender_of(db: DB, iid: str) -> str:
+    """The item's gender as Depop's Kids form takes it: "Girls" / "Boys" when her answer or a sure reading says so,
+    else "Unisex"."""
+    from thrift_agent.catalogs.depop import KIDS_SURE
+    from thrift_agent.db import loads
+    it = db.item(iid)
+    if it is None:
+        return "Unisex"
+    if "owner_kids_gender" in it.keys() and it["owner_kids_gender"]:
+        said, sure = str(it["owner_kids_gender"]), 1.0
+    else:
+        facts = (loads(it["facts"]) or {}) if it["facts"] else {}
+        said, sure = str(facts.get("kids_gender") or ""), float(facts.get("kids_gender_confidence") or 0)
+    return {"girls": "Girls", "boys": "Boys"}.get(said.lower(), "Unisex") if sure >= KIDS_SURE else "Unisex"
 
 
 # ---------------------------------------------------------------- the group's line, once a day

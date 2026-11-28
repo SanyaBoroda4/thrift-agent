@@ -208,6 +208,24 @@ function panel(name, rows, multi) {
           : cell(t, name + "-" + id, multi ? "checkbox" : "radio", name === "condition" ? "a description" : null);
         d.setAttribute("aria-checked", chosen.includes(t) ? "true" : "false");
         d.addEventListener("click", () => {
+          // WO71 (live 2026-11-27): F.unusedModal — "New without tags" opens Vinted's "Item must be unused" dialog;
+          // the condition takes only once it is answered (Keep → New without tags, Change → Very good)
+          if (F.unusedModal && name === "condition" && t === "New without tags" && !window.__unusedAnswered) {
+            content.innerHTML = "";
+            const m = document.createElement("div");
+            m.setAttribute("data-testid", "new-without-tags-education-modal--overlay");
+            m.innerHTML = '<div tabindex="-1" role="dialog" aria-modal="true" data-testid="new-without-tags-education-modal">'
+              + '<div data-testid="new-without-tags-education-modal--title">Item must be unused</div>'
+              + '<div data-testid="new-without-tags-education-modal--actions"><div><button type="button"><span><span>'
+              + 'Keep New without tags</span></span></button></div><div><button type="button"><span><span>Change to '
+              + 'Very good</span></span></button></div></div></div>';
+            const answer = (v) => { window.__unusedAnswered = v; input.value = v; m.remove(); };
+            const [keep, change] = m.querySelectorAll("button");
+            keep.addEventListener("click", () => answer("New without tags"));
+            change.addEventListener("click", () => answer("Very good"));
+            setTimeout(() => document.body.appendChild(m), F.unusedLate ? 600 : 50);
+            return;
+          }
           let now = input.value ? input.value.split(", ") : [];
           if (multi) now = now.includes(t) ? now.filter((x) => x !== t) : [...now, t];
           else now = [t];

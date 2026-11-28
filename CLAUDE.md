@@ -213,7 +213,10 @@ edit_photos, edit_save, delete_*, listing_*; UNVERIFIED: captcha, mark_sold (Dep
   productPrimaryAttributes]`; Depop's h1 is made up — never compared. Shop link `a[aria-label$="'s shop"]`
   (`marketplaces.depop.shop`). Depop scrambles one character of the username in product addresses: match on the title's
   words after it (`ext_driver.slug_words`), confirm by the SKU. Edit page `/products/edit/<slug>/` (Save changes;
-  can come up with fields blank — refilled from `fields_json`). Delete: `button[aria-label='Delete listing']` → "Delete
+  can come up with fields blank — refilled from `fields_json`). **WO71 (live 2026-11-27 8:23 PM, all ten relist
+  deletes "the page reloaded during the take-down", nothing pressed): its /manage/ page navigates by itself as it
+  opens — a Depop take-down whose Delete listing wasn't pressed yet is handed to the new page (`background.js
+  onNavigatedMidJob`, as Vinted's take-down), once pressed never again (WO49: the address decides).** Delete: `button[aria-label='Delete listing']` → "Delete
   listing" window → Delete listing once → the address gone = done. Receipts: `webapi.depop.com/presentation/api/v1/
   receipts/?role=seller` with the page's Bearer token, without cookies.
 - **Depop's form of 2026-11-27** (live 12:12 AM: every job "source-input: not on the page", the canary "Mismatch:
@@ -577,7 +580,10 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   worker on an idle turn inside the hours (`parallel.price_drop`, `run_one`): Poshmark `set_price` (the edit page's price
   dialog, Smart Sell off, Update → List This Item for this edit, the public page until it shows it); Depop / Vinted the
   extension's "price" job (`T.priceSet`; the page's price must be the one read; Depop's blank fields refilled from
-  `fields_json`, `depop.js refill`), Save once. Right before Save, GET /tasks once more (a sale stops it). `saving` →
+  `fields_json`, `depop.js refill` — WO71: a Kids listing's Gender too when the edit page shows the choice with none
+  pressed, the item's own sent by `pricedrop._fields(listing, db)` / `kids_gender_of`: live 2026-11-27 Depop refused 13
+  cuts "Please select a gender"), Save once. `thrift price-drop --retry <site> [--refused <words>]`: a site's cuts
+  waiting after a failure tried at its next idle turn (after a fix). Right before Save, GET /tasks once more (a sale stops it). `saving` →
   `done` | `unconfirmed` (read again 5 min later; never saved twice blind) | `failed` (retried 6 h later, 3 → one private
   line). ONE group line a day: "🔻 Prices down 10% today: … $25 → $22 · …" (kv `price_drop_said`).
   Records: `price_changes` (stage auto_1 | auto_2 (old) | owner | dry; dry never synced; one row per item, site and
@@ -645,8 +651,9 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
     that says neither gone nor for sale → ONE private line, nothing more there.
   - **After** (`follow`): the old listing's record `relisted` with both addresses, the ✅ card edited
     (`crosslist.refresh_card`), the cycle `done` once every site is settled — the cut's stage back to 0, the clock
-    restarts with the new listings' `posted_at`. ONE silent group line a day once the day's items are settled (or at
-    8 PM): "♻️ Fresh listings today (her prices): <name> — Poshmark $40 · Depop $40; … (links on the cards)."
+    restarts with the new listings' `posted_at`. ONE silent group line a day once the items STARTED THAT DAY are
+    settled, 9:30 PM at the latest (`LINE_LATEST`; live 2026-11-27 at 8:20 PM it went with the one item done by then):
+    "♻️ Fresh listings today (her prices): <name> — Poshmark $40 · Depop $40; … (links on the cards)."
     (`announce`, kv `relist_said`); the heartbeat's `relists` {today, running}.
   - **thrift-api's side** (`api/thrift_api/relistcheck.py`, `tests/api/test_api_wo71.py`): `GET /ebay/relist-check
     ?listing_id=` (the Mac's key; counts only — `pending_offers` from the Trading API's GetBestOffers, `free` {used:
@@ -1074,6 +1081,11 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
 - **Depop shipping**: the "Shipping" section naming "Depop Shipping", a "Shipping from" address checked; "Other" never.
 - **Vinted's package**: its server's "Recommended" lands after the price; the panel settles (`T.quiet`), our pick watched
   and chosen again once, `check` compares it, `submit` looks once more before Upload — never published as Vinted's.
+- **Vinted's "Item must be unused"** (live 2026-11-27 8:24 PM, the J. Crew pants refused "Fill in condition to
+  continue"): choosing **New without tags** opens `[data-testid=new-without-tags-education-modal]` [Keep New without
+  tags] [Change to Very good]; the condition takes only once answered. `vinted.js answerUnused` (after the condition's
+  pick and again right before Upload; selectors.json `steps.nwot_modal`): **Keep, only for an item that IS new without
+  tags**; asked for any other condition → an error, nothing published.
 - **Photos**: Vinted's error dialog instead of thumbnails → a fresh page after `T.photosRetryPauseMs` (25 s), the form
   filled again (`job.reloads`, twice at most), then the step fails with the dialog's words and the upload calls seen
   (`T.watchRequests`); a short count → the missing ones attached once more, then the step fails (a publish ends there).

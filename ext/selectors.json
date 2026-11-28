@@ -165,6 +165,12 @@
         "verified": true,
         "seen": "2026-10-06, the third extension dry run on the Mac: [data-testid=category-condition-single-list-input] opens a list of div#condition-<id>[role=radio] rows (condition-6 New with tags, condition-1 New without tags …); 2026-10-06, the fourth extension dry run on the Mac: the whole form read back as planned, 6 of 6 photos displayed (New without tags); 2026-11-01 (WO51): a <button> now (aria-expanded / data-state; its choice in the [data-testid=<testid>--value] span, data-placeholder while none — read by T.fieldValue); the panel's rows unchanged"
       },
+      "nwot_modal": {
+        "dialog": "[data-testid='new-without-tags-education-modal']",
+        "keep": "Keep New without tags",
+        "verified": true,
+        "seen": "2026-11-27 8:24 PM, the J. Crew pants' relist refused ('Fill in condition to continue'): choosing New without tags opens [data-testid=new-without-tags-education-modal] (role=dialog) 'Item must be unused — Your item must be unworn or unused, have no flaws or defects, but can be missing original packaging or tags…', its actions [data-testid=new-without-tags-education-modal--actions] [Keep New without tags] [Change to Very good]; the condition takes only once it is answered"
+      },
       "color": {
         "selectors": [
           "[data-testid='color-select-dropdown-input']",

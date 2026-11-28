@@ -522,3 +522,41 @@ test("WO56b: the poll says the files this copy loaded; told of newer ones it tak
     assert.equal(reloads(x), 1, "no job in hand: it reloads at once");
   } finally { x.stop(); }
 });
+
+// ---------------------------------------------------------------- WO71: Depop's /manage/ page navigates as it opens
+// Live 2026-11-27 8:23 PM: all ten of Depop's relist deletes ended "the page reloaded during the take-down" — the page
+// moved on by itself before anything was pressed. Handed to the new page then (as Vinted's take-down is); once its
+// Delete listing was pressed, never again (the driver reads the address instead).
+
+const MANAGE = "https://www.depop.com/products/shop-levis-501-cutoff-shorts-1a2b/manage/";
+
+async function depopDelist(pressed) {
+  const x = load({ tabs: [{ id: 2, windowId: 1, url: MANAGE, active: true }], windows: [{ id: 1 }] });
+  const sock = await connected(x);
+  x.ev("jobs").depop = { job_id: "depop-71", site: "depop", mode: "delist", tabId: 2, windowId: 1, clicked: false,
+                         delivered: true, decided: false, started: Date.now(), pressed,
+                         job: { mode: "delist", listing_url: MANAGE, check_url: MANAGE.replace("manage/", "") } };
+  await x.chrome.tabs.onUpdated.fire(2, { status: "loading" }, x.st.tabs.get(2));
+  await flush(120);
+  return { x, sock };
+}
+
+test("WO71: a Depop take-down whose page moved on before anything was pressed is handed to the new page", async () => {
+  const { x, sock } = await depopDelist(false);
+  try {
+    const sent = plain(sock.sent).concat(plain(x.posted));
+    assert.ok(!sent.some((m) => m.event === "error" && /reloaded during the take-down/.test(m.message || "")),
+              "not ended: nothing was pressed");
+    assert.ok(sent.some((m) => m.event === "progress" && /the take-down handed to it again/.test(m.what || "")));
+    assert.equal(x.ev("jobs").depop.reloads, 1);
+  } finally { x.stop(); }
+});
+
+test("WO71: a Depop take-down whose Delete listing was pressed is never handed again", async () => {
+  const { x, sock } = await depopDelist(true);
+  try {
+    const sent = plain(sock.sent).concat(plain(x.posted));
+    assert.ok(sent.some((m) => m.event === "error" && m.message === "the page reloaded during the take-down"));
+    assert.ok(!sent.some((m) => m.event === "progress" && /handed to it again/.test(m.what || "")));
+  } finally { x.stop(); }
+});

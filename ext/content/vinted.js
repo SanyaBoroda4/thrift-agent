@@ -271,8 +271,35 @@
       await close(input);
       return;
     }
+    if (name === "condition") await answerUnused(st, value, 2500);
     T.picked(st, name, value, shown);
     await close(input);
+    if (name === "condition") await answerUnused(st, value, 0);
+  }
+
+  // WO71 (live 2026-11-27 8:24 PM, the J. Crew pants refused: "Fill in condition to continue"): choosing "New without
+  // tags" now opens Vinted's "Item must be unused" dialog ([data-testid=new-without-tags-education-modal], its actions
+  // [Keep New without tags] [Change to Very good]) — the condition takes only once it is answered. Ours IS new without
+  // tags (the facts say so: NWOT): "Keep New without tags", pressed once. Asked for any other condition → an error.
+  const unusedDialog = () => T.$$(S().nwot_modal?.dialog || "[data-testid='new-without-tags-education-modal']")
+    .find(T.visible) || null;
+  async function answerUnused(st, value, waitMs) {
+    // waited for only until the dialog comes OR the choice shows it took (then none is coming) — never the whole
+    // wait on a form that asks nothing (a hidden tab's timers are ≥ 1 s)
+    const took = () => T.norm(valueOf("condition")).includes(T.norm(String(value || ""))) ? "took" : null;
+    if (waitMs && /new without tags/i.test(String(value || ""))) await T.until(() => unusedDialog() || took(), waitMs);
+    const dialog = unusedDialog();
+    if (!dialog) return false;
+    if (!/new without tags/i.test(String(value || ""))) {
+      throw new Error(`condition: Vinted asks "Item must be unused", but ours is '${value}'`);
+    }
+    const word = T.norm(S().nwot_modal?.keep || "Keep New without tags");
+    const keep = T.$$("button", dialog).find((b) => T.norm(b.innerText || b.textContent || "") === word);
+    if (!keep) throw new Error("condition: the \"Item must be unused\" dialog has no \"Keep New without tags\"");
+    await T.click(keep);
+    await T.until(() => (!dialog.isConnected || !T.visible(dialog) ? true : null), 5000);
+    st.notes.push("condition: Vinted asked \"Item must be unused\" — kept New without tags (it is)");
+    return true;
   }
 
   // WO51 (live 2026-11-01): Vinted rebuilt its form — every dropdown is now a <button> (a Radix menu trigger) whose
@@ -700,6 +727,14 @@
           return T.emit({ event: "error", job_id: job.job_id, stage: "submit", page: "form",
                           message: `the package size moved before the click and couldn't be set back: ${String(e && e.message ? e.message : e).slice(0, 200)}` });
         }
+      }
+      // WO71: Vinted's "Item must be unused" dialog still open over the form (it can come late): answered before the
+      // click — Keep for an item that IS new without tags, else nothing published
+      try {
+        await answerUnused(st, (job.fields && job.fields.condition) || valueOf("condition"), 0);
+      } catch (e) {
+        return T.emit({ event: "error", job_id: job.job_id, stage: "submit", page: "form",
+                        message: String(e && e.message ? e.message : e).slice(0, 200) });
       }
       T.emit({ event: "step", job_id: job.job_id, name: "submit", ok: true, clicked: true });   // before: it navigates
       await T.click(buttons[0]);                                        // exactly once

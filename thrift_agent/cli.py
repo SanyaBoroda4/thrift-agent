@@ -1645,14 +1645,23 @@ def price_drop_cmd(list_: bool = typer.Option(False, "--list", help="each live i
                    skip: str = typer.Option(None, "--skip", help="this item never drops (the twin of 'no drop')"),
                    dry_run: str = typer.Option(None, "--dry-run", help="the item's next price filled in on each "
                                                                        "site's edit page, never saved"),
-                   now: str = typer.Option(None, "--now", help="the item's cut made now")) -> None:
+                   now: str = typer.Option(None, "--now", help="the item's cut made now"),
+                   retry: str = typer.Option(None, "--retry", help="a site: its cuts waiting after a failure are tried "
+                                             "at its next idle turn (after a fix), not 6 hours later"),
+                   refused: str = typer.Option(None, "--refused", help="with --retry: only those whose failure "
+                                               "says these words")) -> None:
     """WO71: the automatic price drop — ONE 10% cut on every site 14 days after an item is live on all of them, never
     a second; at day 30 it is listed again as new at her own price (relistcycle) and the cycle starts over. --dry-run
     and --now are done by the running poster (its next idle turn on each site)."""
     from thrift_agent import pricedrop
     s, db = settings(), _db()
-    if sum(map(bool, (list_, skip, dry_run, now))) != 1:
-        raise typer.BadParameter("one of --list, --skip <item>, --dry-run <item>, --now <item>")
+    if sum(map(bool, (list_, skip, dry_run, now, retry))) != 1:
+        raise typer.BadParameter("one of --list, --skip <item>, --dry-run <item>, --now <item>, --retry <site>")
+    if retry:
+        items = pricedrop.retry_now(db, retry.strip().lower(), refused)
+        print(escape(f"{len(items)} cut{'s' if len(items) != 1 else ''} on {retry} tried at its next idle turn: "
+                     + (", ".join(items) or "none waiting")))
+        return
     if list_:
         from thrift_agent import relistcycle
         pricedrop.plan(db, hold=not relistcycle.cuts_on(s))          # WO71: the cut waits for the cycle's switch
