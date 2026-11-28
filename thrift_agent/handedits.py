@@ -247,17 +247,26 @@ def adopt(s, db: DB, row, found: dict, now: datetime | None = None, say: bool = 
 
 
 def _relist_again(db: DB, iid: str, site: str) -> list[str]:
-    """WO71: a relist that left this item's listing as "not ours" for its title — her title — is put back in line."""
+    """WO71: the item's latest relist that left a listing as "not ours" for its title — her title — puts it back in
+    line; a cycle already closed for it is opened again (live 2026-11-27: the silk pants' cycle closed at 9:55 PM with
+    Poshmark "left" for her title)."""
     try:
-        rows = db.conn.execute("SELECT s.marketplace FROM relist_sites s JOIN relist_cycles c ON c.item_id=s.item_id "
-                               "AND c.cycle=s.cycle WHERE s.item_id=? AND c.state='running' AND s.state='left' AND "
-                               "s.why LIKE 'its title there is%'", (iid,)).fetchall()
+        last = db.conn.execute("SELECT cycle, state FROM relist_cycles WHERE item_id=? ORDER BY cycle DESC LIMIT 1",
+                               (iid,)).fetchone()
+        if last is None or last["state"] not in ("running", "done"):
+            return []
+        rows = db.conn.execute("SELECT marketplace FROM relist_sites WHERE item_id=? AND cycle=? AND state='left' AND "
+                               "why LIKE 'its title there is%'", (iid, last["cycle"])).fetchall()
     except Exception:  # noqa: BLE001 — no cycle tables (an old DB): nothing to put back
         return []
     out = [r["marketplace"] for r in rows]
+    now = _iso(_now())
     for mp in out:
         db.conn.execute("UPDATE relist_sites SET state='due', why=NULL, updated_at=? WHERE item_id=? AND marketplace=? "
-                        "AND state='left'", (_iso(_now()), iid, mp))
+                        "AND cycle=? AND state='left'", (now, iid, mp, last["cycle"]))
+    if out and last["state"] == "done":
+        db.conn.execute("UPDATE relist_cycles SET state='running', done_at=NULL, updated_at=? WHERE item_id=? AND "
+                        "cycle=?", (now, iid, last["cycle"]))
     db.conn.commit()
     return out
 

@@ -156,6 +156,24 @@ def test_a_relist_that_left_her_listing_for_its_title_goes_ahead_with_her_title(
     assert rs.posh_look({**page, "title": "Another listing"}, [HERS, *handedits.titles(db, iid)], None)["ours"] is False
 
 
+def test_a_closed_cycle_that_left_her_listing_is_opened_again(s, db, said):
+    """Live 2026-11-27: the silk pants' cycle closed at 9:55 PM with Poshmark left for her title."""
+    iid = live_everywhere(db)
+    db.conn.execute("INSERT INTO relist_cycles (item_id, cycle, state, started_at, done_at, updated_at) VALUES "
+                    "(?, 1, 'done', '2026-11-28T01:00:00+00:00', '2026-11-28T02:55:48+00:00', "
+                    "'2026-11-28T02:55:48+00:00')", (iid,))
+    for mp, state, why in (("poshmark", "left", f"its title there is “{HERS[:60]}”"), ("vinted", "relisted", None),
+                           ("ebay", "left", "posted 0 days ago — not a month old: it goes with the next cycle")):
+        db.conn.execute("INSERT INTO relist_sites (item_id, marketplace, cycle, state, old_url, why, updated_at) "
+                        "VALUES (?, ?, 1, ?, ?, ?, '2026-11-28T01:00:00+00:00')", (iid, mp, state, URLS.get(mp), why))
+    db.conn.commit()
+    assert handedits.seen(s, db, db.listing(iid, "poshmark"), {"title": HERS})["relist_again"] == ["poshmark"]
+    cycle = db.conn.execute("SELECT state, done_at FROM relist_cycles WHERE item_id=?", (iid,)).fetchone()
+    assert (cycle["state"], cycle["done_at"]) == ("running", None)
+    states = dict(db.conn.execute("SELECT marketplace, state FROM relist_sites WHERE item_id=?", (iid,)).fetchall())
+    assert states == {"poshmark": "due", "vinted": "relisted", "ebay": "left"}       # only the one left for her title
+
+
 def test_the_scan_lists_her_edits_and_changes_nothing(s, db, said):
     iid = live_everywhere(db)
     shops = s.path("db").parent / "shops"

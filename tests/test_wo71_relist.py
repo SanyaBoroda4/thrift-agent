@@ -859,6 +859,24 @@ def test_the_queue_posts_the_new_listing_at_her_own_price_on_each_site(s, db, si
     assert rc.price_for(db, iid, "poshmark") is None and rc.price_for(db, iid, "depop") is None
 
 
+def test_a_relist_whose_render_carries_an_older_price_still_goes_up_at_her_price(s, db, sites, said):
+    """Live 2026-11-27: four Poshmark relists (Solid & Striped: the render's $45, her price $140) waited 1.5 h after
+    their deletes — the queue's approval asked the render's price to be hers. A relist's price is her own, worked out
+    by the cycle: her approved price is the approval."""
+    from thrift_agent.post import runner
+    iid = up(db, price=140, on=("poshmark",))
+    renders = loads(db.item(iid)["renders"])
+    renders["poshmark"]["price"] = 45                         # an older price left on the render
+    db.set_item(iid, renders=renders)
+    assert runner.next_job(s, db, ["poshmark"], False) is None
+    rc.plan(s, db, NOW)
+    turn(s, db, "poshmark")
+    job = runner.next_job(s, db, ["poshmark"], False)
+    assert job is not None and job[0] == iid and job[2].price == 140
+    db.set_item(iid, owner_price=None)                        # never without her price
+    assert runner.next_job(s, db, ["poshmark"], False) is None
+
+
 def test_depops_listing_is_ours_by_the_sku_on_its_manage_page():
     """Live 2026-11-27: nine of the 98 Depop addresses aren't made of the title's words (the brand first, "&" as
     "amp", a title reworded since) — the SKU on /manage/ decides; the address only for a listing that shows none."""

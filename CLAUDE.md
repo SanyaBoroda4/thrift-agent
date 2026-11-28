@@ -610,7 +610,10 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   `relistsites.py`, tables `relist_cycles` / `relist_sites`, tests `tests/test_wo71_*.py`). **Switched on 2026-11-27
   8:12 PM (Alex's "go"), OFF again 8:37 PM** (Alex's rule: anything fails → off) — Depop's deletes failed ("the page
   reloaded during the take-down", nothing pressed) and a Vinted relist was refused (Vinted's new "Item must be
-  unused" dialog on New without tags); the first day's ten stand as report 83 lists. The switch:
+  unused" dialog on New without tags); **ON again 9:46 PM** after the four fixes (all ten Depop deletes and new
+  listings done by 9:56 PM, never two live), **OFF again ~10:15 PM**: four Poshmark relists waited 1.5 h after their
+  deletes — the queue's approval asked the render's (older) price to be hers; a relist's own price is the approval
+  now (`runner.next_job`). The first day's ten stand as report 83 lists. The switch:
   `relist_cycle.enabled` / `.start` in the repo's `config/settings.yaml` (never the Mac's local settings); nothing
   is planned before `start`; a row already deleted still gets its new listing while it is off (`follow`). The
   owner's rule of 2026-11-27: "if there is any doubt, it is always better to delete and relist".**

@@ -432,8 +432,12 @@ def next_job(s: Settings, db: DB, enabled: list[str], dry: bool,
         for mp in [m for m in enabled if m == "poshmark"]:   # Depop and Vinted follow Poshmark (crosslist, WO30)
             if mp not in renders:
                 continue
-            if not approved(it, renders[mp]):
-                continue        # nothing publishes without the owner's approved price
+            from thrift_agent import relistcycle     # WO71: a 30-day relist goes up at HER own price on this site
+            own = relistcycle.price_for(db, it["id"], mp)
+            if not approved(it, renders[mp]) and not (it["owner_price"] and own is not None):
+                continue        # nothing publishes without the owner's approved price — WO71 (live 2026-11-27: four
+                #                 Poshmark relists waited 1.5 h, their render's price older than hers): a relist's price
+                #                 is her own, worked out by the cycle — approved by her price, whatever the render says
             post = db.listing(it["id"], mp)
             if post and post["status"] in ("posted", "drafted", "posting", "failed", "skipped", "delisted", "sold"):
                 continue        # 'posting' after a crash = check the closet by hand, never re-post blindly; WO49: a
@@ -461,8 +465,7 @@ def next_job(s: Settings, db: DB, enabled: list[str], dry: bool,
                     crosslist.family_check(db, it["id"], mp, render.title, wrong)
             if (render := shop_window_render(db, it, render, renders)) is None:
                 continue        # WO50: a title that breaks the rules never reaches the site (said once)
-            from thrift_agent import relistcycle     # WO71: a 30-day relist goes up at HER own price on this site
-            if (own := relistcycle.price_for(db, it["id"], mp)) is not None and own != render.price:
+            if own is not None and own != render.price:
                 render = render.model_copy(update={"price": own})      # (one she raised here by hand is kept)
             return it["id"], mp, render, mode
     return None
