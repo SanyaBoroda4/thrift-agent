@@ -166,7 +166,7 @@ price_drop:                # WO71: ONE 10% cut on every site 14 days after an it
                            #   a site changes before it); true: the cut runs although the relist is still off
 
 relist_cycle:              # WO71 (the owner, 2026-11-27): unsold at day 30 → deleted on every site and posted again as a
-  enabled: false           #   new listing at her own price (thrift_agent/relistcycle.py). Switched on HERE (the repo,
+  enabled: true            #   new listing at her own price (thrift_agent/relistcycle.py). Switched on HERE (the repo,
   start: "2026-11-27T19:58:00-05:00"   # never the Mac's local settings; Alex's "go" — nothing starts
   per_day: 10              #   before `start` ("2026-11-28T14:00:00-05:00"); at most this many items a New York day.
 
