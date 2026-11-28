@@ -1164,6 +1164,10 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
                 pricedrop.announce(s, db)
                 if not quiet_hold(s, db):
                     from thrift_agent import relistcycle
+                    try:                                      # WO71's brake: off 2 h after a delete / 2 failed a day
+                        relistcycle.guard(s, db)
+                    except Exception as e:  # noqa: BLE001 — each site's turn asks it again before any delete
+                        db.log(None, "relist_brake_failed", f"{type(e).__name__}: {e}"[:200])
                     relistcycle.announce(s, db)               # WO71: the day's ONE "♻️ Fresh listings" line
             if not dry and photocheck.due(db) and not runner._paused(db) and not quiet_hold(s, db):   # WO45 §6, WO54
                 await photocheck.run(s, db, ps)

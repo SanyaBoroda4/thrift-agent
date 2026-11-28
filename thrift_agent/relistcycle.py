@@ -402,7 +402,7 @@ def plan(s: Settings | None, db: DB, now: datetime | None = None) -> list[str]:
     Nothing while the cycle is off or before its start; nothing while any site's delete path isn't ready (said once
     a day privately: an item is relisted on all its sites, never on half of them for want of a practice run)."""
     now = now or _now()
-    if not on(s, now):
+    if not on(s, now) or guard(s, db, now) is not None:     # the brake: nothing new is started while it holds
         return []
     waiting = due(s, db, now)
     if not waiting:
@@ -432,7 +432,7 @@ def _site_rows(db: DB, site: str, now: datetime) -> list:
     """The site's rows to work on now: `due`, or `skipped` whose day is over — the oldest cycle first."""
     rows = db.conn.execute("SELECT s.* FROM relist_sites s JOIN relist_cycles c ON c.item_id=s.item_id AND "
                            "c.cycle=s.cycle WHERE s.marketplace=? AND s.state IN (?, ?) AND c.state='running' "
-                           "ORDER BY c.started_at, s.item_id", (site, DUE, SKIPPED)).fetchall()
+                           "ORDER BY c.started_at, c.due_at, s.item_id", (site, DUE, SKIPPED)).fetchall()
     return [r for r in rows if r["state"] == DUE or ((t := _t(r["skip_until"])) is None or t <= now)]
 
 
@@ -501,10 +501,12 @@ def price_for(db: DB, iid: str, mp: str) -> int | None:
     return int(r["price"]) if r is not None and r["price"] else None
 
 
-def _requeue(s: Settings | None, db: DB, row, now: datetime) -> None:
+def _requeue(s: Settings | None, db: DB, row, now: datetime, pressed: datetime | None = None) -> None:
     """The old listing is GONE by its site's own data: the row back in line for the normal queue — no address, the
-    mark, her own price; Depop with its next SKU; Poshmark's item `ready` again (its queue takes ready items)."""
+    mark, her own price; Depop with its next SKU; Poshmark's item `ready` again (its queue takes ready items).
+    `deleted_at`: when it went (`pressed`: the press of an earlier turn that took after all — the brake's clock)."""
     iid, mp, cycle = row["item_id"], row["marketplace"], row["cycle"]
+    gone_at = _iso(min(pressed, now) if pressed is not None else now)
     extra = {}
     if mp == "depop":
         from thrift_agent import relist
@@ -514,7 +516,7 @@ def _requeue(s: Settings | None, db: DB, row, now: datetime) -> None:
     fields.update({"relisted_from": row["old_url"], "cycle": cycle, "relist_price": row["price"]})
     with db.tx():
         db.conn.execute("UPDATE relist_sites SET state=?, deleted_at=?, sku=?, why=NULL, updated_at=? WHERE item_id=? "
-                        "AND marketplace=? AND cycle=?", (DELETED, _iso(now), extra.get("sku"), _iso(now), iid, mp, cycle))
+                        "AND marketplace=? AND cycle=?", (DELETED, gone_at, extra.get("sku"), _iso(now), iid, mp, cycle))
         # (the deleted listing's last price and photo reads are never the new listing's: cleared, read again once up)
         db.upsert_listing(iid, mp, status="queued", url=None, listing_id=None, attempts=0, fields_json=fields,
                           price_live=None, price_read_at=None, photos_live=None, photos_read_at=None,
@@ -534,9 +536,12 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
         return True
     if not on(s, now) or ready(s, db, site) is not None:
         return False
+    brake = guard(s, db, now)
+    flight = _in_flight(db, site)
     adapter = relistsites.ADAPTERS[site]
     for row in _site_rows(db, site, now):
         iid = row["item_id"]
+        pressed = _t(row["deleted_at"])
         listing = db.listing(iid, site)
         if listing is None or listing["status"] != "posted" or listing["url"] != row["old_url"]:
             _leave(db, row, f"its row is {listing['status'] if listing is not None else 'gone'} now — not the "
@@ -545,6 +550,10 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
         if _sold(db, iid):
             _stop_item(db, iid, row["cycle"], "sold meanwhile: a take-down, never a relist")
             return True
+        if pressed is None and (brake is not None or flight):
+            # the brake: no new delete while paused; and ONE item off a site at a time — the next listing there is
+            # deleted only once the last one's new listing is up (a queue that stalls strands one item, not ten)
+            continue
         title = title_of(db, iid)
         try:
             seen = await adapter.look(s, db, poster, ctx, listing, title, now)
@@ -562,10 +571,11 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
             # our own delete, pressed on an earlier turn, took after all (the site's data lagged behind it): the
             # listing is gone by its own data now — never left deleted and not posted again
             db.log(iid, "relist_delete_took", {"site": site, "cycle": row["cycle"], "pressed": row["deleted_at"]})
-            _requeue(s, db, row, now)
+            _requeue(s, db, row, now, pressed=pressed)
             return True
         if seen.get("state") == "live" and int(row["tries"] or 0) >= TRIES:
             why = str(row["why"] or "the listing is still there after the delete")[:300]
+            note_failure(db, row, why, now)
             _set(db, row, state=FAILED, why=why)             # three presses, still there: left to her — said once
             notify.say(f"⚠️ {title} couldn't be deleted on {site_name} for its fresh listing after {TRIES} tries: "
                        f"{why}. It stays as it is there: {row['old_url']}")
@@ -576,6 +586,7 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
             # Delete was pressed there and its page now shows it neither for sale nor gone: nothing the cycle knows
             # — said once, left for a look (never a second press on it, never a new listing beside it)
             why = seen.get("why") or f"{site_name}'s own data doesn't show it for sale"
+            note_failure(db, row, f"after Delete was pressed: {why}", now)
             _set(db, row, state=FAILED, why=f"after Delete was pressed: {why}"[:300])
             notify.say(f"⚠️ {title}: Delete was pressed on {site_name} for its fresh listing, and its page now says "
                        f"neither gone nor for sale ({why}) — nothing more is done there: {row['old_url']}")
@@ -613,6 +624,11 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
         if seen.get("unknown") or seen.get("interest"):
             db.log(iid, "relist_despite", {"site": site, "cycle": row["cycle"], "unknown": seen.get("unknown") or [],
                                            "interest": seen.get("interest") or []})
+        if (brake := guard(s, db, now)) is not None or flight - {(iid, row["cycle"])}:
+            # Delete was pressed on an earlier turn and the listing still shows: never pressed again while the cycle is
+            # paused or another listing of this site is on its way — looked at again later (gone → posted again)
+            _set(db, row, skip_until=_iso(now + RETRY))
+            return True
         # right before the delete: a sale that arrived in the last minutes (GET /tasks once more, as before a price's
         # Save) stops it — a sold item is never deleted and posted again
         try:
@@ -635,6 +651,7 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
             _stop_item(db, iid, row["cycle"], f"{site_name} shows it sold")
             return True
         if got.get("dialog_differs"):                     # the form changed: nothing pressed — a new practice run
+            note_failure(db, row, f"its delete dialog changed ({got.get('error')})", now)
             record_practice(db, site, None)
             _skip(s, db, row, f"its delete dialog isn't the one the practice run recorded ({got.get('error')})", now)
             notify.say(f"♻️ {site_name}'s delete dialog changed ({got.get('error')}) — nothing was deleted; its "
@@ -646,6 +663,7 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
             # times in all, then left to her (above)
             tries = int(row["tries"] or 0) + 1
             why = str(got.get("error") or "the listing is still there after the delete")[:300]
+            note_failure(db, row, why, now)
             _set(db, row, tries=tries, why=why, state=SKIPPED, skip_until=_iso(now + RETRY), deleted_at=_iso(now))
             db.log(iid, "relist_failed", {"site": site, "cycle": row["cycle"], "why": why, "tries": tries})
             return True
@@ -660,6 +678,199 @@ def _sold(db: DB, iid: str) -> bool:
                 db.conn.execute("SELECT 1 FROM takedowns WHERE item_id=? LIMIT 1", (iid,)).fetchone())
 
 
+def _up_again(row, listing) -> bool:
+    """The row's new listing is live (another address than the deleted one)."""
+    return listing is not None and listing["status"] == "posted" and bool(listing["url"]) and \
+        listing["url"] != row["old_url"]
+
+
+def _in_flight(db: DB, site: str) -> set[tuple[str, int]]:
+    """This site's listings between their delete and their new listing — deleted and not yet up again, or Delete
+    pressed and not yet seen gone: (item, cycle)."""
+    return {(r["item_id"], r["cycle"]) for r in db.conn.execute(
+        "SELECT s.item_id, s.cycle FROM relist_sites s JOIN relist_cycles c ON c.item_id=s.item_id AND c.cycle=s.cycle "
+        "WHERE s.marketplace=? AND c.state='running' AND (s.state=? OR (s.state=? AND s.deleted_at IS NOT NULL))",
+        (site, DELETED, SKIPPED))}
+
+
+# ---------------------------------------------------------------- the brake (Alex, 2026-11-27: unattended nights)
+
+OFF_FOR = timedelta(hours=2)        # an item off a site this long after its delete (active time) → the cycle pauses
+FAILS_A_DAY = 2                     # this many relists failing in one New York day → the cycle pauses
+BRAKE = "relist_brake"              # kv: {"paused_at", "why", "resumed_at", "by"} — the pause in force, the last resume
+FAILS = "relist_failures"           # kv: [{"key", "item", "site", "cycle", "why", "at"}] — each relist that failed, once
+KEEP_FAILS = timedelta(days=3)
+RESUME = re.compile(r"^\s*(?:resume|restart|unpause)\s+(?:the\s+)?(?:30[\s-]*day\s+)?re[\s-]*lists?(?:ing)?\s*[.!]?\s*$",
+                    re.I)
+
+
+def _brake(db: DB) -> dict:
+    data = loads(db.kv_get(BRAKE)) or {}
+    return data if isinstance(data, dict) else {}
+
+
+def paused(db: DB) -> dict | None:
+    """The brake's pause in force ({"paused_at", "why", …}), None when the cycle isn't paused."""
+    b = _brake(db)
+    return b if b.get("paused_at") else None
+
+
+def _limits(s: Settings | None) -> tuple[timedelta, int]:
+    """(how long an item may stay off a site after its delete, how many relists may fail in a day) — settings
+    `relist_cycle.pause_after_hours` / `relist_cycle.pause_after_failures`, else 2 h and 2."""
+    try:
+        hours = float((s.get("relist_cycle.pause_after_hours") if s is not None else None) or OFF_FOR.total_seconds() / 3600)
+    except (TypeError, ValueError):
+        hours = OFF_FOR.total_seconds() / 3600
+    try:
+        fails = int((s.get("relist_cycle.pause_after_failures") if s is not None else None) or FAILS_A_DAY)
+    except (TypeError, ValueError):
+        fails = FAILS_A_DAY
+    return timedelta(hours=max(0.1, hours)), max(1, fails)
+
+
+def _failures(db: DB) -> list[dict]:
+    data = loads(db.kv_get(FAILS)) or []
+    return [f for f in data if isinstance(f, dict)] if isinstance(data, list) else []
+
+
+def note_failure(db: DB, row, why: str, now: datetime | None = None) -> bool:
+    """One relist that failed — a delete that didn't take, a delete dialog that changed, a new listing refused or
+    given up on — recorded ONCE per listing and cycle (the brake counts them per New York day). True when new."""
+    now = now or _now()
+    key = f"{row['item_id']}:{row['marketplace']}:{row['cycle']}"
+    with db.tx():
+        data = [f for f in _failures(db) if (t := _t(f.get("at"))) is not None and now - t < KEEP_FAILS]
+        new = not any(f.get("key") == key for f in data)
+        if new:
+            data.append({"key": key, "item": row["item_id"], "site": row["marketplace"], "cycle": row["cycle"],
+                         "why": str(why)[:200], "at": _iso(now)})
+        db.kv_set(FAILS, json.dumps(data))
+    if new:
+        db.log(row["item_id"], "relist_failure_noted", {"site": row["marketplace"], "cycle": row["cycle"],
+                                                        "why": str(why)[:200]})
+    return new
+
+
+def failed_today(s: Settings | None, db: DB, now: datetime | None = None) -> list[dict]:
+    """The relists that failed this New York day (since the last resume, when there was one)."""
+    now = now or _now()
+    since, day = _t(_brake(db).get("resumed_at")), local_day(s, now)
+    return [f for f in _failures(db) if (t := _t(f.get("at"))) is not None and local_day(s, t) == day
+            and (since is None or t > since)]
+
+
+def _scan_posts(db: DB, now: datetime) -> None:
+    """A new listing the queue failed (refused, a mismatch, set aside — never a publish being verified) or gave up on,
+    while its old one is already deleted: a relist that failed."""
+    for r in db.conn.execute("SELECT * FROM relist_sites WHERE state=?", (DELETED,)).fetchall():
+        listing = db.listing(r["item_id"], r["marketplace"])
+        err = str(listing["error"] or "") if listing is not None else ""
+        if listing is not None and listing["status"] == "failed" and not err.startswith((crosslist.UNCONFIRMED, MARK)):
+            note_failure(db, r, f"its new listing failed: {err}", now)
+        elif listing is not None and listing["status"] == "skipped":
+            note_failure(db, r, f"posting it again ended skipped: {err}", now)
+
+
+def _off_words(listing) -> str:
+    if listing is None:
+        return "no listing row"
+    status, err = listing["status"], str(listing["error"] or "")
+    if status == "queued":
+        return "its new listing is still waiting in line"
+    if status == "posting":
+        return "its new listing is being posted"
+    if status == "failed" and err.startswith(crosslist.UNCONFIRMED):
+        return "its new listing was submitted and isn't confirmed yet"
+    return f"its new listing is {status}" + (f": {err[:120]}" if err and not err.startswith(MARK) else "")
+
+
+def off_too_long(s: Settings | None, db: DB, now: datetime | None = None) -> list[dict]:
+    """The items off a site for longer than the limit since their delete — counted in active time (the quiet hours
+    stand still), from the last resume at the earliest: {"item", "site", "cycle", "seconds", "words"}."""
+    from thrift_agent import quiet
+    now = now or _now()
+    limit, _most = _limits(s)
+    since = _t(_brake(db).get("resumed_at"))
+    out = []
+    for r in db.conn.execute("SELECT * FROM relist_sites WHERE state=? AND deleted_at IS NOT NULL", (DELETED,)).fetchall():
+        listing = db.listing(r["item_id"], r["marketplace"])
+        start = _t(r["deleted_at"])
+        if start is None or _up_again(r, listing):
+            continue                                   # up again: follow() records it on the site's next turn
+        if since is not None and since > start:
+            start = since
+        secs = quiet.active_seconds(start, now, s)
+        if secs > limit.total_seconds():
+            out.append({"item": r["item_id"], "site": r["marketplace"], "cycle": r["cycle"], "seconds": int(secs),
+                        "words": _off_words(listing)})
+    return out
+
+
+def _span(seconds: int) -> str:
+    h, m = divmod(max(0, int(seconds)) // 60, 60)
+    return f"{h} h {m} min" if h else f"{m} min"
+
+
+def guard(s: Settings | None, db: DB, now: datetime | None = None) -> dict | None:
+    """The brake (Alex, 2026-11-27, before the cycle ran unattended at night): an item off a site for more than 2
+    hours after its delete, or 2 relists failed in one New York day → the cycle pauses itself — no new item is started
+    and nothing more is deleted; the listings already deleted still go up from the queue (`follow`, her price by
+    `price_for`); ONE private line says why. Released only by a person: "resume relists" in the private chat, or
+    `thrift relist-cycle --resume`. Returns the pause in force (None: not paused)."""
+    now = now or _now()
+    if (b := paused(db)) is not None:
+        return b
+    if not on(s, now):
+        return None
+    _scan_posts(db, now)
+    _limit, most = _limits(s)
+    long_off, fails = off_too_long(s, db, now), failed_today(s, db, now)
+    if not long_off and len(fails) < most:
+        return None
+    parts = []
+    if long_off:
+        parts.append("; ".join(f"{pricedrop_name(db, x['item'])} has been off {crosslist.LABEL.get(x['site'], x['site'])} "
+                               f"for {_span(x['seconds'])} since its delete ({x['words']})" for x in long_off))
+    if len(fails) >= most:
+        parts.append(f"{len(fails)} relists failed today: " + "; ".join(
+            f"{pricedrop_name(db, f['item'])} on {crosslist.LABEL.get(f['site'], f['site'])} ({f['why']})" for f in fails))
+    why = " — and ".join(parts)
+    new = {"paused_at": _iso(now), "why": why[:1500], "resumed_at": _brake(db).get("resumed_at"),
+           "off": [f"{x['item']}:{x['site']}" for x in long_off], "failed": [f["key"] for f in fails]}
+    with db.tx():
+        if (b := paused(db)) is not None:              # another site's worker paused it a moment ago: said once
+            return b
+        db.kv_set(BRAKE, json.dumps(new))
+    db.log(None, "relist_paused", {k: new[k] for k in ("why", "off", "failed")})
+    at = now.astimezone(_tz(s)).strftime("%I:%M %p").lstrip("0")
+    notify.say(f"⏸ The 30-day relist paused itself at {at}: {why}. Nothing more is deleted and no new item is "
+               "started; the listings already deleted still go up from the queue. Reply “resume relists” here to "
+               "start it again.")
+    return new
+
+
+def pricedrop_name(db: DB, iid: str) -> str:
+    try:
+        from thrift_agent import pricedrop
+        return pricedrop.short_name(db, iid)
+    except Exception:  # noqa: BLE001 — a name for a line: the title will do
+        return title_of(db, iid)
+
+
+def resume(db: DB, by: str, now: datetime | None = None) -> dict | None:
+    """The brake released (her / Alex's "resume relists", `thrift relist-cycle --resume`): the cycle goes on; the
+    failures and the time off before now no longer count (an item still off gets the full limit again). Returns the
+    pause it ended (None: there was none)."""
+    now = now or _now()
+    with db.tx():
+        was = paused(db)
+        db.kv_set(BRAKE, json.dumps({"paused_at": None, "why": None, "resumed_at": _iso(now), "by": by,
+                                     "last": (was or {}).get("why")}))
+    db.log(None, "relist_resumed", {"by": by, "was": (was or {}).get("why")})
+    return was
+
+
 def follow(s: Settings | None, db: DB, site: str) -> bool:
     """A row deleted earlier: once the queue has its new listing live — the old listing `relisted` with the new
     address, the card edited; a queue that gave up for good → `failed`, ONE private line. True when one settled."""
@@ -669,7 +880,7 @@ def follow(s: Settings | None, db: DB, site: str) -> bool:
         listing = db.listing(iid, site)
         if listing is None:
             continue
-        if listing["status"] == "posted" and listing["url"] and listing["url"] != row["old_url"]:
+        if _up_again(row, listing):
             _set(db, row, state=RELISTED, new_url=listing["url"], posted_at=listing["posted_at"])
             db.log(iid, "relisted_fresh", {"site": site, "cycle": row["cycle"], "old": row["old_url"],
                                            "new": listing["url"], "price": listing["price"]})
@@ -682,6 +893,7 @@ def follow(s: Settings | None, db: DB, site: str) -> bool:
             worked = True
         elif listing["status"] == "skipped":
             why = f"posting it again ended skipped: {listing['error'] or ''}"[:300]
+            note_failure(db, row, why)
             _set(db, row, state=FAILED, why=why)
             notify.say(f"⚠️ {title_of(db, iid)} was deleted on {crosslist.LABEL.get(site, site)} for its fresh "
                        f"listing, but the new one didn't go up: {why}")
@@ -772,7 +984,8 @@ def beat(s: Settings | None, db: DB, now: datetime | None = None) -> dict:
     """For the heartbeat (thrift-api's 9 PM "Today: … · 7 relisted"): the items relisted today, and how many wait."""
     try:
         return {"today": len(relisted_today(s, db, now)), "day": local_day(s, now), "running": db.conn.execute(
-            "SELECT COUNT(*) FROM relist_cycles WHERE state='running'").fetchone()[0]}
+            "SELECT COUNT(*) FROM relist_cycles WHERE state='running'").fetchone()[0],
+                **({"paused": True} if paused(db) is not None else {})}
     except Exception:  # noqa: BLE001 — the heartbeat never fails for it
         return {}
 
@@ -1219,6 +1432,9 @@ def doctor_lines(s: Settings | None, db: DB, now: datetime | None = None) -> lis
     n = len(due(s, db, now))
     running = db.conn.execute("SELECT COUNT(*) FROM relist_cycles WHERE state='running'").fetchone()[0]
     out = [f"♻️ 30-day relist: {switch} · {n} item{'s' if n != 1 else ''} due · {running} under way"]
+    if (b := paused(db)) is not None:
+        out.append(f"  ⏸ paused itself at {b.get('paused_at')}: {str(b.get('why') or '')[:300]} — reply “resume "
+                   "relists” in the private chat")
     if (missing := not_ready(s, db)):
         out.append("  not ready (its listings wait until its delete is practised; the other sites go ahead): "
                    + "; ".join(f"{crosslist.LABEL[mp]} — {why}" for mp, why in missing.items()))
@@ -1229,4 +1445,5 @@ def status(db: DB) -> dict:
     """For `thrift relist-cycle --status` and the report."""
     cycles = [dict(r) for r in db.conn.execute("SELECT * FROM relist_cycles ORDER BY started_at DESC LIMIT 60")]
     sites = [dict(r) for r in db.conn.execute("SELECT * FROM relist_sites ORDER BY updated_at DESC LIMIT 240")]
-    return {"practice": practices(db), "cycles": cycles, "sites": sites}
+    return {"practice": practices(db), "cycles": cycles, "sites": sites, "brake": _brake(db),
+            "failures": _failures(db)}

@@ -1024,6 +1024,10 @@ def text_cmd(item_id: str,
                                  dry=dry_run)
     if rest := {k: v for k, v in descriptions.items() if k not in titled}:
         made += edits.queue_text(db, item_id, descriptions=rest, sites=list(rest), dry=dry_run)
+    if title and not dry_run:
+        from thrift_agent import handedits
+        if handedits.retitle(db, item_id, title):        # her title corrected: the item's own, every relist keeps it
+            print(escape(f"her title on {item_id} corrected — the item's own now: {title}"))
     if not made:
         print(f"nothing to change: {item_id} shows that on every site it is live on")
         return
@@ -2116,6 +2120,9 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
                      keep_lower: str = typer.Option(None, "--keep-lower", help="an item id: every site where "
                                                     "she lowered its price by hand keeps HER price at the relist (the "
                                                     "twin of her 'keep her lower price …')"),
+                     resume: bool = typer.Option(False, "--resume", help="the brake released: a cycle that paused "
+                                                 "itself (an item off a site 2 h after its delete, or 2 relists "
+                                                 "failed in a day) goes on — the twin of 'resume relists'"),
                      url: str = typer.Option(None, "--url", help="with --record: the page's address"),
                      candidate: list[str] = typer.Option(None, "--candidate", help="with --record (Depop / Vinted): "
                                                          "a JSON address of the site to read once with GET")) -> None:
@@ -2126,6 +2133,11 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
     `.start` in config/settings.yaml. Nothing here deletes anything."""
     from thrift_agent import crosslist, quiet, relistcycle
     s, db = settings(), _db()
+    if resume:
+        was = relistcycle.resume(db, "cli")
+        print(escape("the 30-day relist goes on" + (f" — it had paused itself: {was.get('why')}" if was else
+                                                    " (it wasn't paused; the day's failures count from now)")))
+        return
     if keep_lower:
         try:
             kept = relistcycle.keep_item(db, keep_lower.strip())
@@ -2169,6 +2181,11 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
         st = relistcycle.status(db)
         print(f"switched on: {relistcycle.on(s)} (relist_cycle.enabled {s.get('relist_cycle.enabled', False)}, start "
               f"{s.get('relist_cycle.start')}, {relistcycle.per_day(s)} items a day)")
+        brake = st["brake"]
+        print(escape(f"brake: PAUSED since {brake.get('paused_at')}: {brake.get('why')}" if brake.get("paused_at") else
+                     f"brake: not paused (last resumed {brake.get('resumed_at') or 'never'}) · failed today: "
+                     f"{len(relistcycle.failed_today(s, db))} · off over the limit: "
+                     f"{len(relistcycle.off_too_long(s, db))}"))
         for mp in relistcycle.ORDER:
             rec = st["practice"].get(mp) or {}
             why = relistcycle.ready(s, db, mp)
@@ -2188,7 +2205,7 @@ def relist_cycle_cmd(plan: bool = typer.Option(False, "--plan", help="the roll-o
         return
     if not plan:
         raise typer.BadParameter("--plan [--send] | --status | --practice <site> | --record <site> --url <address> "
-                                 "| --keep-lower <item>")
+                                 "| --keep-lower <item> | --resume")
     data = relistcycle.rollout(s, db)
     text = relistcycle.rollout_text(data)
     print(escape(text))

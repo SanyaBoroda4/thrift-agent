@@ -400,6 +400,7 @@ def test_an_open_offer_waits_two_days_at_most_then_the_listing_is_relisted(s, db
     assert row["state"] == "skipped" and row["offer_since"] == iso(NOW) and row["skip_until"] == TOMORROW
     assert row["why"].startswith("an open offer: 1 open offer (waited for until ")
     assert turn(s, db, "poshmark") is True and states(db, iid)["poshmark"] == "deleted"   # the other sites go ahead
+    posted_again(db, iid, "poshmark", NOW + timedelta(minutes=5))      # (up again: WO71's brake stays off)
     day1 = NOW + timedelta(days=1, hours=4, minutes=6)
     assert turn(s, db, "depop", day1) is True and sites["depop"].deletes == []            # still within the 2 days
     assert site_row(db, iid, "depop")["offer_since"] == iso(NOW)                          # since its first sight
@@ -508,7 +509,8 @@ def test_a_delete_that_took_after_all_is_never_left_deleted_and_not_posted_again
     """Delete pressed, the site's own data still showing the listing a minute later (its data lags) — and gone at the
     next look: that was OUR delete; the row goes back in line. (A listing gone that the cycle never pressed Delete
     on is WO56's "gone from <Site>": never relisted.)"""
-    iid = up(db)
+    s.data["relist_cycle"]["pause_after_failures"] = 99     # (the brake's own tests: test_wo71_brake.py)
+    iid = up(db, on=("poshmark", "vinted"))
     rc.plan(s, db, NOW)
     sites["poshmark"].gone = {"gone": False, "error": "Delete pressed, but Poshmark's public page still shows the listing"}
     assert turn(s, db, "poshmark") is True and db.listing(iid, "poshmark")["status"] == "posted"
@@ -519,7 +521,7 @@ def test_a_delete_that_took_after_all_is_never_left_deleted_and_not_posted_again
     other = up(db, seq=2)                                   # … and one whose page then says neither gone nor for sale
     rc.start(s, db, other, NOW, NOW)
     sites["depop"].gone = {"gone": False, "error": "Delete listing pressed, but it is still there"}
-    assert turn(s, db, "depop") is True and turn(s, db, "depop") is True       # the first item's, then this one's
+    assert turn(s, db, "depop") is True
     sites["depop"].seen = {"state": "other", "why": "Depop shows it paused"}
     for _ in range(2):
         turn(s, db, "depop", NOW + timedelta(minutes=31))
@@ -619,12 +621,11 @@ def test_the_second_cycle_reads_only_the_present_listing(s, db, sites, said):
     raised = up(db, seq=2, price=35, on=("poshmark",))
     change(db, raised, "poshmark", 75, 67, days_ago=20)
     assert rc.plan(s, db, NOW) == [cut, raised]
-    turn(s, db, "poshmark")
-    turn(s, db, "poshmark")
-    for iid, price in ((cut, 40), (raised, 75)):
+    for n, (iid, price) in enumerate(((cut, 40), (raised, 75))):     # ONE item off a site at a time (the brake)
+        assert turn(s, db, "poshmark", NOW + timedelta(minutes=10 * n)) is True
         assert rc.price_for(db, iid, "poshmark") == price
-        posted_again(db, iid, "poshmark", NOW + timedelta(minutes=5), price=price)
-    turn(s, db, "poshmark", NOW + timedelta(minutes=6))
+        posted_again(db, iid, "poshmark", NOW + timedelta(minutes=10 * n + 5), price=price)
+        assert turn(s, db, "poshmark", NOW + timedelta(minutes=10 * n + 6)) is True        # its follow-up
     assert cycle_state(db, cut) == "done" and cycle_state(db, raised) == "done"
     got = own(db, cut, "poshmark")
     assert (got["price"], got["hand_cut"], got["hand_raise"]) == (40, False, False)

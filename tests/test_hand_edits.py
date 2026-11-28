@@ -204,3 +204,35 @@ def test_the_scan_lists_her_edits_and_changes_nothing(s, db, said):
     assert sorted((d["site"], d["found"]) for d in found) == [("poshmark", {"title": HERS}),
                                                                ("vinted", {"brand": "SKIMS"})]
     assert db.item(iid)["owner_title"] is None and edits(db, iid) == {} and said.ops == []
+
+
+def test_her_title_corrected_by_thrift_text_is_the_items_own_and_every_site_gets_it(s, db, said, monkeypatch):
+    """Alex, 2026-11-27: her typo "lLauren" fixed everywhere — the site she wrote it on too — and the rest of her
+    title as she wrote it. `thrift text <item> --title …` queues the edits (each carrying what its site shows now),
+    then the corrected title is the item's own; a site still showing her typo until its edit lands is no new edit."""
+    from typer.testing import CliRunner
+
+    from thrift_agent import cli
+    typo = "Lauren Ralph lLauren Striped Dress Shirt Classic Fit Cotton size L"
+    fixed = "Lauren Ralph Lauren Striped Dress Shirt Classic Fit Cotton size L"
+    iid = live_everywhere(db)
+    handedits.seen(s, db, db.listing(iid, "vinted"), {"title": typo})            # hers, on Vinted
+    db.conn.execute("UPDATE listing_edits SET status='done'")                     # her title landed on the others
+    monkeypatch.setattr(cli, "_db", lambda: db)
+    got = CliRunner().invoke(cli.app, ["text", iid, "--title", fixed])
+    assert got.exit_code == 0, got.output
+    text = {mp: p for mp, p in edits(db, iid, "text").items()}
+    pending = {r["marketplace"]: json.loads(r["payload"]) for r in db.conn.execute(
+        "SELECT * FROM listing_edits WHERE item_id=? AND status='pending'", (iid,))}
+    assert set(pending) == {"poshmark", "depop", "vinted"} and pending["vinted"]["expect_title"] == typo
+    assert pending["vinted"]["title"] == fixed and pending["depop"]["first_line"] == fixed
+    assert text
+    it = db.item(iid)
+    assert it["owner_title"] == fixed and loads(it["renders"])["poshmark"]["title"] == fixed
+    assert loads(db.listing(iid, "vinted")["fields_json"])["title"] == fixed
+    assert loads(db.listing(iid, "depop")["fields_json"])["description"].splitlines()[0] == fixed
+    ledger = loads(it["hand_edits"])["title"]
+    assert ledger["value"] == fixed and typo in ledger["was"]
+    db.conn.execute("UPDATE listing_edits SET status='done'")
+    assert handedits.seen(s, db, db.listing(iid, "vinted"), {"title": typo}) == {}   # not landed yet: never hers
+    assert handedits.seen(s, db, db.listing(iid, "vinted"), {"title": fixed}) == {}

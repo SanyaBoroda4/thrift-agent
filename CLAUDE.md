@@ -112,7 +112,9 @@ official API with no browser, LIVE since 2026-11-11** (the section "eBay — the
   left as it is), the item's own (`owner_title` / `owner_brand`, the Poshmark render every relist posts from, every
   site's fields), a WO71 relist left "not ours" for her title put back in line (the looks take her title and our
   earlier ones, `handedits.titles`), ONE private "✍️ <name>: her own edit on Poshmark is now the item's — …".
-  `thrift hand-edits --scan | --apply [--item <id>]`. The first scan (2026-11-27, 94 Poshmark listings + Vinted's
+  `thrift hand-edits --scan | --apply [--item <id>]`. A title of hers corrected by the operator (`thrift text <item>
+  --title …` on an item whose title is hers — her typo "lLauren" fixed, 2026-11-27): the edits on every live site,
+  her own included, then the corrected title is the item's own (`handedits.retitle`; her wording kept in `was`). The first scan (2026-11-27, 94 Poshmark listings + Vinted's
   titles): the silk pants (title, brand SKIMS), three titles (two Poshmark, one Vinted) and one description line —
   and the three brand forms above, now ours.
 
@@ -619,6 +621,20 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   `relist_cycle.enabled` / `.start` in the repo's `config/settings.yaml` (never the Mac's local settings); nothing
   is planned before `start`; a row already deleted still gets its new listing while it is off (`follow`). The
   owner's rule of 2026-11-27: "if there is any doubt, it is always better to delete and relist".**
+  - **The brake** (Alex, 2026-11-27, before it ran unattended at night; `relistcycle.guard`, `tests/test_wo71_brake.py`):
+    an item off a site more than 2 hours after its delete (`off_too_long`: a `deleted` row whose new listing isn't
+    live; ACTIVE time — the quiet hours stand still; from the last resume at the earliest), or 2 relists failed in one
+    New York day (`note_failure`, kv `relist_failures`, once per listing and cycle: a delete that didn't take, a
+    delete dialog that changed, a new listing failed — never one being verified — or given up on) → the cycle
+    pauses itself (kv `relist_brake`): no new delete, no new item (`plan`); every listing already deleted still goes
+    up from the queue (`follow`, `price_for`), a delete pressed before the pause that took is still posted again,
+    one still showing is never pressed again while paused; ONE private "⏸ The 30-day relist paused itself at …:
+    <why>. … Reply “resume relists” here to start it again." Released only by a person: "resume relists" in the
+    private chat (`approve._route_ops`, `RESUME`) or `thrift relist-cycle --resume` (what made it pause no longer
+    counts). Settings `relist_cycle.pause_after_hours` / `pause_after_failures`. With it, **ONE item off a site at a
+    time** (`_in_flight`): a site's next listing is deleted only once the last one's new listing is up there (live
+    2026-11-27: Depop deleted ten in two minutes while its new listings waited for memory). A site's rows go
+    longest-overdue first within a day's batch. `--status` / doctor / the heartbeat show the pause.
   - **Who** (`due`): an item past day 30 of its clock, for sale on its sites (`pricedrop.relist_due`), not a test
     item, not excluded by her "no relist" (a reply to its card: `items.no_relist`, `approve._reply_no_relist`), no
     cycle under way, none started in the last 7 days (`AGAIN_AFTER`: a cycle that closed with nothing posted again —
@@ -1686,7 +1702,7 @@ backfill waits for its plan (`--not-before`).**
   item holds, our title and price; queued for the running poster) · `pause <site>` / `resume <site> [--dry]` · `canary
   [--check <site|all> | --make [<item>]]` · `crosslist …` (see Cross-listing) · `catalogs check | refresh` ·
   `recategorize <item> "<path>" --dry-run|--now` · `titles --review [--send] | --apply` · `brand-fix <item> …` ·
-  `cover-fix <item> …` · `relist-cycle --plan [--send] | --status | --practice <site>` (WO71) · `price-drop --list | --skip | --dry-run | --now <item>` · `login --site poshmark|vinted|depop`.
+  `cover-fix <item> …` · `relist-cycle --plan [--send] | --status | --practice <site> | --resume` (WO71) · `price-drop --list | --skip | --dry-run | --now <item>` · `login --site poshmark|vinted|depop`.
 - Sales: `sales [--open|--unmatched|--all] | sales match <sale> <item> | delist --run | --verify … | --practice … | --item
   <item> --marketplace poshmark | relist <item> | orders --sweep | --probe | sync --push [--all] | api ping | cleanup`.
 - WO57: `ebay status | price [bases…] [--items N] | plan <item> | validate <item> | first <item> [--yes] | backfill

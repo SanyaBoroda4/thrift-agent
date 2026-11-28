@@ -402,6 +402,12 @@ ALLOWED = [
     # … and the two prices Alex had kept for her (2026-11-27: a card price she had corrected by hand?) — the relist
     # goes on at her lower price whatever she answers
     ("relistcycle.py", "Were they corrections? Reply “price <amount>” to the item's card", "correction"),
+    # … and its brake (Alex, 2026-11-27, for unattended nights): an item off a site 2 h after its delete, or 2 relists
+    # failed in a day, stops the cycle's NEW deletes only — every item already deleted still goes up, nothing of hers
+    # waits; "resume relists" is the operator's release, in the private chat
+    ("relistcycle.py", "Nothing more is deleted and no new item is started; the listings already deleted still go "
+                       "up", "operator"),
+    ("relistcycle.py", "reply “resume relists” in the private chat", "operator"),
     ("approve.py", "Poshmark has no {…} under {…} — reply 'category {…} › …' with its name", "answer"),
     ("approve.py", "The sales tracker didn't answer — reply again in a minute", "answer"),
     ("approve.py", "Condition: reply 'condition nwt'", "answer"),

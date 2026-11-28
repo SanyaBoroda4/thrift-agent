@@ -1281,6 +1281,12 @@ def _route_ops(s: Settings, db: DB, update: dict) -> str:
         if row is not None and row["kind"] in ("refused", "skipped"):     # WO39: a refused form — 'retry'
             return _reply_skipped(s, db, bot, row["ref"], text, mid, kind=row["kind"])
     from thrift_agent import relistcycle
+    if relistcycle.RESUME.match(text):              # WO71's brake: a cycle that paused itself goes on
+        was = relistcycle.resume(db, "chat")
+        bot.send_message("✓ The 30-day relist goes on — " + ("the next deletes start on the sites' next idle turns; "
+                                                             "what made it pause no longer counts" if was else
+                                                             "it wasn't paused"), reply_to=mid)
+        return f"ops: resume relists ({'was paused' if was else 'not paused'})"
     if (keep := relistcycle.KEEP_LOWER.match(text)) is not None:        # WO71: a price she lowered by hand stays
         from thrift_agent import crosslist
         got = relistcycle.keep_lower(db, keep[1])

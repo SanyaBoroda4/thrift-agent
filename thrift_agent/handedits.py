@@ -261,6 +261,43 @@ def adopt(s, db: DB, row, found: dict, now: datetime | None = None, say: bool = 
             "poshmark_brand_looked_up": looked_up}
 
 
+def retitle(db: DB, iid: str, title: str, now: datetime | None = None) -> bool:
+    """A title of hers corrected by the operator (`thrift text --title` on an item whose title is hers — Alex,
+    2026-11-27: her typo "lLauren" fixed, "the rest of her title stays as she wrote it"): the corrected one becomes the
+    item's own — owner_title, the Poshmark render every relist posts from, every site's record, the ledger's value —
+    and her earlier wording is kept with our values before (`was`): a site still showing it is an edit not landed yet,
+    never a new edit of hers. The edits themselves are queued first (each carries what its site shows now). True when
+    the item's title was hers."""
+    it = db.item(iid)
+    title = " ".join(str(title or "").split())
+    if it is None or not it["owner_title"] or not title:
+        return False
+    ledger = _ledger(it)
+    entry = ledger.get("title") or {}
+    before = [*(entry.get("was") or []), entry.get("value"), it["owner_title"]]
+    old = [v for v in dict.fromkeys(str(v) for v in before if v) if not _same("title", v, title)]
+    ledger["title"] = {**entry, "value": title, "at": _iso(now or _now()), "was": old[-WAS_MAX:], "corrected": True}
+    renders = loads(it["renders"]) or {}
+    posh = dict(renders.get("poshmark") or {})
+    posh["title"] = title
+    renders["poshmark"] = posh
+    db.set_item(iid, owner_title=title, renders=renders, hand_edits=json.dumps(ledger))
+    for r in db.listings_for(iid):
+        f = loads(r["fields_json"]) or {}
+        if not f:
+            continue
+        if r["marketplace"] in ("vinted", "ebay") and f.get("title") is not None:
+            f["title"] = title
+        elif r["marketplace"] == "depop" and f.get("description"):
+            _first, sep, rest = str(f["description"]).partition("\n")
+            f["description"] = f"{title}{sep}{rest}"
+        else:
+            continue
+        db.upsert_listing(iid, r["marketplace"], fields_json=f)
+    db.log(iid, "hand_edit_corrected", {"title": title, "was": it["owner_title"]})
+    return True
+
+
 def _relist_again(db: DB, iid: str, site: str) -> list[str]:
     """WO71: the item's latest relist that left a listing as "not ours" for its title — her title — puts it back in
     line; a cycle already closed for it is opened again (live 2026-11-27: the silk pants' cycle closed at 9:55 PM with
