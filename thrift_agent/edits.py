@@ -109,6 +109,21 @@ def _failed(db: DB, row, why: str, title: str) -> None:
     db.log(row["item_id"], "listing_edit_failed", {"site": row["marketplace"], "why": why, "attempts": attempts})
 
 
+def landed(payload: dict, shown) -> bool:
+    """A text edit's page reads another text than the one it was to replace (its `mismatch`): is it the NEW one — our
+    own edit, saved earlier, whose read had missed it — rather than one she typed? (pure) The title (Depop: its first
+    line) compared without its spacing, else a description's start."""
+    import html
+    key = lambda x: " ".join(html.unescape(str(x or "")).split())          # noqa: E731
+    if not key(shown):
+        return False
+    target = payload.get("title") or payload.get("first_line")
+    if target:
+        return key(shown) == key(target)
+    desc = payload.get("description")
+    return bool(desc) and key(desc).startswith(key(shown)[:80]) and len(key(shown)) >= 20
+
+
 def _skip(db: DB, row, why: str) -> None:
     _update(db, row["id"], status="skipped", error=why, done_at=_iso(_now()))
     db.log(row["item_id"], "listing_edit_skipped", {"site": row["marketplace"], "why": why})
@@ -330,6 +345,13 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx, sites: list[str],
             else:
                 out = await poster.set_text(url, payload, dry=dry, shots=shots, go=go, sku=iid,
                                             fields=loads(listing["fields_json"]) or {})
+            if out.get("mismatch") is not None and landed(payload, out["mismatch"]):
+                # the page shows OUR new text already — an earlier save its read missed (live 2026-11-28 8:12 AM: the
+                # dress shirt's corrected Vinted title was taken for a hand change, "changed by hand?" said privately)
+                _done(db, row, f"{what}: the site shows it now (an earlier save)", row["evidence"])
+                _mirror(db, iid, site, payload)
+                _say_done(db, row, title, what, label)
+                return True
             if out.get("mismatch") is not None:
                 _skip(db, row, f"the site shows another text than we posted (changed by hand?): {out['mismatch']}")
                 notify.say(f"✏️ {title} on {label}: the listing shows another title than we posted — changed by hand? "

@@ -277,6 +277,27 @@ def test_a_title_she_changed_by_hand_is_left_as_it_is(tmp_path, monkeypatch):
     assert said and "Left as it is" in said[0]
 
 
+def test_a_page_that_already_shows_our_new_title_is_our_edit_done_never_her_hand_change(tmp_path, monkeypatch):
+    """Live 2026-11-28 8:12 AM (the dress shirt's corrected Vinted title): the save landed, its read had missed it, and
+    the retry found our NEW title on the page — taken for a hand change ("changed by hand? Left as it is.", said
+    privately). A page showing our target is our edit, done; one showing a third text is still hers."""
+    s = _settings(tmp_path)
+    db = DB(s.path("db"))
+    iid = _live(db)
+    said = []
+    monkeypatch.setattr(edits.notify, "say", said.append)
+    monkeypatch.setattr(edits, "may_edit", lambda *a, **k: True)
+    new = "BCBG Max Azria Black Slouchy Shoulder Bag"
+    edits.queue_text(db, iid, new, sites=["vinted"])
+    asyncio.run(edits.run_one(s, db, "vinted", TextPoster(mismatch=f"  {new} "), None, ["vinted"]))
+    row = db.conn.execute("SELECT status, error FROM listing_edits WHERE kind='text'").fetchone()
+    assert row["status"] == "done" and json.loads(db.listing(iid, "vinted")["fields_json"])["title"] == new
+    assert not [m for m in said if "changed by hand" in m]
+    assert edits.landed({"first_line": new}, new) and not edits.landed({"title": new}, "Her own bag title")
+    assert edits.landed({"description": "Black slouchy bag with a knotted strap."}, "Black slouchy bag with a knotted")
+    assert not edits.landed({"title": new}, "")
+
+
 def test_an_old_poshmark_title_is_fixed_before_the_form_opens(tmp_path, monkeypatch):
     s = _settings(tmp_path)
     db = DB(s.path("db"))
