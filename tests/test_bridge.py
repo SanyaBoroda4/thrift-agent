@@ -1005,6 +1005,17 @@ def test_the_job_payload_for_depop(tmp_path, selectors):
     assert job["copy"] == {"title": TITLE, "description": f"{TITLE}\n\nRed flats.\n\n#toryburch"}
     assert job["fields"]["category"] == "Women > Footwear > Ballet shoes" and job["fields"]["shipping"] == "Depop Shipping"
     assert job["fields"]["brand_typed"] == "Tory Burch"
+    assert job["fields"]["gender"] is None                    # a Women's category: no Gender on the form
+
+
+def test_a_kids_items_gender_goes_into_the_depop_job(tmp_path, selectors):
+    """Live 2026-11-28 10:05 AM (the Zara girls tie top's relist): the job carried no gender, the page pressed its
+    fallback "Unisex", and the read-back — rightly — wanted "Girls": nothing was posted. The item's own goes."""
+    f = depop_fields()
+    f.category, f.gender = "Kids > Tops > Blouses", "Girls"
+    out, fake, _ = run(_with_fake([Outcome("dryrun")], mp="depop", selectors_path=selectors.path, dry=True,
+                                  tmp=tmp_path, fields=f))
+    assert fake.jobs[0]["fields"]["gender"] == "Girls"
 
 
 def test_a_result_is_recorded_in_listings(tmp_path, selectors, monkeypatch):
