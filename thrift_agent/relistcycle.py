@@ -44,6 +44,7 @@ PER_DAY = 10                                 # items started a New York day
 LISTING_AGE = timedelta(days=30)             # a site's own listing younger than this stays for this cycle (`stays`;
 #                                              pricedrop.RELIST_AFTER — the item's month, here the listing's own)
 AGAIN_AFTER = timedelta(days=7)              # an item's next cycle never starts sooner after its last one (`due`)
+OFFER_WAIT = timedelta(days=2)               # the owner, 2026-11-27: an open offer is waited for 2 days at most
 INTEREST_DAYS = 3                            # a buyer's conversation this recent keeps the listing for today
 TRIES = 3                                    # a site's delete failed this often: ONE private line, left to her
 RETRY = timedelta(minutes=30)                # a delete not confirmed gone: the listing is looked at again this soon
@@ -346,8 +347,8 @@ def ready(s: Settings | None, db: DB, site: str) -> str | None:
     adapter = relistsites.ADAPTERS.get(site)
     if adapter is None:
         return "no relist known for this site"
-    if (why := adapter.unread(db)) is not None:
-        return why
+    # (a reader not proven on the live site no longer holds a site back — the owner, 2026-11-27: "if there is any
+    # doubt, it is always better to delete and relist"; what it can't read is relisted all the same)
     if not adapter.needs_practice:
         return None
     rec = practices(db).get(site)
@@ -407,13 +408,16 @@ def plan(s: Settings | None, db: DB, now: datetime | None = None) -> list[str]:
     if not waiting:
         return []
     if (missing := not_ready(s, db)):
+        # the owner, 2026-11-27: an item goes ahead on the sites that are clear — a site not ready (its practice
+        # run not passed on the current form) keeps its listings as they are until it is; said once a day
+        sites = [mp for mp in ORDER if s is None or mp == "poshmark" or mp in crosslist.enabled(s)]
+        if all(mp in missing for mp in sites):
+            return []                                  # no site can delete at all: nothing is started
         day = local_day(s, now)
         if db.kv_get(WAITING) != day:
             db.kv_set(WAITING, day)
-            notify.say(f"♻️ {len(waiting)} item{'s are' if len(waiting) != 1 else ' is'} due for a fresh listing, "
-                       "but nothing is deleted yet: " + "; ".join(f"{crosslist.LABEL[mp]} — {why}"
-                                                                   for mp, why in missing.items()) + ".")
-        return []
+            notify.say("♻️ Fresh listings go ahead without " + "; ".join(
+                f"{crosslist.LABEL[mp]} ({why})" for mp, why in missing.items()) + " until its delete is practised.")
     room = per_day(s) - started_on(s, db, local_day(s, now))
     out = []
     for iid, when in waiting[:max(0, room)]:
@@ -546,9 +550,10 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
             seen = await adapter.look(s, db, poster, ctx, listing, title, now)
         except AccountBlocked:
             raise
-        except Exception as e:  # noqa: BLE001 — unreadable is never "none": this site waits for tomorrow
-            _skip(s, db, row, f"its own data couldn't be read ({type(e).__name__}: {e})"[:300], now)
-            return True
+        except Exception as e:  # noqa: BLE001 — the owner, 2026-11-27: doubt relists — the listing is OURS by our
+            # own record of its address; its delete reads the site again and proves it gone before a new one goes up
+            seen = {"state": "live", "ours": None, "busy": [], "reserved": [], "interest": [],
+                    "unknown": [f"its own data couldn't be read ({type(e).__name__}: {e})"[:300]]}
         site_name = crosslist.LABEL.get(site, site)
         if seen.get("state") == "sold":
             _stop_item(db, iid, row["cycle"], f"{site_name} shows it sold")
@@ -585,13 +590,29 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
                    say=f"♻️ {title}: {site_name}'s listing at {row['old_url']} isn't the one the agent recorded "
                        f"({seen.get('why') or 'its own data differs'}) — left as it is, not relisted there.")
             return True
-        if seen.get("unknown"):
-            _skip(s, db, row, "can't tell whether a buyer is in the middle of it: " + "; ".join(seen["unknown"]), now)
+        if seen.get("hold"):                              # eBay: this month's free listings used up (a fee, no buyer)
+            _skip(s, db, row, "; ".join(seen["hold"]), now, until=seen.get("until"))
+            return True
+        # the owner's rule (2026-11-27): "if there is any doubt, it is always better to delete and relist" — ONLY a
+        # real deal in progress waits: reserved / a pending sale while it is, an open offer 2 days at most; a buyer's
+        # bundle, comment or chat and anything unreadable are noted and the listing goes ahead
+        if seen.get("reserved"):
+            _skip(s, db, row, "a sale in progress: " + "; ".join(seen["reserved"]), now)
             return True
         if seen.get("busy"):
-            _skip(s, db, row, "a buyer is in the middle of it: " + "; ".join(seen["busy"]), now,
-                  until=seen.get("until"))
-            return True
+            since = _t(row["offer_since"]) if "offer_since" in row.keys() else None
+            if since is None:
+                _set(db, row, offer_since=_iso(now))
+                since = now
+            if now - since < OFFER_WAIT:
+                _skip(s, db, row, "an open offer: " + "; ".join(seen["busy"])
+                      + f" (waited for until {(since + OFFER_WAIT).astimezone(_tz(s)):%a %b %d})", now)
+                return True
+            db.log(iid, "relist_offer_waited", {"site": site, "cycle": row["cycle"], "since": _iso(since),
+                                                "offers": seen["busy"]})
+        if seen.get("unknown") or seen.get("interest"):
+            db.log(iid, "relist_despite", {"site": site, "cycle": row["cycle"], "unknown": seen.get("unknown") or [],
+                                           "interest": seen.get("interest") or []})
         # right before the delete: a sale that arrived in the last minutes (GET /tasks once more, as before a price's
         # Save) stops it — a sold item is never deleted and posted again
         try:
@@ -913,9 +934,9 @@ def rollout_text(plan_: dict) -> str:
             for _iid, title, mp, _live, shown in plan_["hand_raises"]) + ".")
     if plan_["not_ready"]:
         lines.append("")
-        lines.append("Not deleting anywhere yet — each site's delete is practised first (its dialog opened, "
-                     "Cancel pressed): " + "; ".join(f"{crosslist.LABEL[mp]}: {why}"
-                                                      for mp, why in plan_["not_ready"].items()) + ".")
+        lines.append("Not deleted there yet — each site's delete is practised first (its dialog opened, "
+                     "Cancel pressed); the other sites go ahead: " + "; ".join(f"{crosslist.LABEL[mp]}: {why}"
+                                                                         for mp, why in plan_["not_ready"].items()) + ".")
     if plan_["never"]:
         lines.append("")
         lines.append(f"Never touched: {len(plan_['never'])} item{'s' if len(plan_['never']) != 1 else ''} you "
@@ -1192,7 +1213,7 @@ def doctor_lines(s: Settings | None, db: DB, now: datetime | None = None) -> lis
     running = db.conn.execute("SELECT COUNT(*) FROM relist_cycles WHERE state='running'").fetchone()[0]
     out = [f"♻️ 30-day relist: {switch} · {n} item{'s' if n != 1 else ''} due · {running} under way"]
     if (missing := not_ready(s, db)):
-        out.append("  not ready (nothing is deleted anywhere): "
+        out.append("  not ready (its listings wait until its delete is practised; the other sites go ahead): "
                    + "; ".join(f"{crosslist.LABEL[mp]} — {why}" for mp, why in missing.items()))
     return out
 

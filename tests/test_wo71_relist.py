@@ -281,22 +281,29 @@ def test_ten_items_a_new_york_day_and_nothing_before_the_start(s, db, sites, sai
     assert rc.plan(s, db, at + timedelta(days=2)) == []     # each has its cycle under way: never started twice
 
 
-def test_nothing_is_started_while_any_site_is_not_ready_said_once_a_day(s, db, sites, said):
-    up(db, seq=1)
-    up(db, seq=2)
+def test_a_site_not_ready_waits_alone_the_others_go_ahead(s, db, sites, said):
+    """The owner, 2026-11-27: an item goes ahead on the sites that are clear. Only the practice run (the exact delete
+    buttons) holds a site back; a reader not proven no longer does — doubt relists."""
+    a, b = up(db, seq=1), up(db, seq=2)
     rc.record_practice(db, "vinted", None)                  # no practice run on Vinted
-    sites["depop"].cannot_read = "its offers and messages can't be read yet (not recorded on the live site)"
-    assert rc.plan(s, db, NOW) == [] and rc.plan(s, db, NOW + timedelta(hours=2)) == []
-    assert said.ops == ["♻️ 2 items are due for a fresh listing, but nothing is deleted yet: Depop — its offers and "
-                        "messages can't be read yet (not recorded on the live site); Vinted — no practice run yet "
-                        "(its delete dialog isn't recorded)."]
-    assert db.conn.execute("SELECT COUNT(*) FROM relist_cycles").fetchone()[0] == 0
+    sites["depop"].cannot_read = "its offers can't be read yet"   # a reader not proven: no longer a reason
+    assert rc.ready(s, db, "depop") is None and rc.ready(s, db, "vinted") is not None
+    assert sorted(rc.plan(s, db, NOW)) == sorted([a, b]) and rc.plan(s, db, NOW + timedelta(hours=2)) == []
+    assert said.ops == ["♻️ Fresh listings go ahead without Vinted (no practice run yet (its delete dialog isn't "
+                        "recorded)) until its delete is practised."]
+    assert turn(s, db, "poshmark") is True and turn(s, db, "depop") is True
+    assert turn(s, db, "vinted") is False and sites["vinted"].looks == []        # Vinted's listing stays as it is
+    first = min(a, b)                                       # the turn takes the cycles in order of their item
+    assert states(db, first) == {"poshmark": "deleted", "depop": "deleted", "vinted": "due"}
     rc.record_practice(db, "vinted", {"ok": False, "why": "Cancel didn't close the dialog", "window": WINDOW})
     assert rc.ready(s, db, "vinted") == "its practice run didn't pass (Cancel didn't close the dialog)"
     assert rc.ready(s, db, "ebay") is None                  # eBay's is an API call: no dialog to practise
     rc.record_practice(db, "vinted", {"ok": True, "window": WINDOW})
-    sites["depop"].cannot_read = None
-    assert len(rc.plan(s, db, NOW + timedelta(hours=3))) == 2 and len(said.ops) == 1
+    assert turn(s, db, "vinted") is True and states(db, first)["vinted"] == "deleted"   # once practised: it goes
+    for mp in ("poshmark", "depop", "vinted"):              # every site's practice gone: nothing is started at all
+        rc.record_practice(db, mp, None)
+    up(db, seq=3)
+    assert rc.plan(s, db, NOW + timedelta(days=1)) == []
 
 
 def test_a_listing_not_a_month_old_stays_and_one_she_listed_by_hand_is_never_touched(s, db, sites, said):
@@ -345,15 +352,12 @@ def test_a_due_listing_is_looked_at_deleted_and_only_then_put_back_in_line(s, db
 
 
 @pytest.mark.parametrize("seen,why", [
-    ({"state": "live", "ours": True, "busy": ["1 open offer"]}, "a buyer is in the middle of it: 1 open offer"),
-    ({"state": "live", "ours": True, "unknown": ["its comments aren't in Poshmark's data"]},
-     "can't tell whether a buyer is in the middle of it: its comments aren't in Poshmark's data"),
     ({"state": "other", "why": "Poshmark shows it not_for_sale"}, "Poshmark shows it not_for_sale"),
     ({"state": "gone", "why": "Poshmark's page answers 404 (the photo check settles it)"},
      "Poshmark's page answers 404 (the photo check settles it)"),
-    (TimeoutError("no answer"), "its own data couldn't be read (TimeoutError: no answer)")])
-def test_a_buyer_in_the_middle_or_anything_unreadable_skips_the_site_for_today(s, db, sites, said, seen, why):
-    """Unreadable is never "none"."""
+    ({"state": "live", "ours": True, "reserved": ["Poshmark shows it reserved"]},
+     "a sale in progress: Poshmark shows it reserved")])
+def test_a_sale_in_progress_or_a_listing_not_for_sale_waits_for_tomorrow(s, db, sites, said, seen, why):
     iid = up(db)
     rc.plan(s, db, NOW)
     sites["poshmark"].seen = seen
@@ -366,6 +370,64 @@ def test_a_buyer_in_the_middle_or_anything_unreadable_skips_the_site_for_today(s
     assert turn(s, db, "poshmark", NOW + timedelta(days=1, hours=4, minutes=6)) is True      # tomorrow, 2:06 PM
     assert states(db, iid)["poshmark"] == "deleted" and said.ops == []
     assert rc.started_on(s, db, "2026-11-20") == 1          # looked at again tomorrow: no second item of the day
+
+
+@pytest.mark.parametrize("seen", [
+    {"state": "live", "ours": True, "interest": ["it is in a buyer's bundle"]},
+    {"state": "live", "ours": True, "interest": ["a buyer's comment Thu Nov 19"]},
+    {"state": "live", "ours": True, "interest": ["a buyer's conversation Thu Nov 19"]},
+    {"state": "live", "ours": True, "unknown": ["its buyers' bundles couldn't be read"]},
+    {"state": "live", "ours": None, "unknown": ["its page couldn't be read"]},
+    TimeoutError("no answer")])
+def test_doubt_or_a_buyers_interest_never_holds_a_relist(s, db, sites, said, seen):
+    """The owner, 2026-11-27: "if there is any doubt, it is always better to delete and relist" — a buyer's bundle,
+    comment or chat, and anything unreadable: deleted and posted again all the same (said in the item's events)."""
+    iid = up(db)
+    rc.plan(s, db, NOW)
+    sites["poshmark"].seen = seen
+    assert turn(s, db, "poshmark") is True and len(sites["poshmark"].deletes) == 1
+    assert states(db, iid)["poshmark"] == "deleted" and db.listing(iid, "poshmark")["status"] == "queued"
+    noted = events(db, "relist_despite")
+    assert len(noted) == 1 and (noted[0]["interest"] or noted[0]["unknown"]) and said.ops == []
+
+
+def test_an_open_offer_waits_two_days_at_most_then_the_listing_is_relisted(s, db, sites, said):
+    iid = up(db)
+    rc.plan(s, db, NOW)
+    sites["depop"].seen = {"state": "live", "ours": True, "busy": ["1 open offer"]}
+    assert turn(s, db, "depop") is True and sites["depop"].deletes == []
+    row = site_row(db, iid, "depop")
+    assert row["state"] == "skipped" and row["offer_since"] == iso(NOW) and row["skip_until"] == TOMORROW
+    assert row["why"].startswith("an open offer: 1 open offer (waited for until ")
+    assert turn(s, db, "poshmark") is True and states(db, iid)["poshmark"] == "deleted"   # the other sites go ahead
+    day1 = NOW + timedelta(days=1, hours=4, minutes=6)
+    assert turn(s, db, "depop", day1) is True and sites["depop"].deletes == []            # still within the 2 days
+    assert site_row(db, iid, "depop")["offer_since"] == iso(NOW)                          # since its first sight
+    day2 = NOW + timedelta(days=2, hours=4, minutes=6)
+    assert turn(s, db, "depop", day2) is True and len(sites["depop"].deletes) == 1         # 2 days: relisted anyway
+    assert states(db, iid)["depop"] == "deleted"
+    assert events(db, "relist_offer_waited")[0]["since"] == iso(NOW)
+
+
+def test_an_offer_that_ends_in_a_sale_is_never_relisted(s, db, sites, said):
+    iid = up(db, on=("vinted",))
+    rc.plan(s, db, NOW)
+    sites["vinted"].seen = {"state": "live", "ours": True, "busy": ["an offer in a conversation Thu Nov 19"]}
+    assert turn(s, db, "vinted") is True and sites["vinted"].deletes == []
+    sites["vinted"].seen = {"state": "sold"}                # the offer was accepted: sold
+    assert turn(s, db, "vinted", NOW + timedelta(days=2, hours=4, minutes=6)) is True
+    assert states(db, iid) == {"vinted": "left"} and sites["vinted"].deletes == []
+    assert db.listing(iid, "vinted")["status"] == "posted"  # the sale net records the sale, not the cycle
+
+
+def test_ebays_free_listings_used_up_wait_for_next_month(s, db, sites, said):
+    iid = up(db, on=("poshmark", "ebay"))
+    rc.plan(s, db, NOW)
+    until = NOW + timedelta(days=11)
+    sites["ebay"].seen = {"state": "live", "ours": True, "hold": ["this month's 250 free listings are used up"],
+                          "until": until}
+    assert turn(s, db, "ebay") is True and sites["ebay"].deletes == []
+    assert site_row(db, iid, "ebay")["skip_until"] == iso(until)
 
 
 def test_sold_on_a_site_is_never_a_relist_anywhere(s, db, sites, said):
@@ -703,12 +765,15 @@ def test_the_recorded_dialog_has_one_delete_button_and_a_cancel():
 def test_poshmarks_own_page_decides():
     page = {"title": "Tory Burch Red Ballet Flats, size 7.5", "inventory": {"status": "available"}, "creator_id": "me",
             "active_buyer_offer_count": 0, "comment_count": 0, "comments": []}
-    assert rs.posh_look(page, TITLE, NOW) == {"state": "live", "ours": True, "busy": [], "unknown": []}
+    assert rs.posh_look(page, TITLE, NOW) == {"state": "live", "ours": True, "busy": [], "reserved": [],
+                                              "interest": [], "unknown": []}
     assert rs.posh_look({**page, "inventory": {"status": "sold_out"}}, TITLE, NOW) == {"state": "sold"}
     assert rs.posh_look({**page, "inventory": {"status": "not_for_sale"}}, TITLE, NOW)["state"] == "other"
     assert rs.posh_look({"gone": True}, TITLE, NOW)["state"] == "gone"
-    assert rs.posh_look(None, TITLE, NOW) == {"state": "other", "why": "Poshmark's page couldn't be read",
-                                              "unknown": ["its page couldn't be read"]}
+    assert rs.posh_look(None, TITLE, NOW) == {"state": "live", "ours": None, "busy": [], "reserved": [],
+                                              "interest": [], "unknown": ["its page couldn't be read"]}
+    assert rs.posh_look({**page, "inventory": {"status": "reserved"}}, TITLE, NOW)["reserved"] == [
+        "Poshmark shows it reserved"]
     hers = rs.posh_look({**page, "title": "Tory Burch flats SALE"}, TITLE, NOW)
     assert hers["ours"] is False and hers["why"] == "its title there is “Tory Burch flats SALE”"
     assert rs.posh_look({**page, "active_buyer_offer_count": 2}, TITLE, NOW)["busy"] == ["2 open offers"]
@@ -716,26 +781,29 @@ def test_poshmarks_own_page_decides():
     assert rs.posh_look(no_count, TITLE, NOW)["unknown"] == ["its open offers aren't in Poshmark's data"]
     talk = [{"creator_id": "buyer", "created_at": iso(NOW - timedelta(days=2))},
             {"creator_id": "me", "created_at": iso(NOW - timedelta(hours=1))}]
-    assert rs.posh_look({**page, "comment_count": 2, "comments": talk}, TITLE, NOW)["busy"][0].startswith("a buyer's comment")
+    talked = rs.posh_look({**page, "comment_count": 2, "comments": talk}, TITLE, NOW)
+    assert talked["busy"] == [] and talked["interest"][0].startswith("a buyer's comment")     # interest, no deal
     old = [{"creator_id": "buyer", "created_at": iso(NOW - timedelta(days=4))}]
-    assert rs.posh_look({**page, "comment_count": 1, "comments": old}, TITLE, NOW)["busy"] == []
+    assert rs.posh_look({**page, "comment_count": 1, "comments": old}, TITLE, NOW)["interest"] == []
     assert rs.posh_look({**page, "comment_count": 3}, TITLE, NOW)["unknown"] == ["its comments aren't in Poshmark's data"]
 
 
 def test_vinteds_own_data_decides():
     base = {"title": TITLE, "reserved": False, "hidden": False, "closed": False, "conversations": 0}
-    assert rs.vinted_look(base, TITLE, NOW) == {"state": "live", "ours": True, "busy": [], "unknown": []}
+    assert rs.vinted_look(base, TITLE, NOW) == {"state": "live", "ours": True, "busy": [], "reserved": [],
+                                                "interest": [], "unknown": []}
     assert rs.vinted_look({**base, "gone": True}, TITLE, NOW)["state"] == "gone"
     assert rs.vinted_look({**base, "closed": True}, TITLE, NOW) == {"state": "sold"}
     assert rs.vinted_look({**base, "hidden": True}, TITLE, NOW)["state"] == "other"
     assert rs.vinted_look({**base, "title": "Another shoe"}, TITLE, NOW)["ours"] is False
-    assert rs.vinted_look({**base, "reserved": True}, TITLE, NOW)["busy"] == ["it is reserved"]
+    assert rs.vinted_look({**base, "reserved": True}, TITLE, NOW)["reserved"] == ["it is reserved"]
     unread = rs.vinted_look({**base, "conversations": None, "inbox_error": "HTTP 403"}, TITLE, NOW)
     assert unread["unknown"] == ["its conversations couldn't be read (HTTP 403)"]
     recent = {**base, "conversations": 2, "offers": 1, "latest": iso(NOW - timedelta(days=1))}
     assert rs.vinted_look(recent, TITLE, NOW)["busy"][0].startswith("an offer in a conversation ")
     talk = {**base, "conversations": 1, "offers": 0, "latest": iso(NOW - timedelta(days=2))}
-    assert rs.vinted_look(talk, TITLE, NOW)["busy"][0].startswith("a buyer's conversation ")
+    assert rs.vinted_look(talk, TITLE, NOW)["busy"] == []
+    assert rs.vinted_look(talk, TITLE, NOW)["interest"][0].startswith("a buyer's conversation ")
     stale = {**base, "conversations": 3, "offers": 2, "latest": iso(NOW - timedelta(days=20))}     # an offer weeks ago
     assert rs.vinted_look(stale, TITLE, NOW)["busy"] == []
     quiet = {**base, "conversations": 1, "offers": 0, "latest": iso(NOW - timedelta(days=9))}
@@ -747,7 +815,8 @@ def test_vinteds_own_data_decides():
 def test_ebays_own_data_decides():
     live = SimpleNamespace(status="ACTIVE", sold=0, was_sold=False)
     ok = {"pending_offers": 0, "free": {"used": 120, "limit": 250}}
-    assert rs.ebay_look(live, ok, TITLE, True, NOW) == {"state": "live", "ours": True, "busy": [], "unknown": []}
+    assert rs.ebay_look(live, ok, TITLE, True, NOW) == {"state": "live", "ours": True, "busy": [], "reserved": [],
+                                                        "interest": [], "unknown": [], "hold": []}
     assert rs.ebay_look(None, ok, TITLE, True, NOW)["state"] == "gone"
     assert rs.ebay_look(SimpleNamespace(status="ENDED", sold=1, was_sold=True), ok, TITLE, True, NOW) == {"state": "sold"}
     assert rs.ebay_look(SimpleNamespace(status="ENDED", sold=0, was_sold=False), ok, TITLE, True, NOW)["state"] == "other"
@@ -758,7 +827,8 @@ def test_ebays_own_data_decides():
     unread = rs.ebay_look(live, {"pending_offers": None, "offers_error": "HTTP 500", "free": ok["free"]}, TITLE, True, NOW)
     assert unread["unknown"] == ["its Best Offers couldn't be read (HTTP 500)"]
     full = rs.ebay_look(live, {"pending_offers": 0, "free": {"used": 250, "limit": 250}}, TITLE, True, NOW)
-    assert full["busy"] == ["this month's 250 free listings are used up — a new one would cost its fee"]
+    assert full["hold"] == ["this month's 250 free listings are used up — a new one would cost its fee"]
+    assert full["busy"] == []
     assert (full["until"].month, full["until"].day) == (12, 1)                        # looked at again next month
     uncounted = rs.ebay_look(live, {"pending_offers": 0, "free": {"used": None, "limit": 250, "error": "x"}}, TITLE, True, NOW)
     assert uncounted["unknown"] == ["this month's eBay listings couldn't be counted (x)"]
@@ -838,9 +908,10 @@ def test_depops_look_reads_its_page_its_sku_and_never_takes_unread_for_none():
             return self.interest
     reader = Reader()
     reader.interest = {"offers": 1, "messages": 2, "latest": iso(NOW - timedelta(days=1))}
-    assert len(look(reader)["busy"]) == 2
+    got = look(reader)
+    assert got["busy"] == ["1 open offer"] and got["interest"][0].startswith("a buyer's message")
     reader.interest = {"offers": 0, "messages": 0, "latest": None}
-    assert look(reader) == {"state": "live", "ours": True, "busy": [], "unknown": []}
+    assert look(reader) == {"state": "live", "ours": True, "busy": [], "reserved": [], "interest": [], "unknown": []}
     reader.interest = {"offers": None, "messages": None, "error": "HTTP 401"}
     assert look(reader)["unknown"] == ["its offers couldn't be read (HTTP 401)", "its messages couldn't be read"]
 
@@ -877,7 +948,8 @@ def test_doctor_says_the_switch_who_is_due_and_what_is_not_ready(s, db, sites, s
     rc.record_practice(db, "vinted", None)
     assert rc.doctor_lines(s, db, NOW) == [
         "♻️ 30-day relist: on from 2026-11-28T14:00:00-05:00 · 1 item due · 0 under way",
-        "  not ready (nothing is deleted anywhere): Vinted — no practice run yet (its delete dialog isn't recorded)"]
+        "  not ready (its listings wait until its delete is practised; the other sites go ahead): Vinted — no "
+        "practice run yet (its delete dialog isn't recorded)"]
     s.data["relist_cycle"]["enabled"] = False
     assert rc.doctor_lines(s, db, NOW)[0].startswith("♻️ 30-day relist: off · 1 item due")
     assert any(line.startswith("♻️ 30-day relist: off") for line in doctor.report(s, db))

@@ -4,13 +4,17 @@ delete (the site's own data: is it ours, is it sold, is a buyer in the middle of
 gone by the site's own data). Every press is the site driver's (post/poshmark.py, post/ext_driver.py,
 ebay/poster.py); this file only decides.
 
-A look answers {"state": "live" | "sold" | "gone" | "other", "ours": True | False, "busy": [why…], "unknown":
-[why…], "why", "until"}:
+A look answers {"state": "live" | "sold" | "gone" | "other", "ours": True | False, "busy": [why…], "reserved":
+[why…], "interest": [why…], "unknown": [why…], "hold": [why…], "why", "until"}. The owner's rule (2026-11-27, "if
+there is any doubt, it is always better to delete and relist"): ONLY a real deal in progress waits —
+- `busy`: a live open offer (Poshmark's open offers, Depop's offers, an offer in a Vinted conversation of the last 3
+  days, an eBay Best Offer pending) — the site waits for it, 2 days at most (relistcycle.OFFER_WAIT);
+- `reserved`: reserved / a pending sale — the site waits while it is;
+- `interest` (a buyer's bundle, comment or conversation) and `unknown` (anything unreadable) are recorded only: the
+  listing is deleted and posted again all the same;
 - `ours` False: the site's listing at our recorded address doesn't show OUR title (another listing, or a title she
   rewrote) — never deleted, reported once;
-- `busy`: an open offer, reserved / pending, a buyer's conversation in the last 3 days, in a bundle (Poshmark), a
-  Best Offer pending or the month's free listings used up (eBay) — the site is skipped for today (`until`: longer);
-- `unknown`: something that couldn't be read — never taken as "none": skipped for today too.
+- `hold` (eBay): this month's free listings used up — a new listing would cost its fee: next month (`until`).
 
 `unread(db)`: why the site's buyers' interest can't be read AT ALL yet (a reader not recorded on the live site) —
 the cycle then deletes nothing there. Recorded 2026-11-27:
@@ -127,16 +131,21 @@ def posh_details(url: str) -> dict | None:
 def posh_look(d: dict | None, title: str, now: datetime) -> dict:
     """What Poshmark's own page says of the listing (pure: `d` is `posh_details`' answer)."""
     from thrift_agent.postcheck import title_key
-    if d is None:
-        return {"state": "other", "why": "Poshmark's page couldn't be read", "unknown": ["its page couldn't be read"]}
+    if d is None:                                    # doubt relists (the owner, 2026-11-27): ours by our record
+        return {"state": "live", "ours": None, "busy": [], "reserved": [], "interest": [],
+                "unknown": ["its page couldn't be read"]}
     if d.get("gone"):
         return {"state": "gone", "why": "Poshmark's page answers 404 (the photo check settles it)"}
     status = str((d.get("inventory") or {}).get("status") or "").lower()
     if status in ("sold_out", "sold"):
         return {"state": "sold"}
-    if status != "available":
+    reserved = status in ("reserved", "pending", "held", "sale_pending")
+    if status != "available" and not reserved:
         return {"state": "other", "why": f"Poshmark shows it {status or 'in no state it names'}"}
-    out: dict = {"state": "live", "ours": title_key(d.get("title")) == title_key(title), "busy": [], "unknown": []}
+    out: dict = {"state": "live", "ours": title_key(d.get("title")) == title_key(title), "busy": [], "reserved": [],
+                 "interest": [], "unknown": []}
+    if reserved:
+        out["reserved"].append(f"Poshmark shows it {status}")
     if not out["ours"]:
         out["why"] = f"its title there is “{str(d.get('title'))[:60]}”"
     offers = d.get("active_buyer_offer_count")
@@ -155,7 +164,7 @@ def posh_look(d: dict | None, title: str, now: datetime) -> dict:
         recent = [t for c in comments if isinstance(c, dict) and c.get("creator_id") != seller
                   and (t := _when(c.get("created_at"))) is not None and now - t < INTEREST]
         if recent:
-            out["busy"].append(f"a buyer's comment {max(recent).astimezone().strftime('%a %b %d')}")
+            out["interest"].append(f"a buyer's comment {max(recent).astimezone().strftime('%a %b %d')}")
     return out
 
 
@@ -175,7 +184,7 @@ class Poshmark(Adapter):
             if held is None:
                 out["unknown"].append("its buyers' bundles couldn't be read")
             elif held:
-                out["busy"].append("it is in a buyer's bundle")
+                out["interest"].append("it is in a buyer's bundle")
         elif out.get("state") == "live":
             out["unknown"].append("its buyers' bundles can't be read")
         return out
@@ -220,12 +229,12 @@ def vinted_look(info: dict, title: str | list[str], now: datetime) -> dict:
         return {"state": "sold"}
     if info.get("hidden") or info.get("draft"):
         return {"state": "other", "why": "Vinted shows it hidden"}
-    out: dict = {"state": "live", "ours": True, "busy": [], "unknown": []}
+    out: dict = {"state": "live", "ours": True, "busy": [], "reserved": [], "interest": [], "unknown": []}
     titles = [t for t in ([title] if isinstance(title, str) else title) if t]
     if info.get("title") is not None and not any(same_title(info.get("title"), t) for t in titles):
         out.update(ours=False, why=f"its title there is “{str(info.get('title'))[:60]}”")
     if info.get("reserved"):
-        out["busy"].append("it is reserved")
+        out["reserved"].append("it is reserved")
     talks = info.get("conversations")
     if talks is None:
         out["unknown"].append(f"its conversations couldn't be read ({info.get('inbox_error') or 'not given'})")
@@ -235,8 +244,11 @@ def vinted_look(info: dict, title: str | list[str], now: datetime) -> dict:
         if latest is None:
             out["unknown"].append("when its last conversation was isn't in Vinted's data")
         elif now - latest < INTEREST:
-            what = "an offer in a conversation" if int(info.get("offers") or 0) > 0 else "a buyer's conversation"
-            out["busy"].append(f"{what} {latest.astimezone().strftime('%a %b %d')}")
+            day = latest.astimezone().strftime('%a %b %d')
+            if int(info.get("offers") or 0) > 0:          # an offer made in the last 3 days: a deal in progress
+                out["busy"].append(f"an offer in a conversation {day}")
+            else:
+                out["interest"].append(f"a buyer's conversation {day}")
     return out
 
 
@@ -407,7 +419,7 @@ class Depop(Adapter):
             return {"state": "sold"}
         if state != "live":
             return {"state": "gone", "why": "Depop's page for it is gone (the photo check settles it)"}
-        out: dict = {"state": "live", "busy": [], "unknown": []}
+        out: dict = {"state": "live", "busy": [], "reserved": [], "interest": [], "unknown": []}
         out.update(await self.ours(poster, listing, title))
         if out.get("ours") is None:                      # its manage page couldn't be read: never taken as ours
             out["ours"] = True
@@ -415,7 +427,7 @@ class Depop(Adapter):
         if hasattr(poster, "depop_interest"):
             got = await poster.depop_interest(listing["url"], shop_product(s, listing["url"]), now)
             if got.get("unread"):
-                out["busy"].append("a buyer's message she hasn't read")
+                out["interest"].append("a buyer's message she hasn't read")
             if got.get("offers") is None:
                 out["unknown"].append(f"its offers couldn't be read ({got.get('error') or 'not given'})")
             elif int(got["offers"]) > 0:
@@ -423,7 +435,7 @@ class Depop(Adapter):
             if got.get("messages") is None:
                 out["unknown"].append("its messages couldn't be read")
             elif (latest := _when(got.get("latest"))) is not None and now - latest < INTEREST:
-                out["busy"].append(f"a buyer's message {latest.astimezone().strftime('%a %b %d')}")
+                out["interest"].append(f"a buyer's message {latest.astimezone().strftime('%a %b %d')}")
         else:
             out["unknown"].append("its offers and messages can't be read")
         return out
@@ -455,7 +467,8 @@ def ebay_look(live, check: dict | None, title: str, ours: bool, now: datetime) -
         return {"state": "sold"}
     if str(getattr(live, "status", "") or "").upper() != "ACTIVE":
         return {"state": "other", "why": f"eBay shows it {getattr(live, 'status', None) or 'in no state it names'}"}
-    out: dict = {"state": "live", "ours": bool(ours), "busy": [], "unknown": []}
+    out: dict = {"state": "live", "ours": bool(ours), "busy": [], "reserved": [], "interest": [], "unknown": [],
+                 "hold": []}
     if not ours:
         out["why"] = "its SKU isn't the item's"
     if not check:
@@ -471,7 +484,7 @@ def ebay_look(live, check: dict | None, title: str, ours: bool, now: datetime) -
     if used is None or not limit:
         out["unknown"].append(f"this month's eBay listings couldn't be counted ({free.get('error') or 'not given'})")
     elif int(used) >= int(limit):
-        out["busy"].append(f"this month's {int(limit)} free listings are used up — a new one would cost its fee")
+        out["hold"].append(f"this month's {int(limit)} free listings are used up — a new one would cost its fee")
         first = (now.astimezone().replace(day=1, hour=0, minute=5, second=0, microsecond=0) + timedelta(days=32))
         out["until"] = first.replace(day=1).astimezone(timezone.utc)
     return out

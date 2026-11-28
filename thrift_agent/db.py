@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS relist_sites (
   item_id TEXT NOT NULL, marketplace TEXT NOT NULL, cycle INTEGER NOT NULL, state TEXT NOT NULL,
   old_url TEXT, old_listing_id TEXT, old_posted_at TEXT, old_price REAL, price INTEGER, sku TEXT, why TEXT,
   skip_until TEXT, tries INTEGER NOT NULL DEFAULT 0, new_url TEXT, deleted_at TEXT, posted_at TEXT, said_at TEXT,
+  offer_since TEXT,
   updated_at TEXT NOT NULL, PRIMARY KEY (item_id, marketplace, cycle)
 );
 CREATE TABLE IF NOT EXISTS photos (
@@ -166,7 +167,9 @@ MIGRATIONS = {"items": {"cover_hash": "TEXT", "owner_price": "INTEGER", "owner_c
               "listings": {"price_live": "REAL",         # WO41: the price last read on the site itself
                            "price_read_at": "TEXT",
                            "photos_live": "INTEGER",     # WO45 §6: the photos the site shows (read after posting)
-                           "photos_read_at": "TEXT"}}
+                           "photos_read_at": "TEXT"},
+              "relist_sites": {"offer_since": "TEXT"}}     # WO71 (the owner's rule of 2026-11-27): when an open
+              #                                            offer on that listing was first seen — it waits 2 days at most
 
 
 def now() -> str:

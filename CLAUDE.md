@@ -585,9 +585,10 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   --now <item>`.
 - **The 30-day cycle's relist (WO71** — the owner, 2026-11-27: "if the item is not sold for one month I want agent to
   delete and relist as a new one using initial price without the discount"; `thrift_agent/relistcycle.py`,
-  `relistsites.py`, tables `relist_cycles` / `relist_sites`, tests `tests/test_wo71_*.py`). **OFF until the owner has
-  seen the roll-out plan: `relist_cycle.enabled` / `.start` in the repo's `config/settings.yaml` (never the Mac's
-  local settings); nothing is planned before `start`.**
+  `relistsites.py`, tables `relist_cycles` / `relist_sites`, tests `tests/test_wo71_*.py`). **ON since 2026-11-27
+  (Alex's "go", the owner's plan in her private chat): `relist_cycle.enabled` / `.start` in the repo's
+  `config/settings.yaml` (never the Mac's local settings); nothing is planned before `start`. The owner's rule of
+  2026-11-27: "if there is any doubt, it is always better to delete and relist".**
   - **Who** (`due`): an item past day 30 of its clock, for sale on its sites (`pricedrop.relist_due`), not a test
     item, not excluded by her "no relist" (a reply to its card: `items.no_relist`, `approve._reply_no_relist`), no
     cycle under way, none started in the last 7 days (`AGAIN_AFTER`: a cycle that closed with nothing posted again —
@@ -608,16 +609,26 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   - **The gate** (`ready`, `not_ready`): a site's listings are deleted only once its delete dialog has a PRACTICE RUN
     recorded on the current form (`thrift relist-cycle --practice <site>` → the running poster opens the dialog on an
     overdue listing, records its buttons, presses Cancel, reads the listing still live; kv `relist_practice`; eBay
-    needs none: an API call) and its buyers' interest is readable (`relistsites.<Site>.unread`). **While ANY site
-    isn't ready nothing is started on any** (an item is never relisted on half its sites), said once a day privately.
+    needs none: an API call). Recorded live 2026-11-27: Poshmark "Confirm Delete Listing — Are you sure you want to
+    delete this item?" [No] [Yes]; Depop "Delete listing — … You will lose all the likes." [close] [cancel] [delete
+    listing]; Vinted "Delete item? …" [cancel] [delete]. **A site not ready waits alone; the item goes ahead on the
+    sites that are clear** (the owner, 2026-11-27 — no longer "never on half its sites"), said once a day privately;
+    nothing is started only when no site can delete at all. A buyer-interest reader not proven no longer holds a
+    site back (`thrift relist-cycle --check-reader <site>` still proves one: Depop and Poshmark proven 2026-11-27).
   - **A site's turn** (`run_one` from `parallel.cycle_turn`: the site's own worker on an idle turn after take-downs,
     new listings, edits and price drops; never in the quiet hours, with PAUSE, the lid closed, a sign-in page, or in a
     dry run): the look (`relistsites`: the site's own data) — OURS (Poshmark: our title on its public page; Vinted:
     our title in its wardrobe data; Depop: the SKU on its /manage/ page — the address alone is no test; eBay: the
-    SKU), not sold (sold → the whole item stops: a sale is never a relist), and nobody in the middle of it (an open
-    offer, reserved, a buyer's comment / conversation in the last 3 days, in a bundle, a Best Offer pending; eBay
-    also: the month's free listings used up) → that site waits until tomorrow 2:05 PM; **unreadable is never
-    "none"** — it waits too. Then the delete: the dialog must show exactly the recorded buttons (else Cancel, the
+    SKU), not sold (sold → the whole item stops: a sale is never a relist). **ONLY a real deal in progress waits**
+    (the owner's rule, 2026-11-27): reserved / a pending sale (`reserved`) → that site is looked at again tomorrow
+    2:05 PM, as long as it lasts; **a live open offer** (`busy`: Poshmark's open offers, Depop's offers list, an offer
+    in a Vinted conversation of the last 3 days, an eBay Best Offer pending) → looked at again each day, **2 days at
+    most** (`OFFER_WAIT`, `relist_sites.offer_since`), then relisted unless it sold. **A buyer's bundle, comment or
+    chat (`interest`) and anything unreadable (`unknown`, a look that failed) never hold a relist** — noted (event
+    `relist_despite`) and the listing goes ahead; a listing at our recorded address is ours by our record. eBay alone:
+    this month's free listings used up (`hold`) → next month. A listing showing NOT ours (another title / SKU) is
+    still never deleted; a listing Not For Sale / hidden / gone on its site still waits (her signal, the photo
+    check). Then the delete: the dialog must show exactly the recorded buttons (else Cancel, the
     practice record taken back, ONE private line), the ONE recorded button pressed ONCE (Poshmark
     `PoshmarkPoster.delete_listing`; Vinted `vinted_delete`; Depop `delist`; eBay `endListing`), then GONE by the
     site's own data — and only then the `listings` row back to `queued` (no address, error "relisting: cycle n — …",
@@ -651,9 +662,13 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   - `thrift relist-cycle --plan [--send]` (the roll-out plan: who is due, the first day's items and prices, each hand
     price, the sites not ready; `--send`: to the private chat, refused in the quiet hours) `| --status | --practice
     <site> [--item <item>]`.
-  - **Not built yet (the gate is closed on both, so nothing is deleted):** Poshmark's "in a buyer's bundle" reader
-    (`PoshmarkPoster.in_bundle`) and Depop's offers / messages reader (`ExtensionPoster.depop_interest`) — each to be
-    recorded on the live site first (kv `relist_readers`). **The recording instrument** (`thrift relist-cycle
+  - **The readers** (built and proven live 2026-11-27): Poshmark's buyers' bundles (`PoshmarkPoster.bundled_listings`
+    / `in_bundle`: `/bundles/sell` read to the end of Poshmark's own paging, scrolled; each bundle drawn short read on
+    `/bundles/<its id>` — a listing there is an object with its own inventory; 40 bundles that day, 5 of the 60 due
+    listings in one) and Depop's offers and conversations (`ExtensionPoster.depop_interest`: the Offers page's two
+    answers `…/api/v1/offers/me/products/` and `…/api/v1/conversations/` read once with the page's token, no cookies).
+    Under the owner's rule a bundle or a chat is interest only; Depop's offers list is a deal. `thrift relist-cycle
+    --keep-lower <item>` (her lower price kept at the relist, by item id). **The recording instrument** (`thrift relist-cycle
     --record poshmark|depop|vinted --url <address> [--candidate <JSON address>]` → `relistcycle.serve_record`, the
     site's own worker on an idle turn): ONE page of the site READ with WO38's order probe (Poshmark
     `orders.probe_page` in its own browser; Depop / Vinted the extension's read-only "orders" job) — nothing clicked,
