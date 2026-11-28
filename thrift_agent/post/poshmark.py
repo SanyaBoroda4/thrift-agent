@@ -564,23 +564,45 @@ def bundle_items(page: dict, drawn: set, count: int) -> set | None:
     return None
 
 
-LISTING_KEYS = ("inventory", "price_amount", "cover_shot", "original_price_amount")   # what makes a listing a listing
+def _is_listing(obj) -> bool:
+    """A listing object: a 24-hex "id" and a listing's own inventory (live 2026-11-27 a bundle's page also holds
+    the bundle itself, its buyer and seller, and objects with a price — ids of the same kind: none of them has an
+    inventory)."""
+    lid = obj.get("id") if isinstance(obj, dict) else None
+    return isinstance(lid, str) and bool(re.fullmatch(r"[0-9a-f]{24}", lid)) and isinstance(obj.get("inventory"), dict)
 
 
 def _listing_objects(obj, depth: int = 0) -> int:
-    """How many listing objects are anywhere inside `obj`: a dict with a 24-hex "id" and a listing's own parts (its
-    price, inventory or cover photo — live 2026-11-27 a bundle's page also holds its buyer, its seller and the bundle
-    itself with ids of the same kind: those aren't listings)."""
+    """How many listing objects (`_is_listing`) are anywhere inside `obj`."""
     if depth > 12:
         return 0
     if isinstance(obj, dict):
-        lid = obj.get("id")
-        own = 1 if isinstance(lid, str) and re.fullmatch(r"[0-9a-f]{24}", lid) and \
-            any(k in obj for k in LISTING_KEYS) else 0
+        own = 1 if _is_listing(obj) else 0
         return own + sum(_listing_objects(v, depth + 1) for v in obj.values())
     if isinstance(obj, list):
         return sum(_listing_objects(v, depth + 1) for v in obj)
     return 0
+
+
+def _others(part, seller, path: str = "", depth: int = 0, out: list | None = None) -> list:
+    """For the reader check's record: the objects in a bundle's part that carry a 24-hex id, a price, inventory or
+    cover photo and aren't her listing — their path and keys only (never a value), at most 6."""
+    out = [] if out is None else out
+    if depth > 12 or len(out) >= 6:
+        return out
+    if isinstance(part, dict):
+        lid = part.get("id")
+        if isinstance(lid, str) and re.fullmatch(r"[0-9a-f]{24}", lid) and \
+                any(k in part for k in ("inventory", "price_amount", "cover_shot")) and \
+                str(part.get("creator_id") or "") != str(seller or ""):
+            out.append({"path": re.sub(r"\[\]", "", path)[:80], "keys": sorted(part)[:40],
+                        "listing": _is_listing(part)})
+        for k, v in part.items():
+            _others(v, seller, f"{path}.{k}", depth + 1, out)
+    elif isinstance(part, list):
+        for v in part:
+            _others(v, seller, f"{path}[]", depth + 1, out)
+    return out
 
 
 def _found(obj, key: str, depth: int = 0):
@@ -1999,7 +2021,7 @@ class PoshmarkPoster(Poster):
             report.append({"count": n, "drawn": len(ids_), "found": len(got.get("ids") or ()),
                            "in_bundle_part": len(got.get("in_bundle") or ()), "taken": took is not None,
                            "empty": took == set(), "part": got.get("part"), "part_keys": got.get("part_keys"),
-                           "part_listings": got.get("part_listings"),
+                           "part_listings": got.get("part_listings"), "others": got.get("others"),
                            "where": got.get("where"), "http": got.get("http"), "error": got.get("error")})
             whole.append((took if took is not None else ids_, n, took is not None))
         ids = set().union(*(w[0] for w in whole)) if whole else set()
@@ -2072,7 +2094,9 @@ class PoshmarkPoster(Poster):
                 # the bundle's own part of the page (live: `$_bundle.bundle`): there, and how many listing objects
                 # of ANYONE it holds — an empty bundle is one whose part is there and lists none
                 "part": isinstance(part, dict) and bool(part), "part_keys": sorted(part)[:30] if isinstance(part, dict)
-                else None, "part_listings": _listing_objects(part) if isinstance(part, dict) else None}
+                else None, "part_listings": _listing_objects(part) if isinstance(part, dict) else None,
+                # what the part's listing-shaped objects that aren't hers are: their keys and where (never a value)
+                "others": _others(part, seller) if isinstance(part, dict) else None}
 
     async def in_bundle(self, ctx: BrowserContext, url: str) -> bool | None:
         """WO71: does a buyer's bundle hold this listing? True / False — None when that can't be told (the page

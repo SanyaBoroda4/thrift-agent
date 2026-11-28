@@ -286,7 +286,10 @@ def test_bundle_items_takes_only_exactly_the_bundles_items():
     ({"$_bundle": {"bundle": {"data": {"id": "6701a2b3c4d5e6f708192a41", "buyer": {"id": "6701a2b3c4d5e6f708192a42"},
                                        "seller": {"id": "6701a2b3c4d5e6f708192a43"}, "posts": []},
                               "meta": {}, "presentation": {}}}}, True),
-    ({"$_bundle": {"bundle": {"posts": [{"id": FIVE, "title": "x", "price_amount": {}}]}}}, False),   # a listing, no one's
+    # … and objects with a price but no inventory of their own (the bundle's total, an offer): not listings
+    ({"$_bundle": {"bundle": {"data": {"id": "6701a2b3c4d5e6f708192a41", "price_amount": {"val": "<str>"},
+                                       "offer": {"id": "6701a2b3c4d5e6f708192a44", "price_amount": {}}}}}}, True),
+    ({"$_bundle": {"bundle": {"posts": [{"id": FIVE, "title": "x", "inventory": {}}]}}}, False),   # a listing, no one's
     ({"$_bundle": {"bundle": {}}}, False),                                                    # no part to read
     ({"$_closet": {}}, False),                                                                # not a bundle page
 ])
