@@ -170,7 +170,7 @@ hand_edits:                # the owner, 2026-11-27: her hand edit of a listing's
                            #   (thrift_agent/handedits.py; `thrift hand-edits --scan` lists what it would take)
 
 relist_cycle:              # WO71 (the owner, 2026-11-27): unsold at day 30 → deleted on every site and posted again as a
-  enabled: false           #   new listing at her own price (thrift_agent/relistcycle.py). Switched on HERE (the repo,
+  enabled: true            #   new listing at her own price (thrift_agent/relistcycle.py). Switched on HERE (the repo,
   start: "2026-11-27T19:58:00-05:00"   # never the Mac's local settings; Alex's "go" — nothing starts
   per_day: 10              #   before `start` ("2026-11-28T14:00:00-05:00"); at most this many items a New York day.
 
