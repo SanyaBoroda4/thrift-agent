@@ -585,10 +585,13 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   --now <item>`.
 - **The 30-day cycle's relist (WO71** — the owner, 2026-11-27: "if the item is not sold for one month I want agent to
   delete and relist as a new one using initial price without the discount"; `thrift_agent/relistcycle.py`,
-  `relistsites.py`, tables `relist_cycles` / `relist_sites`, tests `tests/test_wo71_*.py`). **ON since 2026-11-27
-  (Alex's "go", the owner's plan in her private chat): `relist_cycle.enabled` / `.start` in the repo's
-  `config/settings.yaml` (never the Mac's local settings); nothing is planned before `start`. The owner's rule of
-  2026-11-27: "if there is any doubt, it is always better to delete and relist".**
+  `relistsites.py`, tables `relist_cycles` / `relist_sites`, tests `tests/test_wo71_*.py`). **Switched on 2026-11-27
+  8:12 PM (Alex's "go"), OFF again 8:37 PM** (Alex's rule: anything fails → off) — Depop's deletes failed ("the page
+  reloaded during the take-down", nothing pressed) and a Vinted relist was refused (Vinted's new "Item must be
+  unused" dialog on New without tags); the first day's ten stand as report 83 lists. The switch:
+  `relist_cycle.enabled` / `.start` in the repo's `config/settings.yaml` (never the Mac's local settings); nothing
+  is planned before `start`; a row already deleted still gets its new listing while it is off (`follow`). The
+  owner's rule of 2026-11-27: "if there is any doubt, it is always better to delete and relist".**
   - **Who** (`due`): an item past day 30 of its clock, for sale on its sites (`pricedrop.relist_due`), not a test
     item, not excluded by her "no relist" (a reply to its card: `items.no_relist`, `approve._reply_no_relist`), no
     cycle under way, none started in the last 7 days (`AGAIN_AFTER`: a cycle that closed with nothing posted again —
