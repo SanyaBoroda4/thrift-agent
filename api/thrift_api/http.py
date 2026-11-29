@@ -13,8 +13,11 @@ without one: /ebay/account-deletion, /ebay/oauth/callback, /ebay/oauth/declined,
   GET  /tasks?sites=depop,vinted                                                 take-downs for the Mac (leased)
   POST /tasks/{id}          {result: done|not_found|failed, error, evidence, manual}
   POST /mac-event           {"kind": "shipped" | "sold_found" | "not_for_sale", …}
-  POST /orders              {"marketplace", "swept_at", "orders": [...]}         a site's sold orders (WO38)
-  GET  /sales?state=open|unmatched|all
+  POST /orders              {"marketplace", "swept_at", "orders": [...]}         a site's sold orders (WO38) — WO72:
+                            "per_sale": true for the reads of each sale's own page; an entry's "via", "read_at",
+                            "sale_id" (orders.py)
+  GET  /sales?state=open|unmatched|unsettled|all                                 WO72: unsettled — the sales the Mac
+                            keeps an eye on, with their last status read, listing and order row (core.sales_list)
   POST /sales/{id}/match    {"item_id"}
   POST /test-message        {"chat": "ops" | "group", "text": "…" (optional: sent as given, WO45)}
   POST /ship-list           {"preview": true}: tonight's shipping list to the private chat, marked (WO60)

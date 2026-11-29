@@ -3,11 +3,11 @@ endpoint (the three grants), the GraphQL Listing API (a listing read by id, the 
 and the Fulfillment API's orders (with the buyer's name, address and notes in every order, as eBay sends them: the
 tests assert none of it is ever kept). WO68: the Trading API's orders, preferences, invoices and messages, the unpaid
 orders' cancellation. WO71: GetBestOffers (a listing's Best Offers, each with its buyer) and GetSellerList (a count).
-Every call is recorded; nothing reaches the network."""
+WO72: getOrder (one order by its id). Every call is recorded; nothing reaches the network."""
 import base64
 import json
 import xml.etree.ElementTree as ET
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from apitools import BUYER, ITEM, NOW, TITLE, call
 
@@ -93,15 +93,18 @@ class FakeEbay:
         self.cancel_scope = True                     # the token carries sell.commitment.read and sell.cancellation
         self.cancel_refused: list[str] = []          # createItemCommitmentCancellation's ineligibility codes
         self.cancels: list[dict] = []                # {"commitment", "reason", "relist"}
-        # WO71 — the relist check's two Trading calls. Their shapes are thrift_api.relistcheck's ASSUMPTIONS (no
-        # production call was made): a change there after the real answers are seen is a change here
+        # WO71 — the relist check's two Trading calls. Their shapes are thrift_api.relistcheck's: an answer WITH offers
+        # is still eBay's documentation only; a listing with none answers 20140 (verified on production, WO72)
         self.offers: dict[str, list[str]] = {}       # GetBestOffers: listing id → the Status of each Best Offer on it
-        self.no_offers_code: str | None = None       # … a listing with none: this error code (None: an empty list)
+        self.no_offers_code: str | None = "20140"    # … a listing with none: this error code (None: an empty list)
         self.offers_errors: list[str] = []           # … answers Failure with these codes
         self.offers_xml: bytes | None = None         # … answers exactly this
         self.month_listings = 0                      # GetSellerList: its TotalNumberOfEntries
         self.seller_list_errors: list[str] = []      # … answers Failure with these codes
         self.seller_lists: list[tuple] = []          # … the (StartTimeFrom, StartTimeTo) of each one asked
+        # WO72 — getOrder: one order by its id
+        self.order_pages: dict[str, dict] = {}       # order id → what eBay shows of it now (else the one in `orders`)
+        self.order_status = 200                      # getOrder's answer when not 200 (404: eBay has no such order)
 
     # --- what the tests set up
 
@@ -135,6 +138,8 @@ class FakeEbay:
             return self._graphql(headers, body)
         if path == "/sell/fulfillment/v1/order":
             return self._orders(url, headers)
+        if path.startswith("/sell/fulfillment/v1/order/"):
+            return self._order(path, headers)
         if host == "api.ebay.com" and path == "/ws/api.dll":
             return self._trading_call(headers, body)
         raise AssertionError(f"not an eBay address the API should call: {url}")
@@ -345,6 +350,21 @@ class FakeEbay:
         if offset + self.page_size < len(self.orders):
             answer["next"] = url.split("&offset=")[0] + f"&offset={offset + self.page_size}"
         return 200, json.dumps(answer).encode()
+
+    def _order(self, path: str, headers: dict):
+        """WO72: getOrder — what eBay shows of one order now (`order_pages`, else the order in `orders`), every buyer
+        field in it as eBay sends them; 404 when there is none."""
+        order_id = unquote(path.rsplit("/", 1)[1])
+        assert order_id and ":" not in order_id                  # the order's own id, never one of its lines
+        self.calls.append(("order", order_id))
+        if self.order_status != 200:
+            return self.order_status, json.dumps({"errors": [{"message": f"down, {BUYER[0]}"}]}).encode()
+        if not self._bearer(headers):
+            return 401, b'{"errors": [{"errorId": 1001, "message": "Invalid access token"}]}'
+        found = self.order_pages.get(order_id) or next((o for o in self.orders if o["orderId"] == order_id), None)
+        if found is None:
+            return 404, json.dumps({"errors": [{"errorId": 32100, "message": "Order not found."}]}).encode()
+        return 200, json.dumps(found).encode()
 
     def since(self, n: int = -1) -> str:
         """The start of the window the n-th orders read asked for ("2026-10-05T15:00:00.000Z")."""

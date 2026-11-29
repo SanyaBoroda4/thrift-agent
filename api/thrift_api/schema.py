@@ -97,7 +97,12 @@ COLUMNS = {
               # WO68: an eBay order not paid at checkout — payment NULL (paid at checkout: every other sale) |
               # unpaid | paid (paid later); eBay's commitment time, the first moment a cancel is allowed, the order
               # line's "<item>-<transaction>" (its paid order carries it as legacyItemId + lineItemId), when it was paid
-              "payment": "TEXT", "committed_at": "TEXT", "cancel_from": "TEXT", "pay_ref": "TEXT", "paid_at": "TEXT"},
+              "payment": "TEXT", "committed_at": "TEXT", "cancel_from": "TEXT", "pay_ref": "TEXT", "paid_at": "TEXT",
+              # WO72: the last status a read of its site gave — to_ship | awaiting_scan | shipped | delivered | completed
+              # | cancelled | returned —, when it was read, and how (orders: the site's sold orders · transaction ·
+              # chat · order page: the sale's own, read by the Mac · api: eBay's, read here); status_moved
+              # {"status", "via", "at"}: the read that took it off the 9 PM list (the list's "✓ … — shipped (…)" line)
+              "status_seen": "TEXT", "status_read_at": "TEXT", "status_via": "TEXT", "status_moved": "TEXT"},
     "delist_tasks": {"kind": "TEXT"},           # WO45 §7: NULL / delist = a take-down; repost = the safety net's one retry
     # WO51 §6: what an open share waits for, from the Mac's queue (shares.refresh_open there) — the watchdog fires only
     # when nothing moves, and says what it waits for
@@ -119,6 +124,7 @@ INDEXES = (
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_delist_tasks_sale_site ON delist_tasks (sale_id, marketplace)",
     "CREATE INDEX IF NOT EXISTS ix_orders_sale ON orders (sale_id)",
     "CREATE INDEX IF NOT EXISTS ix_sales_pay_ref ON sales (marketplace, pay_ref)",                 # WO68
+    "CREATE INDEX IF NOT EXISTS ix_sales_read ON sales (marketplace, status_read_at)",             # WO72
     "CREATE INDEX IF NOT EXISTS ix_price_changes_item ON price_changes (item_id, marketplace)",
     "CREATE INDEX IF NOT EXISTS ix_shares_in_pending ON shares_in (fetched_at, started_at)",         # WO45 §2
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_share_uploads_sha ON share_uploads (share_id, sha256)",  # the same bytes once

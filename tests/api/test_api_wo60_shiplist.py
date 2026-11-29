@@ -85,9 +85,12 @@ def four(db):
 # ---------------------------------------------------------------- WO62: the layout and the links
 
 def swept_tonight(db):
-    """WO65: each site's orders read this evening (8:31–8:55 PM)."""
+    """WO65: each site's orders read this evening (8:31–8:55 PM) — WO72: each of its sales' status read by it."""
     for site, minute in (("poshmark", 31), ("depop", 33), ("vinted", 34), ("ebay", 55)):
-        core.heartbeat(db, f"orders:{site}", {}, datetime(2026, 11, 12, 1, minute, tzinfo=timezone.utc))
+        at = datetime(2026, 11, 12, 1, minute, tzinfo=timezone.utc)
+        core.heartbeat(db, f"orders:{site}", {}, at)
+        db.execute("UPDATE sales SET status_seen = 'to_ship', status_read_at = ?, status_via = ? WHERE marketplace = ? "
+                   "AND shipped_at IS NULL", (at.isoformat(), "api" if site == "ebay" else "orders", site))
 
 
 def test_the_shipping_list_as_the_owner_sees_it(db, out):
@@ -234,9 +237,10 @@ def test_a_bundle_is_one_block_one_site_line_one_label(db, out):
 • Zara Girls Wide Leg Pants · 10
 eBay · $45 · 💵 Paid · sold Mon Nov 9
 ⏰ Ship by Fri Nov 13 · in 2 days
+⚠️ status never read on the site
 🏷 Order & label
 
-2. Another Order""" in text
+2. Another Order""" in text                                              # WO72: one ⚠️ line a package, not a sale
     assert hrefs(out[0][1]).count("https://www.ebay.com/mesh/ord/details?orderid=12-11111-22222") == 1
 
 
@@ -272,6 +276,7 @@ def test_thirty_packages_split_between_items_into_two_messages(db, out):
     for n in range(30):
         sale(db, f"s{n:02d}", ["poshmark", "depop", "vinted", "ebay"][n % 4],
              title=f"A Rather Long Item Title Number {n:02d}", ship_by=f"2026-11-{10 + n % 8:02d}")
+    swept_tonight(db)                       # WO72: their statuses read tonight (no ⚠️ line: 25 fit in one message)
     got = run(db)
     assert got["messages"] == 2 and len(out) == 2
     first, second = plain(out[0][1]), plain(out[1][1])

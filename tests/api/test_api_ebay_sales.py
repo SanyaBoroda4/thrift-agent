@@ -94,12 +94,15 @@ def test_an_order_with_our_sku_is_the_sale(shop, db, sent):
 
 
 def test_the_same_order_read_again_changes_nothing(shop, db, sent):
+    def sales():                     # WO72: every read is the sale's last status read — only its time moves
+        return [{k: v for k, v in r.items() if k != "status_read_at"} for r in db.query("SELECT * FROM sales")]
     shop.orders = [order()]
     ebay.read_orders(db, NOW)
     sent.clear()
-    before = (db.query("SELECT * FROM sales"), db.one("SELECT COUNT(*) AS n FROM email_events")["n"], tasks(db))
+    before = (sales(), db.one("SELECT COUNT(*) AS n FROM email_events")["n"], tasks(db))
     assert ebay.read_orders(db, NOW + 5 * MINUTE) == {"read": True, "orders": 1, "recorded": 0}
-    assert (db.query("SELECT * FROM sales"), db.one("SELECT COUNT(*) AS n FROM email_events")["n"], tasks(db)) == before
+    assert (sales(), db.one("SELECT COUNT(*) AS n FROM email_events")["n"], tasks(db)) == before
+    assert db.one("SELECT status_read_at FROM sales")["status_read_at"] == iso(NOW + 5 * MINUTE)
     assert sent == [] and shop.since() == "2026-10-08T14:45:00.000Z"          # 15 minutes before the last read
 
 
@@ -210,7 +213,8 @@ def test_a_read_that_fails_is_tried_again_and_said_after_an_hour(shop, db, sent,
     shop.orders_status = 500
     out = timers.every_5_min(db, NOW)
     assert {k: v for k, v in out["ebay"].items() if k != "unpaid"} == {"orders": {"read": False, "why": "HTTP 500"},
-                                                                       "takedowns": []} and "shares" in out
+                                                                       "takedowns": [], "sales": {"read": 0}} \
+        and "shares" in out                                                    # WO72: no open sale to read one by one
     assert call(db, "GET", "/ebay/status")[1]["orders_error"] == "HTTP 500"
     for minutes in range(5, 60, 5):
         timers.every_5_min(db, NOW + minutes * MINUTE)
@@ -239,7 +243,8 @@ def test_a_bug_in_ebays_work_never_stops_the_timer(shop, db, monkeypatch, caplog
     monkeypatch.setattr(ebay, "read_orders", boom)
     with caplog.at_level(logging.DEBUG):
         out = timers.every_5_min(db, NOW)
-    assert {k: v for k, v in out["ebay"].items() if k != "unpaid"} == {"orders": "failed", "takedowns": []}
+    assert {k: v for k, v in out["ebay"].items() if k != "unpaid"} == {"orders": "failed", "takedowns": [],
+                                                                       "sales": {"read": 0}}
     assert out["shares"] == [] and out["uploads"] == []
     assert "ebay: orders failed: RuntimeError at " in caplog.text and REFRESH not in caplog.text
     assert PRIVATE[0] not in caplog.text
