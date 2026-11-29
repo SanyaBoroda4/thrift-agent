@@ -1,6 +1,7 @@
 {
  "_about": "WO52 §1 (the owner, 2026-11-01): a sub-line, collection or 'the Label' name is tried after the brand itself, then its parent — 'Zara TRF Collection' → 'Zara TRF' → 'Zara'; 'ASTR the Label' → 'ASTR'. `explicit`: a sub-line whose parent isn't simply its first words. `sub_lines`: trailing words dropped one at a time (never the first word). A name in `keep` stays itself ('Lauren Ralph Lauren' is its own brand).",
  "explicit": {
+  "Alo Yoga": "Alo",
   "Free People Movement": "Free People",
   "FP Movement": "Free People",
   "We The Free": "Free People",

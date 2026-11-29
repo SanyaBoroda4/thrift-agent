@@ -173,6 +173,10 @@ relist_cycle:              # WO71 (the owner, 2026-11-27): unsold at day 30 → 
   enabled: true            #   new listing at her own price (thrift_agent/relistcycle.py). Switched on HERE (the repo,
   start: "2026-11-27T19:58:00-05:00"   # never the Mac's local settings; Alex's "go" — nothing starts
   per_day: 10              #   before `start` ("2026-11-28T14:00:00-05:00"); at most this many items a New York day.
+  boost:                   # Alex, 2026-11-29: "relist every item that's due now by tomorrow morning … for today and
+    per_day: all           #   tomorrow only, then back to 10 a day from Tuesday" — on these New York days (both
+    from: "2026-11-29"     #   included) every item due is started; each site still takes its daily cap (25, 3 kept
+    until: "2026-11-30"    #   for her new items), one item off a site at a time, the brake, the offer waits
 
 formcheck:                 # WO52 §3: each site's form filled for the canary item, never published — at these local
   enabled: true            #   times, after every poster start and after a browser was reopened (on prod only).

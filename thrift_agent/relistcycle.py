@@ -85,7 +85,29 @@ def local_day(s: Settings | None, t: datetime | None = None) -> str:
     return (t or _now()).astimezone(_tz(s)).date().isoformat()
 
 
-def per_day(s: Settings | None) -> int:
+BOOST_ALL = 10_000                           # "all": every item due
+
+
+def boost(s: Settings | None, now: datetime | None = None) -> dict | None:
+    """The speed-up in force today (Alex, 2026-11-29: "relist every item that's due now by tomorrow morning … for today
+    and tomorrow only, then back to 10 a day from Tuesday"): `relist_cycle.boost` {per_day: "all" | n, from, until —
+    New York days, both included}; None on any other day."""
+    b = s.get("relist_cycle.boost") if s is not None else None
+    if not isinstance(b, dict):
+        return None
+    day = local_day(s, now)
+    return b if str(b.get("from") or "") <= day <= str(b.get("until") or "") else None
+
+
+def per_day(s: Settings | None, now: datetime | None = None) -> int:
+    """Items started a New York day: the boost's on its days ("all": every item due), else `relist_cycle.per_day`."""
+    if (b := boost(s, now)) is not None:
+        if str(b.get("per_day") or "").strip().lower() == "all":
+            return BOOST_ALL
+        try:
+            return max(0, int(b.get("per_day")))
+        except (TypeError, ValueError):
+            pass
     try:
         return max(0, int((s.get("relist_cycle.per_day") if s is not None else None) or PER_DAY))
     except (TypeError, ValueError):
@@ -418,7 +440,7 @@ def plan(s: Settings | None, db: DB, now: datetime | None = None) -> list[str]:
             db.kv_set(WAITING, day)
             notify.say("♻️ Fresh listings go ahead without " + "; ".join(
                 f"{crosslist.LABEL[mp]} ({why})" for mp, why in missing.items()) + " until its delete is practised.")
-    room = per_day(s) - started_on(s, db, local_day(s, now))
+    room = per_day(s, now) - started_on(s, db, local_day(s, now))
     out = []
     for iid, when in waiting[:max(0, room)]:
         if start(s, db, iid, when, now) is not None:
@@ -540,6 +562,7 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
         return False                                   # its extension refused a job a moment ago: the site waits
     brake = guard(s, db, now)
     flight = _in_flight(db, site)
+    held = hold(s, db, site, now)
     adapter = relistsites.ADAPTERS[site]
     for row in _site_rows(db, site, now):
         iid = row["item_id"]
@@ -555,6 +578,11 @@ async def run_one(s: Settings, db: DB, site: str, poster, ctx=None, shots: Path 
         if pressed is None and (brake is not None or flight):
             # the brake: no new delete while paused; and ONE item off a site at a time — the next listing there is
             # deleted only once the last one's new listing is up (a queue that stalls strands one item, not ten)
+            continue
+        if pressed is None and held is not None:
+            # Alex, 2026-11-29 (the speed-up): never a delete whose new listing couldn't go up today — the site's
+            # daily cap counts a relist's new listing; a site that pushed back keeps its old pace
+            _held_said(s, db, site, held, now)
             continue
         title = title_of(db, iid)
         try:
@@ -721,6 +749,222 @@ def _in_flight(db: DB, site: str) -> set[tuple[str, int]]:
         (site, DELETED, SKIPPED))}
 
 
+# ---------------------------------------------------------------- the speed-up (Alex, 2026-11-29)
+#
+# "Relist every item that's due now by tomorrow morning … Keep everything else: one item off a site at a time, the brake,
+# the offer waits, never two live listings of one item, her prices … if a site starts refusing, slow that site back to
+# its old pace and tell me. Send me a progress line in the private chat every 2 hours." The boost's days (`boost`) start
+# every item due; three things keep it within what each site takes:
+# - **the daily cap** (`cap_room`): a relist's new listing counts toward the site's 25 a day like any listing; a delete is
+#   made only while that new listing can go up today, RESERVE kept for her new items (else the item would wait off the
+#   site until midnight and the brake would stop everything);
+# - **a site that pushes back** (`pushback`, from the brake's guard): a relist's new listing refused there with words of
+#   a limit / a refusal, or the site stopped by a check page or a pause, while the boost runs → that site back to its old
+#   pace (PER_DAY deletes a New York day, `slowed`), ONE private line;
+# - **the progress line** (`progress`, from the housekeeping): every 2 hours while the boost's items are under way.
+
+RESERVE = 3                                  # a site's daily new listings kept for her new items (relists use the rest)
+SLOW = "relist_slowed"                       # kv {site: {"since", "why"}}: a site that pushed back — its old pace
+HELD_SAID = "relist_held_said"               # kv {site: "<day> <why>"}: a held site logged once a day per reason
+PROGRESS = "relist_progress"                 # kv {"at", "done_said"}: the 2-hour progress line
+PROGRESS_EVERY = timedelta(hours=2)
+PUSHBACK = re.compile(r"\b(?:limits?|too many|too fast|try again later|slow down|temporar\w*|rate[\s-]?limit\w*|429|"
+                      r"spam|unusual|suspicious|captcha|verify you|blocked|forbidden|403|not allowed|restricted|"
+                      r"refused the form|reached|can[’']?t (?:post|list|upload)|cannot (?:post|list|upload))\b", re.I)
+
+
+def _midnight(s: Settings | None, now: datetime) -> str:
+    local = now.astimezone(_tz(s)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return local.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def cap_room(s: Settings | None, db: DB, site: str, now: datetime | None = None) -> int | None:
+    """How many more of today's new listings this site has for relists: its daily cap (crosslist.daily_cap — 25),
+    less today's listings there and RESERVE. None for eBay (its listings stay this cycle; its own cap)."""
+    if s is None or site == "ebay":
+        return None
+    try:
+        cap = crosslist.daily_cap(s, site)
+    except Exception:  # noqa: BLE001 — no schedule in the settings: no cap known
+        return None
+    return cap - db.listed_since(_midnight(s, now or _now()), site) - RESERVE
+
+
+def slowed(db: DB) -> dict:
+    data = loads(db.kv_get(SLOW)) or {}
+    return data if isinstance(data, dict) else {}
+
+
+def deleted_today(s: Settings | None, db: DB, site: str, now: datetime | None = None) -> int:
+    """This site's relist deletes made this New York day."""
+    day = local_day(s, now)
+    return sum(1 for (at,) in db.conn.execute("SELECT deleted_at FROM relist_sites WHERE marketplace=? AND deleted_at "
+                                              "IS NOT NULL", (site,)) if (t := _t(at)) is not None and
+               local_day(s, t) == day)
+
+
+def hold(s: Settings | None, db: DB, site: str, now: datetime | None = None) -> str | None:
+    """Why no new delete may start on this site now (None: one may): today's new listings there are taken (the cap,
+    less RESERVE), or the site pushed back and its old pace — PER_DAY a day — is done for today."""
+    now = now or _now()
+    room = cap_room(s, db, site, now)
+    if room is not None and room <= 0:
+        return (f"today's new listings on {crosslist.LABEL.get(site, site)} are taken ({crosslist.daily_cap(s, site)} a "
+                f"day, {RESERVE} kept for her new items) — the rest after midnight")
+    if site in slowed(db) and deleted_today(s, db, site, now) >= PER_DAY:
+        return f"{crosslist.LABEL.get(site, site)} is back to its old pace ({PER_DAY} a day) — today's are done"
+    return None
+
+
+def _held_said(s: Settings | None, db: DB, site: str, why: str, now: datetime) -> None:
+    """A held site, logged once a day for each reason (an event; the progress line says it)."""
+    mark = f"{local_day(s, now)} {why[:60]}"
+    with db.tx():
+        data = loads(db.kv_get(HELD_SAID)) or {}
+        if not isinstance(data, dict) or data.get(site) == mark:
+            return
+        data[site] = mark
+        db.kv_set(HELD_SAID, json.dumps(data))
+    db.log(None, "relist_held", {"site": site, "why": why})
+
+
+def pushback(s: Settings | None, db: DB, now: datetime | None = None) -> list[str]:
+    """While the boost runs (Alex, 2026-11-29: "if a site starts refusing, slow that site back to its old pace and
+    tell me"): a site that refuses a relist's new listing with words of a limit or a refusal (PUSHBACK), or that is
+    stopped by a sign-in / CAPTCHA / check / block page or paused for failures, goes back to its old pace — PER_DAY
+    deletes a New York day — and ONE private line says so. Returns the sites slowed now."""
+    now = now or _now()
+    if boost(s, now) is None:
+        return []
+    out = []
+    already = slowed(db)
+    for site in ("poshmark", "depop", "vinted"):
+        if site in already:
+            continue
+        why = None
+        for r in db.conn.execute("SELECT s.item_id FROM relist_sites s JOIN relist_cycles c ON c.item_id=s.item_id AND "
+                                 "c.cycle=s.cycle WHERE s.marketplace=? AND s.state=? AND c.state='running'",
+                                 (site, DELETED)).fetchall():
+            listing = db.listing(r["item_id"], site)
+            err = str(listing["error"] or "") if listing is not None else ""
+            if listing is not None and listing["status"] in ("failed", "skipped") and \
+                    not err.startswith((crosslist.UNCONFIRMED, MARK)) and PUSHBACK.search(err):
+                why = f"it refused a fresh listing: {err[:160]}"
+                break
+        if why is None and _open_rows(db, site):
+            if crosslist.account_blocked(db, site):
+                why = "it shows a sign-in / CAPTCHA / check page"
+            elif crosslist.blocked(db, site):
+                why = "it is paused for failures"
+        if why is None:
+            continue
+        with db.tx():
+            data = slowed(db)
+            if site in data:
+                continue
+            data[site] = {"since": _iso(now), "why": why[:300]}
+            db.kv_set(SLOW, json.dumps(data))
+        db.log(None, "relist_slowed", {"site": site, "why": why[:300]})
+        others = [crosslist.LABEL[mp] for mp in ("poshmark", "depop", "vinted") if mp != site and mp not in slowed(db)]
+        notify.say(f"🐢 {crosslist.LABEL[site]} pushed back on the fresh listings ({why}) — its relists are back to "
+                   f"{PER_DAY} a day" + (f"; {' and '.join(others)} go on with all of theirs." if others else "."))
+        out.append(site)
+    return out
+
+
+def _open_rows(db: DB, site: str) -> int:
+    return db.conn.execute("SELECT COUNT(*) FROM relist_sites s JOIN relist_cycles c ON c.item_id=s.item_id AND "
+                           "c.cycle=s.cycle WHERE s.marketplace=? AND s.state IN (?, ?, ?) AND c.state='running'",
+                           (site, DUE, SKIPPED, DELETED)).fetchone()[0]
+
+
+def _boost_days(s: Settings | None) -> tuple[str, str] | None:
+    """The boost's first and last New York day, as set (None: no boost set)."""
+    b = s.get("relist_cycle.boost") if s is not None else None
+    if not isinstance(b, dict) or not b.get("from") or not b.get("until"):
+        return None
+    return str(b["from"]), str(b["until"])
+
+
+def _boost_cycles(s: Settings | None, db: DB, now: datetime) -> list:
+    """The cycles started on the boost's days (its first day to its last, today at the latest) — after it, the
+    progress line follows them until they are all settled, never the next days' ten."""
+    if (days := _boost_days(s)) is None:
+        return []
+    first, last = days[0], min(days[1], local_day(s, now))
+    return [c for c in db.conn.execute("SELECT * FROM relist_cycles WHERE started_at IS NOT NULL").fetchall()
+            if (t := _t(c["started_at"])) is not None and first <= local_day(s, t) <= last]
+
+
+def progress_text(s: Settings | None, db: DB, now: datetime | None = None) -> str | None:
+    """"♻️ Relisted 23 of 41 · Poshmark 15 · Depop 12 · Vinted 10 · waiting: 12 in line · 1 on its way · 3 on open
+    offers (until Mon Nov 30) · Poshmark: today's new listings are taken — the rest after midnight" — the boost's items
+    (every cycle started on its days); None when there are none."""
+    now = now or _now()
+    cycles = _boost_cycles(s, db, now)
+    if not cycles:
+        return None
+    keys = {(c["item_id"], c["cycle"]) for c in cycles}
+    rows = [r for r in db.conn.execute("SELECT * FROM relist_sites").fetchall() if (r["item_id"], r["cycle"]) in keys]
+    done_items = {r["item_id"] for r in rows if r["state"] == RELISTED}
+    per_site = {mp: sum(1 for r in rows if r["marketplace"] == mp and r["state"] == RELISTED)
+                for mp in ("poshmark", "depop", "vinted", "ebay")}
+    head = f"♻️ Relisted {len(done_items)} of {len(keys)} · " + " · ".join(
+        f"{crosslist.LABEL[mp]} {n}" for mp, n in per_site.items() if n or mp != "ebay")
+    waits = []
+    line = [r for r in rows if r["state"] == DUE]
+    if line:
+        by = {mp: sum(1 for r in line if r["marketplace"] == mp) for mp in ORDER}
+        waits.append(f"{len(line)} in line (" + ", ".join(f"{crosslist.LABEL[mp]} {n}" for mp, n in by.items() if n) + ")")
+    if (flying := [r for r in rows if r["state"] == DELETED]):
+        waits.append(f"{len(flying)} on {'its' if len(flying) == 1 else 'their'} way (" + ", ".join(
+            f"{pricedrop_name(db, r['item_id'])} on {crosslist.LABEL[r['marketplace']]}" for r in flying[:3]) + ")")
+    offers = [r for r in rows if r["state"] == SKIPPED and "offer" in str(r["why"] or "")]
+    if offers:
+        waits.append(f"{len(offers)} on open offers (2 days at most)")
+    other = [r for r in rows if r["state"] == SKIPPED and "offer" not in str(r["why"] or "")]
+    if other:
+        waits.append(f"{len(other)} waiting on the site (reserved / not for sale)")
+    failed = [r for r in rows if r["state"] == FAILED]
+    if failed:
+        waits.append(f"{len(failed)} failed")
+    for site in ("poshmark", "depop", "vinted"):
+        if (why := hold(s, db, site, now)) is not None and any(r["marketplace"] == site for r in line):
+            waits.append(why)
+    if (b := paused(db)) is not None:
+        waits.append(f"⏸ paused: {str(b.get('why') or '')[:200]} — reply “resume relists”")
+    if not waits:
+        return head + " · all done ✓"
+    return head + " · waiting: " + " · ".join(waits)
+
+
+def progress(s: Settings | None, db: DB, now: datetime | None = None) -> str | None:
+    """The housekeeping's call: the progress line to the private chat at once when the boost's items are first under
+    way, then every 2 hours while any of them is still to do, and ONE last line when they are all settled. Never in
+    the quiet hours (the poster isn't running then). Returns the line sent."""
+    now = now or _now()
+    if not on(s, now) or not _boost_cycles(s, db, now):
+        return None
+    st = loads(db.kv_get(PROGRESS)) or {}
+    st = st if isinstance(st, dict) else {}
+    mark = "..".join(_boost_days(s) or ())
+    if st.get("boost") != mark:                        # another boost's record: this one starts afresh
+        st = {}
+    text = progress_text(s, db, now)
+    if text is None:
+        return None
+    finished = text.endswith("all done ✓")
+    if finished and st.get("done_said"):
+        return None
+    last = _t(st.get("at"))
+    if not finished and last is not None and now - last < PROGRESS_EVERY:
+        return None
+    db.kv_set(PROGRESS, json.dumps({"boost": mark, "at": _iso(now), "done_said": _iso(now) if finished else None}))
+    notify.say(text)
+    db.log(None, "relist_progress", {"text": text[:500]})
+    return text
+
+
 # ---------------------------------------------------------------- the brake (Alex, 2026-11-27: unattended nights)
 
 OFF_FOR = timedelta(hours=2)        # an item off a site this long after its delete (active time) → the cycle pauses
@@ -852,6 +1096,10 @@ def guard(s: Settings | None, db: DB, now: datetime | None = None) -> dict | Non
     if not on(s, now):
         return None
     _scan_posts(db, now)
+    try:
+        pushback(s, db, now)                           # Alex, 2026-11-29: a site refusing slows to its old pace
+    except Exception as e:  # noqa: BLE001 — the brake itself never fails for it
+        db.log(None, "relist_pushback_failed", {"error": f"{type(e).__name__}: {e}"[:200]})
     _limit, most = _limits(s)
     long_off, fails = off_too_long(s, db, now), failed_today(s, db, now)
     if not long_off and len(fails) < most:
@@ -972,10 +1220,22 @@ def day_line(s: Settings | None, db: DB, now: datetime | None = None) -> str | N
         return None
     tail = (f" eBay waits for next month for {no_ebay} of them: this month's free listings are used up."
             if no_ebay else "")
-    return "♻️ Fresh listings today (her prices): " + "; ".join(parts) + " (links on the cards)." + tail
+    head, end = "♻️ Fresh listings today (her prices): ", " (links on the cards)." + tail
+    body = "; ".join(parts)
+    if len(head) + len(body) + len(end) > LINE_MAX:    # the speed-up's 40 a day: never past Telegram's 4,096
+        head = f"♻️ Fresh listings today, {len(parts)} items (her prices): "
+        kept: list[str] = []
+        for p in parts:
+            more = f"; and {len(parts) - len(kept) - 1} more" if len(kept) + 1 < len(parts) else ""
+            if len(head) + len("; ".join([*kept, p])) + len(more) + len(end) > LINE_MAX:
+                break
+            kept.append(p)
+        body = "; ".join(kept) + (f"; and {len(parts) - len(kept)} more" if len(kept) < len(parts) else "")
+    return head + body + end
 
 
 LINE_LATEST = (21, 30)                       # the day's line waits for the day's items until 9:30 PM at the latest
+LINE_MAX = 3500                              # the day's line, in characters (Telegram takes 4,096)
 
 
 def announce(s: Settings | None, db: DB, now: datetime | None = None) -> str | None:
@@ -986,10 +1246,12 @@ def announce(s: Settings | None, db: DB, now: datetime | None = None) -> str | N
     day = local_day(s, now)
     if db.kv_get(SAID) == day or not relisted_today(s, db, now):
         return None
+    boosted = boost(s, now) is not None or bool(_boost_cycles(s, db, now))
     under_way = sum(1 for r in db.conn.execute(
         "SELECT c.started_at FROM relist_sites s JOIN relist_cycles c ON c.item_id=s.item_id AND c.cycle=s.cycle "
         "WHERE c.state='running' AND s.state IN (?, ?)", (DUE, DELETED))
-        if (t := _t(r[0])) is not None and local_day(s, t) == day)
+        # the speed-up's items started yesterday are still the day's to wait for (a line with the first one, then none)
+        if (t := _t(r[0])) is not None and (local_day(s, t) == day or boosted))
     local = now.astimezone(_tz(s))
     if under_way and (local.hour, local.minute) < LINE_LATEST:
         return None
@@ -1475,6 +1737,10 @@ def doctor_lines(s: Settings | None, db: DB, now: datetime | None = None) -> lis
     if (missing := not_ready(s, db)):
         out.append("  not ready (its listings wait until its delete is practised; the other sites go ahead): "
                    + "; ".join(f"{crosslist.LABEL[mp]} — {why}" for mp, why in missing.items()))
+    if (b := boost(s, now)) is not None:                # Alex, 2026-11-29: the speed-up
+        out.append(f"  ⏩ speed-up: {b.get('per_day')} due a day, {b.get('from')} – {b.get('until')} "
+                   f"({PER_DAY} a day after)" + "".join(f" · {crosslist.LABEL.get(mp, mp)} slowed: {x.get('why')}"
+                                                         for mp, x in slowed(db).items()))
     return out
 
 

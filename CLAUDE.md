@@ -264,7 +264,10 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   `[data-testid=upload-form-save-button]`.
 - Brand required ("Fill in brand to continue"); the menu ends "No brand indicated › List without brand"
   (`div#empty-brand[role=radio]`); a 'Use "<brand>" as brand' row on the create form. A brand change on an existing
-  listing to many brands is refused ("Create new listing to change to luxury brand").
+  listing to many brands is refused ("Create new listing to change to luxury brand"). **Its list lost "Alo Yoga"**
+  (live 2026-11-29: the Alo Yoga sports bralette's relist offered only "No brand indicated · List without brand" —
+  listed as "Alo Yoga" on Oct 17; another Alo item as "Alo" on Oct 12): `data/brand_parents.json` "Alo Yoga" → "Alo"
+  (tried after the brand itself; never a title).
 - Upload → `/member/<id>?promo_shown=true` with "Item listed": press **Later** `[data-testid=list-promotion-cancel-cta]`
   only (never List another / Bump). Confirm by `/api/v2/wardrobe/<member id>/items?order=newest_first` (exact title).
   Listing `/items/<id>`; Hide `button[data-testid=item-hide-button]` (never Delete `item-delete-button`; "Unhide" =
@@ -649,6 +652,24 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
     delete refused before it started (`NotStarted`: another job of that site in hand, or never taken) is no relist
     failure and no press — that site waits 10 min (`_site_wait`, kv `relist_site_wait`, event `relist_waited`); a
     delete that ran and didn't take still counts. A resume forgets the failures and the waits.
+  - **The speed-up** (Alex, 2026-11-29: "relist every item that's due now by tomorrow morning … for today and
+    tomorrow only, then back to 10 a day from Tuesday. Keep everything else … if a site starts refusing, slow that site
+    back to its old pace and tell me. Send me a progress line in the private chat every 2 hours";
+    `tests/test_wo71_boost.py`): `relist_cycle.boost` {per_day: all, from, until} in the repo's settings — on those New
+    York days every item due is started (`boost`, `per_day(s, now)`), 10 a day again after. Everything else holds,
+    and a delete is made only while its new listing can go up TODAY (`cap_room`: a relist's new listing counts toward
+    the site's daily cap of 25; RESERVE 3 kept for her new items — else the item would wait off the site until
+    midnight and the brake would stop everything; `hold`, event `relist_held` once a day). **A site that pushes back**
+    (`pushback`, from `guard`, only while the boost runs): a relist's new listing refused there with words of a limit
+    or a refusal (`PUSHBACK`: limit, too many, try again later, temporarily, 429, suspicious, CAPTCHA, refused the
+    form …; never a mismatch of ours), or the site stopped by a sign-in / CAPTCHA / check page or paused for failures
+    → that site back to PER_DAY deletes a New York day (kv `relist_slowed`), ONE private "🐢 Vinted pushed back on the
+    fresh listings (…) — its relists are back to 10 a day; Poshmark and Depop go on with all of theirs.". **The
+    progress line** (`progress`, the housekeeping): at once, then every 2 hours while the boost's items are under way,
+    and ONE last "… · all done ✓": "♻️ Relisted 23 of 41 · Poshmark 15 · Depop 12 · Vinted 10 · waiting: 12 in line
+    (…) · 1 on its way (…) · 3 on open offers (2 days at most) · <a held site's why>" (kv `relist_progress`). The
+    day's group line waits for the boost's items too and is cut under Telegram's limit ("…, 41 items (her prices): …;
+    and 9 more", `LINE_MAX`). `doctor` names the speed-up and a slowed site.
   - **Who** (`due`): an item past day 30 of its clock, for sale on its sites (`pricedrop.relist_due`), not a test
     item, not excluded by her "no relist" (a reply to its card: `items.no_relist`, `approve._reply_no_relist`), no
     cycle under way, none started in the last 7 days (`AGAIN_AFTER`: a cycle that closed with nothing posted again —

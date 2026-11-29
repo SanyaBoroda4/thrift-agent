@@ -1202,6 +1202,10 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
                     except Exception as e:  # noqa: BLE001 — each site's turn asks it again before any delete
                         db.log(None, "relist_brake_failed", f"{type(e).__name__}: {e}"[:200])
                     relistcycle.announce(s, db)               # WO71: the day's ONE "♻️ Fresh listings" line
+                    try:                                      # Alex, 2026-11-29: the speed-up's line every 2 hours
+                        relistcycle.progress(s, db)
+                    except Exception as e:  # noqa: BLE001 — a line, never the housekeeping's end
+                        db.log(None, "relist_progress_failed", f"{type(e).__name__}: {e}"[:200])
             if (not dry and photocheck.due(db) and not runner._paused(db) and not quiet_hold(s, db)   # WO45 §6, WO54
                     and not any(sales.first_waits(db, mp) for mp in cross)):    # 2026-11-28: a sale's take-downs first
                 await photocheck.run(s, db, ps)
