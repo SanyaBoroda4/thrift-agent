@@ -23,9 +23,10 @@ from thrift_agent.config import Settings
 
 SITES = ("poshmark", "depop", "vinted")
 # (Poshmark's /news/order is never opened: its page marks the order notifications as seen when it opens — WO38 §1)
+# WO72: Vinted's list asked for all its sold orders (live 2026-11-29 9:42 AM its default view drew 1: the one in progress)
 URLS = {"poshmark": "https://poshmark.com/order/sales",
         "depop": "https://www.depop.com/sellinghub/sold-items/",
-        "vinted": "https://www.vinted.com/my_orders?order_type=sold"}
+        "vinted": "https://www.vinted.com/my_orders?order_type=sold&status=all"}
 SCRUBBED = "<scrubbed>"
 # The same rules as the page's (ext/content/common.js T.scrub): a key is cut into its words (camelCase and snake_case
 # alike); a value under a DENY word is "<scrubbed>" (its whole subtree), a string is kept only under a SAFE word.

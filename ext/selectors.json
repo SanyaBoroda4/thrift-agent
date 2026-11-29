@@ -371,7 +371,7 @@
       "seen": "2026-11-09, the architect (read only): the Tory Burch loafers' /api/v2/items/10356602078/details answered 404 \"Content not found\" and the wardrobe's 192 entries lacked it; a live item's answer not yet recorded"
     },
     "orders": {
-      "url": "https://www.vinted.com/my_orders?order_type=sold",
+      "url": "https://www.vinted.com/my_orders?order_type=sold&status=all",
       "json": ["/api/v2/my_orders?type=sold&status=all&page=1&per_page=20"],
       "list": "[data-testid='my-orders-list']",
       "row": "[data-testid='my-orders-item']",

@@ -327,7 +327,7 @@ def test_the_extensions_sale_read_is_a_read_only_job_with_ids_only_and_its_answe
     got = run(orders.read_extension_sale(poster, "vinted", a_sale(), db=db))
     assert got["status"] == "shipped" and got["shipped_at"] == "2026-11-29T16:00:00Z" and got["via"] == "transaction"
     mode, payload = poster.jobs[0]
-    assert mode == "orders" and payload["orders_url"] == "https://www.vinted.com/my_orders?order_type=sold"
+    assert mode == "orders" and payload["orders_url"] == orders.URLS["vinted"]
     assert payload["sale"] == {"id": "s_7666ff287e5a", "order_id": "24613100136", "item_id": "i_261109_a43290",
                                "sold_at": "2026-11-28T18:10:14+00:00", "listing_id": "10735101147",
                                "avoid_unread": False}                                     # ids only: no title, no name
