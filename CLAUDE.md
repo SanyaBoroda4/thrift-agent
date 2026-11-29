@@ -709,7 +709,10 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   - **thrift-api's side** (`api/thrift_api/relistcheck.py`, `tests/api/test_api_wo71.py`): `GET /ebay/relist-check
     ?listing_id=` (the Mac's key; counts only — `pending_offers` from the Trading API's GetBestOffers, `free` {used:
     GetSellerList since the month's first instant Pacific; limit 250 or `EBAY_FREE_LISTINGS`}; what can't be read is
-    null, never 0 — **its element names and the "no offers" code 20136 are assumed, not yet verified on production**);
+    null, never 0 — WO72: eBay's "no offers" is error **20140** "Best Offers Not Found. — No best offers found for
+    your criteria." (verified on production 2026-11-29, three live listings, for Active, All and no status; 20136 was a
+    wrong guess — RespondToBestOffer's), with 20138 / 20801 (the listing takes no Best Offer, eBay's docs) → 0;
+    **an answer WITH offers — its element names, its Status words — is still assumed**: none of ours had one);
     `/sync` keeps the listings a row held before (`listings.former`, `core._keep_former`), so a late sale of the OLD
     listing still finds its item (`match.item_for_listing`; the title rules take a row that held a listing; a SKU
     `<item>-r<n>` is its item's) and, when the item is already up again on that site, the new listing comes down too
@@ -1373,7 +1376,10 @@ backfill waits for its plan (`--not-before`).**
   than the shop's (`EBAY_SELLER`, token introspection, best-effort) keeps nothing; reminders 30 / 14 / 7 / 3 / 2 / 1
   days before it ends; refused → ONE private 🔐 line, again every 12 h, tried again by itself hourly. Orders
   (`getOrders` every 5 min, by SKU or the mirror's listing id only, never by title) → the usual sales path; a sale
-  of a listing not ours is hers (the quiet `NOT_OURS` line, no reminders). **eBay take-downs are done from Azure**
+  of a listing not ours is hers (the quiet `NOT_OURS` line, no reminders). WO72: an open eBay sale that read didn't
+  settle (no order of it seen, unshipped 24 h after it sold, ship-by today / tomorrow, or the read failing) is read by
+  its own order (`getOrder`, `ebay.read_open_sales`: every 2 h, once more from 8:30 PM, ≤ 5 a run; a 404 left alone;
+  never an unpaid one — GetOrders reads those), `status_via` "api". **eBay take-downs are done from Azure**
   (`run_takedowns`, right after the sale's transaction and on the timer; a listing is ended only when its SKU is the
   item's id; `GET /tasks` never hands one to the Mac and answers `ended`). `provision.py ebay` (secrets made once in
   `var/azure/secrets.json`; the keyset written only when all three are in `private/.env`; names printed, never
@@ -1508,7 +1514,8 @@ backfill waits for its plan (`--not-before`).**
 - **Endpoints** (function keys `mac`, `gmail`, `dashboard`, `phone` — the phone's scoped to `get_dashboard` only — plus
   the upload key; `x-functions-key`, the dashboard `?code=`): `POST /email`, `/samples`, `/heartbeat`, `/sync`,
   `/orders`, `/mac-event` (`shipped …`, `not_for_sale`, `sold_found`), `/test-message`; `GET /tasks` + `POST
-  /tasks/{id}`; `GET /sales`, `POST /sales/{id}/match`; `GET /dashboard`, `/health`; the share endpoints. Quiet hours
+  /tasks/{id}`; `GET /sales` (`?state=open|unmatched|unsettled|all`), `POST /sales/{id}/match`; `GET /dashboard`,
+  `/health`; the share endpoints. Quiet hours
   23:00–08:00 send silently.
 - **Modes** (`SALES_MODE`): `replay` (every would-be message to the private chat as "[replay] …", no take-down) | `live`
   (emails after `go_live_at` act) | `off`. Going live: the first heartbeat seeing a new `go_live_at` runs
@@ -1570,6 +1577,14 @@ backfill waits for its plan (`--not-before`).**
   not numbered, not counted ("⏳ NOT PAID YET — DON'T SHIP (1)", per sale "<title> · eBay · $44" and "sold Thu Nov 12 ·
   2 reminders sent · cancels Tue Nov 17 6:37 PM if still unpaid" — eBay's own reminders and ours), the header adds
   "· ⏳ 1 not paid"; "shipped all" / "shipped <n>" never touch it (`ship_list_numbers.unpaid`).
+  **WO72:** a package whose status nothing read today (its sale's `status_read_at`, else its order row's `last_seen`,
+  before New York midnight) has ONE line above its label: "⚠️ status not read since Thu Nov 26, 3:10 PM" / "⚠️
+  status never read on the site"; "Checked on the sites" keeps each site's sold-orders read — a site stale there but
+  whose sales were read one by one today: "Vinted 8:35 PM — each sale's own page" (eBay "— each sale's own order"),
+  no ⚠️ line; a read a week back names its date ("since Sun Nov 22, 2:00 PM"); ONE footer line per sale a read of its
+  site took off the list today (`sales.status_moved`, ≤ 10, the earliest first): "✓ Birkenstock Rio Kids Sandals —
+  shipped (Vinted, the sale's own page, 6:10 PM)" — "<Site>'s sold orders" / "<Site>, the sale's own page" /
+  "<Site> chat" / "eBay". The footer's room is kept from its real length (`render`'s `reserve`).
 - **Cancelled sales relisted** (the owner, 2026-11-11: "every cancelled sale is relisted automatically";
   `thrift_agent/relist.py`, thrift-api `core._cancel` / `relists` / `note_return`): a sale cancelled before it shipped
   (by the site, the buyer or her — her "cancelled <words>" too — or refunded before the parcel left) of our item, and
@@ -1605,7 +1620,14 @@ backfill waits for its plan (`--not-before`).**
   still listed"; `watch.unposted` (08:00–22:00) — an item priced an hour ago whose row is failed / skipped for a reason the
   Mac doesn't settle itself → ONE `repost` task (`sales.repost`: back to `queued` once; KEEP_REASONS: no size, a twin,
   sold, autopublish off, unconfirmed, mismatch, refused the form, waiting for the brand, not the item's family, held) →
-  still not live an hour later → ONE "⚠️ <title> isn't on Poshmark: <reason>"; `watch.not_live` (the 2-hour 🚨).
+  still not live an hour later → ONE "⚠️ <title> isn't on Poshmark: <reason>"; `watch.not_live` (the 2-hour 🚨);
+  WO72 `stalls.orders_unread` (5 min) — a Mac site whose sold orders weren't read for 12 h of working time (the later
+  of the heartbeat's `orders_reads.<site>.ok_at` and the `orders:<site>` heartbeat) or whose last 2+ reads failed
+  (`fails`), the Mac's `warned_on` not today, an hour after it was first seen that day (the Mac speaks first) → ONE
+  private line a site a New York day while it lasts (settings `orders_unread_said:<site>`): "⚠️ Vinted's sold orders
+  haven't been read since Sun Nov 22, 2:00 PM — each open sale is read from its own page meanwhile (last 3:10 PM)." /
+  "… — and no sale of it was read any other way today." / "… — it has no open sale meanwhile."; eBay's own read
+  (`ebay.ORDERS_READ`, 12 h) the same, at once ("… by its own order …"). A site the heartbeat doesn't name: no line.
 - **WO56 §0.3 — the bulk read reaches every listing:** Vinted's wardrobe to its last page (`vinted.js wardrobePages`,
   96 a page), Depop's products JSON by its own cursor (`depop.js shopAll`, WO56b — live 11-10 7:18 AM the shop page's
   own address, v3 by shop id, answered page 1 and refused page 2 with HTTP 400): first the selling hub's own list
@@ -1650,7 +1672,15 @@ backfill waits for its plan (`--not-before`).**
   <Site>'s orders today — …"; failure retried after 30 min. `POST /orders` → `api/thrift_api/orders.py`: SHIPPED /
   DELIVERED / COMPLETED quietly, CANCELLED said; an order our records lack (sold ≤ 45 days, not cancelled) is recorded
   as a sale. kv `orders_swept` / `orders_stopped` / `orders_failed`. `thrift orders --sweep [--marketplace m] |
-  --probe`.
+  --probe`. **WO72, thrift-api's side** (the owner, 2026-11-29: "agent needs to see each platform sold orders and open
+  chats to see if it was shipped"; live: Vinted's `my_orders` 404 since Nov 22, said once): a body `"per_sale": true`
+  is the Mac's reads of each sale's own page — never a new sale, `sale_reads:<site>` {sales, at} kept, `orders:<site>`
+  untouched; an entry's `via` (orders | transaction | chat | order page; "orders" when absent or another word),
+  `read_at`, `sale_id` (that sale or "skipped: unknown sale"; the order id may be absent: the sale's own order row,
+  else "#<sale id>", `orders.own_row`); every read tied to a sale is its last status read (`sales.status_seen` /
+  `status_read_at` / `status_via`, "api" for eBay's own; `orders.note_read`; an older read never replaces a newer, nor
+  an order row's status). `GET /sales?state=unsettled`: every sale the 9 PM list holds (eBay's unpaid too) with its last
+  read, `listing_url` (the sale's own, else the item's on that site), `order_status`, `order_seen_at`.
 - **WO72 — every open sale's status, two ways** (the owner, 2026-11-29: "agent needs to see each platform sold orders
   and open chats to see if it was shipped"; live 2026-11-22 → 29 Vinted's `my_orders` answered 404 and no Vinted sale
   was seen shipped for a week, said once; `thrift_agent/salestatus.py`, `tests/test_wo72_salestatus.py`, the JS tests

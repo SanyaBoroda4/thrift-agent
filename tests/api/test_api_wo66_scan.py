@@ -93,7 +93,11 @@ def test_the_first_scan_takes_it_off_the_list_quietly(db, out):
     sweep(db, "poshmark", (LOFT, "shipped", None), at=SWEPT + timedelta(minutes=20))
     assert shipped(db, "s_loft") is not None and out == []                      # quiet: she shipped it, she knows
     _, text = the_list(db, out)
-    assert "Loft" not in text and "📮" not in text
+    packages, footer = text.split("──────────────")
+    assert "Loft" not in packages and "📮" not in text
+    # WO72: the read that took it off the list today is said in the footer, once
+    assert footer.count("Loft") == 1 and "✓ Loft Cropped Utility Jacket — shipped (Poshmark's sold orders, 8:50 PM)" \
+        in footer
 
 
 def test_only_waiting_parcels_is_nothing_to_ship_then_the_mailbox_block(db, out):

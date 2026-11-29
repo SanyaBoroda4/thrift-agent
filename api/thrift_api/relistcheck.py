@@ -9,9 +9,9 @@ user token, which never leaves Azure (unpaid.trading):
 - **pending_offers** — how many buyers' Best Offers are still open on that listing (`GetBestOffers`: ItemID,
   BestOfferStatus Active): a listing is never ended under a buyer's open offer. The Mac's rule is "unreadable is never
   none", so the answer is 0 only when eBay itself says none — its answer for that item with no open offer in it, or its
-  own "no best offers" error (`NO_OFFERS`) — a number when it lists them, and for ANYTHING else (no consent, eBay
-  away, an error, an answer of another shape) `null` with a short `offers_error`: the Mac then leaves that listing as
-  it is for the day.
+  own "no best offers" error (`NO_OFFERS`: 20140, or a listing that takes no Best Offer) — a number when it lists them,
+  and for ANYTHING else (no consent, eBay away, an error, an answer of another shape) `null` with a short
+  `offers_error`: the Mac then leaves that listing as it is for the day.
 - **free** — `used`: the listings started on the seller's account this calendar month, hers and the agent's together
   (`GetSellerList`: StartTimeFrom the month's first instant in eBay's Pacific time, StartTimeTo now, one entry a
   page — only its TotalNumberOfEntries is read); `limit`: eBay's free listings a month (ebay.free_limit: 250, or
@@ -21,17 +21,28 @@ Only counts leave this module. A Best Offer carries its buyer's id, email, addre
 `Status` is read, and nothing of an answer is logged, stored or returned — a failure is eBay's error code, the HTTP
 status or the error's type (the rule of ebay.py and unpaid.py).
 
-UNVERIFIED — no production call was made when this was written; each is to be checked with one read-only call before
-the answer is relied on (a wrong guess here errs to `null`, the safe side, except `NO_OFFERS` and `ASKED`):
-- GetBestOffers takes `ItemID` + `BestOfferStatus` "Active" (`ASKED`) and answers `BestOfferArray/BestOffer/Status`
-  beside `Item/ItemID` (or, grouped by item, `ItemBestOffersArray/ItemBestOffers` with the same two inside);
+VERIFIED on production (WO72, 2026-11-29: one read-only GetBestOffers call on each of three live listings of ours,
+407356268345, 407356268788 and 407356268956 — report 83 had seen their pending_offers come back null):
+- GetBestOffers takes `ItemID` + `BestOfferStatus` "Active" (`ASKED`) — and "All", and no status at all;
+- a listing with no Best Offer answers Failure, one error: ErrorCode 20140, SeverityCode Error, ShortMessage "Best
+  Offers Not Found.", LongMessage "No best offers found for your criteria." — the same for Active, All and no status,
+  so it doesn't hang on the status asked: `NO_OFFERS` (it was 20136 before, a guess — eBay's docs give 20136 to
+  RespondToBestOffer: "The Best Offers you are trying to decline are no longer available"). eBay's docs (Trading API
+  "Errors by call" lists GetBestOffers' codes; "Errors by number" their words) add two codes of a listing no offer can
+  be made on, also 0: 20138 "Sale not Best Offer enabled. — The listing is not Best Offer enabled." and 20801
+  "BestOffer not applicable — Best Offer is not applicable for this item" (not seen live: ours all take offers). Any
+  other code is not "none" — 20137 "Best Offer feature currently unavailable" among them.
+
+UNVERIFIED — none of our listings had an offer, so an answer WITH offers is still eBay's documentation only (a wrong
+guess here errs to `null`, the safe side):
+- the offers come as `BestOfferArray/BestOffer/Status` beside `Item/ItemID` (or, grouped by item,
+  `ItemBestOffersArray/ItemBestOffers` with the same two inside);
 - "Active" brings every offer not settled yet — the ones waiting for HER answer too (their Status reads "Pending"). The
-  one guess that could err to 0: if it left those out, ask "All" instead (one word, `ASKED`);
+  one guess that could err to 0: if it left those out, ask "All" instead (one word, `ASKED`; eBay takes it);
 - an offer is over when its Status is one of `CLOSED`; any other word (Pending, Active, Countered, Accepted, …) or
   none counts as open;
-- eBay answers Failure with error code `NO_OFFERS` for a listing that has no Best Offer;
 - GetSellerList takes `StartTimeFrom` / `StartTimeTo` + `Pagination/EntriesPerPage` 1 and answers
-  `PaginationResult/TotalNumberOfEntries`."""
+  `PaginationResult/TotalNumberOfEntries` (not called in WO72's check)."""
 from __future__ import annotations
 
 import logging
@@ -46,9 +57,11 @@ from .util import ApiError, BadRequest
 
 log = logging.getLogger(__name__)
 
-ASKED = "Active"                         # UNVERIFIED: the BestOfferStatus asked for — the offers not settled yet. "All"
-#                                          works here too (the settled ones are left out below, by their Status)
-NO_OFFERS = ("20136",)                   # UNVERIFIED: eBay's error for "this listing has no Best Offer" — read as 0
+ASKED = "Active"                         # the BestOfferStatus asked for — the offers not settled yet. "All" works here
+#                                          too (the settled ones are left out below, by their Status)
+# eBay's "no Best Offer on this listing", read as 0 — 20140 "Best Offers Not Found. No best offers found for your
+# criteria." (VERIFIED live 2026-11-29, see the module); 20138 / 20801: a listing that takes no offer (eBay's docs)
+NO_OFFERS = ("20140", "20138", "20801")
 CLOSED = frozenset({"declined", "expired", "retracted", "adminended"})    # UNVERIFIED: a Best Offer that is over
 MONTH_ZONE = ebay.DAY_ZONE               # eBay's month (its free listings, its invoice) is Pacific time
 LISTING_ID = re.compile(r"\d{6,20}")

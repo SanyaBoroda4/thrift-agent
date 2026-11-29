@@ -27,7 +27,23 @@ site, same title, no order id, sold within CLOSE of the ORDER) is kept as 'merge
 WO71 (an item unsold after 30 days is deleted everywhere and posted again as a new listing): an order may name the
 listing the item's row held BEFORE its relist — the item is found by it all the same (match.item_for_listing), a SKU
 "<item id>-r<n>" is its item's, and the listing an order names is kept on a sale whose email named none
-(`note_listing`): when it was the old one that sold, the new one comes down with the other sites'."""
+(`note_listing`): when it was the old one that sold, the new one comes down with the other sites'.
+
+WO72 (the owner, 2026-11-29: "agent needs to see each platform sold orders and open chats to see if it was shipped";
+live: Vinted's sold orders answered 404 from Nov 22, and for a week no Vinted sale was seen shipped): every open sale's
+status comes from its site two ways — the site's sold orders (a sweep, as above; eBay: ebay.read_orders) and, when that
+didn't settle it, the sale's OWN page (Vinted's transaction or its chat, Depop's sold item, Poshmark's order page — read
+by the Mac; eBay's order by API, read here: ebay.read_open_sales). The Mac sends those as a body `"per_sale": true`;
+any entry may carry `via` (orders | transaction | chat | order page — "orders" when absent), `read_at` (when it was
+read; the body's swept_at when absent) and `sale_id` (ours, from GET /sales?state=unsettled). With a sale_id the entry
+is THAT sale's — never a guess, never another sale's (an unknown one: "skipped: unknown sale") — and its order id may
+be absent: the read then goes in the order row the sale has (its order id, else the row a sweep tied to it), else in
+one of its own, "#<sale id>" (`own_row`). A per-sale entry follows every rule of a sweep's order but one: it never
+records a new sale (no tie: skipped). A per-sale body never touches `orders:<site>` (that heartbeat means "the site's
+sold orders were read"); it keeps `sale_reads:<site>` ({"sales": the sales read, "at"}).
+Every read tied to a sale is its last status read, whatever it shows — a "still to ship" read today counts as read
+today (`note_read`: status_seen, status_read_at, status_via — "api" for eBay's own reads) — and the read that takes a
+sale off the 9 PM list keeps `status_moved` (the list's "✓ … — shipped (Vinted, the sale's own page, 6:10 PM)")."""
 from __future__ import annotations
 
 import json
@@ -43,6 +59,13 @@ STATUSES = ("to_ship", "awaiting_scan", "shipped", "delivered", "completed", "ca
 # not on its way either (no SHIPPED, the sale stays open) — the first scan moves it on
 WAITING = "awaiting_scan"
 ON_ITS_WAY = ("shipped", "delivered", "completed")             # the site shows it left: no shipping reminder
+OFF_LIST = (*ON_ITS_WAY, "cancelled", "returned")              # WO72: a read showing one of these: off the 9 PM list
+CLOSED = ("cancelled", "double_sale", "done", "merged")        # a sale in one of these is on no list
+VIAS = ("orders", "transaction", "chat", "order page")         # WO72: how the Mac read a status (orders: the sold list)
+PER_SALE = ("transaction", "chat", "order page")               # … of those, the sale's own page
+API = "api"                                                    # … and thrift-api's own reads of eBay's orders
+SALE_READS = "sale_reads:"                                     # heartbeats: + site — the Mac's reads of each sale's own
+OWN_ROW = "#"                                                  # the order row of a per-sale read naming no order: + sale id
 EVENTS = {"shipped": "SHIPPED", "delivered": "DELIVERED", "completed": "COMPLETED", "cancelled": "CANCELLED"}
 PREFIX = "mac:order:"
 MAX_ORDERS = 200
@@ -54,12 +77,14 @@ FIELDS = ("order_id", "status", "status_text", "title", "price", "sold_at", "lis
           "shipped_at", "delivered_at", "completed_at",
           "ship_by",                # WO57: the day the site itself says to ship by ("YYYY-MM-DD"; eBay's orders give it)
           "label_at",               # WO66: when the site's label was made (an "awaiting_scan" order)
-          "pay_ref")                # WO68: eBay's "<item>-<transaction>" — the unpaid order this paid one was
+          "pay_ref",                # WO68: eBay's "<item>-<transaction>" — the unpaid order this paid one was
+          "via", "read_at", "sale_id")    # WO72: how and when the status was read, and our sale it is (see the module)
 
 
 def report(db: Database, body: dict, now: datetime | None = None, mode: str | None = None) -> dict:
     """One site's sweep: every order recorded and acted on (see the module); the site's last sweep in `heartbeats`
-    ("orders:<site>"). {"marketplace", "orders", "results": [{order_id, status, sale_id, action}]}."""
+    ("orders:<site>") — WO72: a body `"per_sale": true` is the Mac's reads of each sale's own page instead
+    ("sale_reads:<site>"). {"marketplace", "orders", "results": [{order_id, status, sale_id, action}]}."""
     now, mode = core._clock(now), mode or util.mode()
     if not isinstance(body, dict):
         raise BadRequest("the body must be a JSON object")
@@ -70,33 +95,50 @@ def report(db: Database, body: dict, now: datetime | None = None, mode: str | No
     if not isinstance(raw, list) or len(raw) > MAX_ORDERS:
         raise BadRequest(f"orders is a list of at most {MAX_ORDERS}")
     seen_at = min(parse_time(body.get("swept_at")) or now, now)
-    results = sweep(db, mp, raw, seen_at, now, mode)
+    results = sweep(db, mp, raw, seen_at, now, mode, per_sale=body.get("per_sale") is True)
     return {"marketplace": mp, "orders": len(results), "results": results}
 
 
-def sweep(db: Database, mp: str, raw: list, seen_at: datetime, now: datetime, mode: str) -> list[dict]:
-    """The orders of one sweep, each recorded and acted on, and the site's last sweep kept — the Mac's report of a
-    site's sold orders, and (WO57) thrift-api's own read of eBay's (ebay.read_orders). [results]"""
+def sweep(db: Database, mp: str, raw: list, seen_at: datetime, now: datetime, mode: str, per_sale: bool = False,
+          via: str = "orders") -> list[dict]:
+    """The orders of one read, each recorded and acted on — the Mac's report of a site's sold orders, and (WO57)
+    thrift-api's own read of eBay's (ebay.read_orders, `via` "api") — and the site's last sweep kept ("orders:<site>");
+    WO72, `per_sale`: reads of each sale's own page (the Mac's; eBay's orders one by one, ebay.read_open_sales) — never
+    a new sale, and "sale_reads:<site>" ({"sales": the sales read, "at"}) instead. [results]"""
     results = []
     for entry in raw:
-        order = clean(entry)
+        order = clean(entry, seen_at, now, via)
         if order is None:
             results.append({"order_id": None, "action": "skipped: no order id or no known status"})
             continue
-        results.append(one(db, mp, order, seen_at, now, mode))
-    core.heartbeat(db, f"orders:{mp}", {"orders": len(results), "at": iso(seen_at)}, now, mode)
+        results.append(one(db, mp, order, order["read_at"], now, mode, per_sale))
+    if per_sale:
+        read = {r["sale_id"] for r in results if r.get("sale_id")}
+        core.heartbeat(db, f"{SALE_READS}{mp}", {"sales": len(read), "at": iso(seen_at)}, now, mode)
+    else:
+        core.heartbeat(db, f"orders:{mp}", {"orders": len(results), "at": iso(seen_at)}, now, mode)
     return results
 
 
-def clean(entry: object) -> dict | None:
-    """The fields of one order the Mac sent, as text / number / time; None without an order id or a known status."""
+def clean(entry: object, seen_at: datetime | None = None, now: datetime | None = None,
+          via: str = "orders") -> dict | None:
+    """The fields of one order the Mac sent, as text / number / time; None without a known status, or without an order
+    id — WO72: and without a sale id. `via`: how it was read (the entry's own word when it is one of VIAS, else
+    `via`); `read_at`: when (the entry's own, never later than `now`; else `seen_at`)."""
     if not isinstance(entry, dict):
         return None
     order = {k: entry.get(k) for k in FIELDS}
     order["order_id"] = core._text(order["order_id"]).strip()[:64]
+    if order["order_id"].startswith(OWN_ROW):
+        order["order_id"] = ""                    # WO72: our own rows' mark is never a site's order id
     order["status"] = core._text(order["status"]).strip().lower()
-    if not order["order_id"] or order["status"] not in STATUSES:
+    order["sale_id"] = core._text(order["sale_id"]).strip()[:64] or None
+    if order["status"] not in STATUSES or not (order["order_id"] or order["sale_id"]):
         return None
+    said = core._text(order["via"]).strip().lower()
+    order["via"] = said if said in VIAS else via
+    read = parse_time(order["read_at"])
+    order["read_at"] = (min(read, now) if now is not None else read) if read is not None else seen_at
     for key in ("status_text", "title", "listing_id", "listing_url", "sku", "pay_ref"):
         order[key] = core._text(order[key]).strip()[:300] or None
     order["price"] = util.number(order["price"])
@@ -109,35 +151,50 @@ def clean(entry: object) -> dict | None:
     return order
 
 
-def one(db: Database, mp: str, order: dict, seen_at: datetime, now: datetime, mode: str) -> dict:
+def one(db: Database, mp: str, order: dict, seen_at: datetime, now: datetime, mode: str,
+        per_sale: bool = False) -> dict:
     """One order recorded and acted on; its messages go once the transaction has committed."""
     out = core.Outbox(now, mode)
     try:
-        return _one(db, mp, order, seen_at, now, mode, out)
+        return _one(db, mp, order, seen_at, now, mode, out, per_sale)
     finally:
         out.flush()
 
 
-def _one(db: Database, mp: str, order: dict, seen_at: datetime, now: datetime, mode: str, out: core.Outbox) -> dict:
+def _answer(order: dict, sale_id: str | None, action: str) -> dict:
+    return {"order_id": order["order_id"] or None, "status": order["status"], "sale_id": sale_id, "action": action}
+
+
+def _one(db: Database, mp: str, order: dict, seen_at: datetime, now: datetime, mode: str, out: core.Outbox,
+         per_sale: bool = False) -> dict:
+    named = order["order_id"] or None                 # WO72: the order id the entry named (a per-sale read may name none)
     with db.tx():
-        sale, doubt = find_sale(db, mp, order)
+        if order["sale_id"]:
+            sale, doubt = tied(db, mp, order["sale_id"]), False       # WO72: that sale, or none — never a guess
+            if sale is None:
+                return _answer(order, None, "skipped: unknown sale")
+        else:
+            sale, doubt = find_sale(db, mp, order)
         action = "linked"
         if sale is None and doubt:
             keep(db, mp, order, None, seen_at)
             say_doubt(db, mp, order, doubt if isinstance(doubt, list) else [], out)
-            return {"order_id": order["order_id"], "status": order["status"], "sale_id": None,
-                    "action": "left alone (it could be one of several sales)"}
+            return _answer(order, None, "left alone (it could be one of several sales)")
         if sale is None:
+            if per_sale:                              # WO72: a read of one sale's own page never records a new sale
+                return _answer(order, None, "skipped: no sale to tie it to")
             if not qualifies(db, order, now):
                 keep(db, mp, order, None, seen_at)
-                return {"order_id": order["order_id"], "status": order["status"], "sale_id": None,
-                        "action": "left alone (finished before going live, or cancelled)"}
+                return _answer(order, None, "left alone (finished before going live, or cancelled)")
             sale = record_sale(db, mp, order, now, mode, out)
             action = "recorded"
-        elif sale["order_id"] in (None, "") and not db.one(
+        elif named and sale["order_id"] in (None, "") and not db.one(
                 "SELECT id FROM sales WHERE marketplace = ? AND order_id = ? AND id <> ?",
-                (mp, order["order_id"], sale["id"])):
-            db.execute("UPDATE sales SET order_id = ? WHERE id = ?", (order["order_id"], sale["id"]))
+                (mp, named, sale["id"])):
+            db.execute("UPDATE sales SET order_id = ? WHERE id = ?", (named, sale["id"]))
+        if not named:
+            order = {**order, "order_id": own_row(db, mp, sale)}
+        listed = action == "linked" and on_list(db, sale)            # WO72: on the 9 PM list before this read
         if action == "linked" and order["ship_by"] is not None:       # WO57: the site's own ship-by day wins
             core._fill_sale(db, sale, {"ship_by_stated": order["ship_by"]})
         if action == "linked":
@@ -149,7 +206,7 @@ def _one(db: Database, mp: str, order: dict, seen_at: datetime, now: datetime, m
             if unpaid.mark_paid(db, sale, seen_at, order["ship_by"], out, mode):
                 action += ", paid"
         keep(db, mp, order, sale, seen_at)
-        if twin := fold_twin(db, mp, order, sale):
+        if named and (twin := fold_twin(db, mp, order, sale)):       # a twin is folded only by the order it names
             action += f", its twin {twin} folded in"
         changed = transition(db, mp, order, sale, seen_at, now, mode, out)
         if sale.get("item_id") and order["status"] != "cancelled":
@@ -157,10 +214,70 @@ def _one(db: Database, mp: str, order: dict, seen_at: datetime, now: datetime, m
             # one left to the owner handed to the Mac once more
             if made := core.ensure_takedowns(db, sale["item_id"], now, mode, reopen=True):
                 changed = ", ".join(filter(None, [changed, "take-downs: " + ", ".join(t["marketplace"] for t in made)]))
+        note_read(db, sale["id"], order["status"], order["via"], seen_at, listed)
     out.flush()
     core._ebay_kick(db, now, mode)            # WO57: an eBay take-down made here is done by thrift-api itself, at once
-    return {"order_id": order["order_id"], "status": order["status"], "sale_id": sale["id"],
+    return {"order_id": named, "status": order["status"], "sale_id": sale["id"],
             "action": f"{action}{', ' + changed if changed else ''}"}
+
+
+def tied(db: Database, mp: str, sale_id: str) -> dict | None:
+    """WO72: the sale a per-sale read names (GET /sales?state=unsettled gave the Mac its id) — on this site, not merged."""
+    return db.one("SELECT * FROM sales WHERE id = ? AND marketplace = ? AND status <> 'merged'", (sale_id, mp))
+
+
+def own_row(db: Database, mp: str, sale: dict) -> str:
+    """WO72: the order row a read that names no order goes in — the sale's own order id, else the row a sweep tied to
+    it (the last seen), else one of its own: "#<sale id>" (never a site's order id, never in an order page's address),
+    so the reminders, the 9 PM list and the dashboard read it as they read every order row."""
+    if sale.get("order_id"):
+        return str(sale["order_id"])
+    row = db.one("SELECT order_id FROM orders WHERE marketplace = ? AND sale_id = ? ORDER BY last_seen DESC LIMIT 1",
+                 (mp, sale["id"]))
+    return row["order_id"] if row else f"{OWN_ROW}{sale['id']}"
+
+
+def on_list(db: Database, sale: dict) -> bool:
+    """WO72: the sale is on the 9 PM list (a package, its 📮 or its ⏳ block): not shipped, not closed, and no read of
+    its site has shown it gone (on its way, delivered, completed, cancelled, returned)."""
+    if sale.get("shipped_at") or sale.get("status") in CLOSED or (sale.get("status_seen") or "") in OFF_LIST:
+        return False
+    marks = ", ".join("?" * len(OFF_LIST))
+    return db.one(f"SELECT 1 AS n FROM orders WHERE sale_id = ? AND status IN ({marks}) LIMIT 1",
+                  (sale["id"], *OFF_LIST)) is None
+
+
+def note_read(db: Database, sale_id: str, status: str, via: str, at: datetime, listed: bool = False) -> None:
+    """WO72: a read of the sale's status by its site, whatever it showed — the sale's last status read (status_seen,
+    status_read_at, status_via; a read older than the one kept never replaces it). `listed`: the sale was on the 9 PM
+    list before this read, and it shows it gone (OFF_LIST) — that move is kept (status_moved: the list's "✓" line)."""
+    when = iso(at)
+    db.execute("UPDATE sales SET status_seen = ?, status_read_at = ?, status_via = ? WHERE id = ? AND "
+               "(status_read_at IS NULL OR status_read_at <= ?)", (status, when, via, sale_id, when))
+    if listed and status in OFF_LIST:
+        db.execute("UPDATE sales SET status_moved = ? WHERE id = ?",
+                   (json.dumps({"status": status, "via": via, "at": when}, sort_keys=True), sale_id))
+
+
+def sale_reads(db: Database) -> dict[str, datetime]:
+    """WO72: each site's last read of a sale's own page — the Mac's (or eBay's orders one by one, here): the later of
+    its `sale_reads:<site>` heartbeat when that read any sale, and the last status read of its sales by a per-sale
+    way (`PER_SALE`). {site: when}."""
+    out: dict[str, datetime] = {}
+
+    def later(site: str, at: datetime | None) -> None:
+        if at is not None and (site not in out or at > out[site]):
+            out[site] = at
+    for row in db.query("SELECT source, info FROM heartbeats WHERE source LIKE ?", (f"{SALE_READS}%",)):
+        info = core._loads(row["info"]) or {}
+        n = info.get("sales")
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+            later(row["source"].split(":", 1)[1], parse_time(info.get("at")))
+    marks = ", ".join("?" * len(PER_SALE))
+    for row in db.query(f"SELECT marketplace, MAX(status_read_at) AS at FROM sales WHERE status_via IN ({marks}) "
+                        "GROUP BY marketplace", PER_SALE):
+        later(row["marketplace"], parse_time(row["at"]))
+    return out
 
 
 def note_listing(db: Database, mp: str, order: dict, sale: dict) -> bool:
@@ -355,14 +472,17 @@ def transition(db: Database, mp: str, order: dict, sale: dict, seen_at: datetime
 def keep(db: Database, mp: str, order: dict, sale: dict | None, seen_at: datetime) -> None:
     """The order's row: its sale and item, the site's status and words, and the first time each status was seen.
     WO66: an "awaiting_scan" order's label time — the site's own when it gives one, else the first sweep that saw it
-    waiting (kept)."""
-    row = db.one("SELECT seen_json, first_seen FROM orders WHERE marketplace = ? AND order_id = ?",
-                 (mp, order["order_id"]))
+    waiting (kept). WO72: a read older than the row's last one (a read's own `read_at`) never replaces its status."""
+    row = db.one("SELECT seen_json, first_seen, status, status_text, last_seen FROM orders WHERE marketplace = ? AND "
+                 "order_id = ?", (mp, order["order_id"]))
     seen = (core._loads(row["seen_json"]) if row else None) or {}
     seen.setdefault(order["status"], iso(seen_at))
+    older = row is not None and (row["last_seen"] or "") > iso(seen_at)
+    status, words, last = (row["status"], row["status_text"], row["last_seen"]) if older else (
+        order["status"], order["status_text"], iso(seen_at))
     values = (sale["id"] if sale else None, sale["item_id"] if sale else None, order["title"], order["price"],
-              iso(order["sold_at"]) if order["sold_at"] else None, order["status"], order["status_text"],
-              json.dumps(seen, sort_keys=True), iso(seen_at))
+              iso(order["sold_at"]) if order["sold_at"] else None, status, words, json.dumps(seen, sort_keys=True),
+              last)
     label = iso(order["label_at"]) if order.get("label_at") else None
     fallback = iso(seen_at) if order["status"] == WAITING else None
     if row:

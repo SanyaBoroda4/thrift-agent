@@ -170,7 +170,8 @@ def test_a_heartbeat_that_doesnt_say_is_never_a_poster_alarm(db, live, sent):
 
 def test_the_mac_line_runs_every_5_minutes_now(db, live, sent):
     out = timers.every_5_min(db, ny(16, 0))
-    assert out["mac"] == "never" and set(out["stalls"]) == {"shares", "priced", "deploy", "blocked", "battery"}
+    assert out["mac"] == "never" and set(out["stalls"]) == {"shares", "priced", "deploy", "blocked", "battery",
+                                                            "orders"}                      # WO72: the orders unread
     assert "mac" not in timers.every_15_min(db, ny(16, 0))
 
 
@@ -438,7 +439,7 @@ def test_nothing_is_said_while_the_mac_is_quiet_on_purpose(db, live, sent):
     for h, m in ((8, 31), (10, 0), (13, 59), (14, 15)):
         out = timers.every_5_min(db, ny(h, m))
         assert out["mac"] == "quiet" and out["stalls"] == {"shares": [], "priced": [], "deploy": [], "blocked": [],
-                                                           "battery": "quiet"}, (h, m)
+                                                           "battery": "quiet", "orders": []}, (h, m)
     assert sent == []
 
 

@@ -25,21 +25,34 @@ starting back (quiet.settling) and counts only its working time (quiet.aged); ni
                       "🛑 The agent isn't running on the Mac since 12:14 PM (today's update failed). …"
 - `today_line`        the 9 PM line's "Today: 14 shared · 14 priced · 13 posted on Poshmark, 13 eBay, 9 Depop,
                       0 Vinted (signed out) · 1 waiting".
+- `orders_unread`     WO72 (live: Vinted's sold orders unread from Nov 22, said once on Nov 23, never again): a site
+                      whose sold orders weren't read for 12 h of working time (the later of the Mac's `ok_at` and the
+                      `orders:<site>` heartbeat), or whose last 2+ reads failed (the Mac's `fails`) → ONE private line
+                      per site per New York day while it lasts, unless the Mac said its own today (`warned_on`; it
+                      gets an hour of its working time to): "⚠️ Vinted's sold orders haven't been read since Sun Nov
+                      22, 2:00 PM — each open sale is read from its own page meanwhile (last 3:10 PM)." / "… — and no
+                      sale of it was read any other way today." / "… — it has no open sale meanwhile." eBay's (Azure's
+                      own read, ebay.read_orders) the same, 12 hours, at once: "… — each open sale is read by its own
+                      order meanwhile (last 3:10 PM)."
 
 The heartbeat's new parts (the Mac's beat_info), each optional:
     "services": {"worker": true, "poster": {"running": true, "beat": "<iso>"}},
     "deploy": {"commit": "355c87f", "rc": 0, "at": "<iso>", "rolled_back_to": null},
     "battery": {"percent": 44, "ac": false},
     "memory": {"level": 2, "waiting": ["poshmark", "ebay"], "since": "<iso>"},     (level 1 normal, 2 warning, 4 critical)
-    "ext": {"link": "missing", "installed": false}                                 (installed null: unknown)"""
+    "ext": {"link": "missing", "installed": false}                                 (installed null: unknown)
+    "orders_reads": {"vinted": {"ok_at": "<iso>" | null, "failed_at": "<iso>" | null, "fails": 3,   (WO72; per site:
+                     "since": "<iso>" | null, "warned_on": "2026-11-29" | null, "sale_reads_at": "<iso>" | null}}
+                                                                                   a site it doesn't name: unknown)"""
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import core, deadlines, ebay, quiet, util, watch
+from . import core, deadlines, ebay, orders, quiet, util, watch
 from .db import Database
 from .util import iso, parse_time, site_name
 
@@ -72,6 +85,13 @@ BATTERY_SAID = "battery_low_said"          # settings: the 🔌 line said this d
 
 POSTER_DOWN = timedelta(minutes=10)        # the poster not running this long, by the Mac's own heartbeat
 POSTER_OFF_SEEN = "poster_off_seen"        # settings: the first heartbeat that said "not running" (no beat time given)
+
+UNREAD_AFTER = timedelta(hours=12)         # WO72: a site's sold orders not read this long (the Mac's: working time)
+UNREAD_FAILS = 2                           # … or this many of its reads in a row failed (the Mac's word)
+UNREAD_GIVE = timedelta(hours=1)           # … the Mac says its own daily line: it gets this long (working time) first
+UNREAD_SAID = "orders_unread_said:"        # settings: + site — the New York day its line was said
+UNREAD_SEEN = "orders_unread_seen:"        # settings: + site — {"day", "at"}: when today's unread was first seen
+MAC_SITES = ("poshmark", "depop", "vinted")    # the sites whose sold orders the Mac reads (eBay's: read here)
 
 OFFLINE_TAIL = "Is it plugged in, with the lid open? Her photos are safe in the cloud and will go up when it's back."
 FLAT_TAIL = "Plug it in and open the lid — her photos are safe in the cloud and will go up when it's back."
@@ -526,6 +546,124 @@ def battery_low(db: Database, now: datetime | None = None, mode: str | None = No
     return "said"
 
 
+# --- ⚠️ a site's sold orders not read (WO72) ---------------------------------------------------------------------
+
+def _day_time(moment: datetime, now: datetime) -> str:
+    """"3:10 PM" today, else "Sun Nov 22, 2:00 PM" — the owner's zone."""
+    local = deadlines.local(moment)
+    hm = f"{local.hour % 12 or 12}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'}"
+    return hm if local.date() == deadlines.local(now).date() else f"{deadlines.fmt_day(local.date())}, {hm}"
+
+
+def _open_on(db: Database, site: str) -> int:
+    """The site's sales still to be settled (GET /sales?state=unsettled's)."""
+    row = db.one(f"SELECT COUNT(*) AS n FROM sales s WHERE s.marketplace = ? AND {core.SALE_LISTS['unsettled']}",
+                 (site,))
+    return int(row["n"]) if row else 0
+
+
+def unread_line(site: str, last_ok: datetime | None, since: datetime | None, single: datetime | None, open_sales: int,
+                now: datetime) -> str:
+    """"⚠️ Vinted's sold orders haven't been read since Sun Nov 22, 2:00 PM — each open sale is read from its own page
+    meanwhile (last 3:10 PM)." — `single`: the last read of a sale one by one today; without one "— and no sale of it
+    was read any other way today." (or "— it has no open sale meanwhile."); never a read it can't name ("couldn't be
+    read since <the first failure>")."""
+    name = site_name(site)
+    if last_ok is not None:
+        head = f"⚠️ {name}'s sold orders haven't been read since {_day_time(last_ok, now)}"
+    elif since is not None:
+        head = f"⚠️ {name}'s sold orders couldn't be read since {_day_time(since, now)}"
+    else:
+        head = f"⚠️ {name}'s sold orders couldn't be read"
+    own = "by its own order" if site == util.EBAY else "from its own page"
+    if single is not None:
+        return f"{head} — each open sale is read {own} meanwhile (last {_day_time(single, now)})."
+    if open_sales:
+        return f"{head} — and no sale of it was read any other way today."
+    return f"{head} — it has no open sale meanwhile."
+
+
+def _gave_the_mac(db: Database, site: str, today: str, now: datetime, q: quiet.Quiet) -> bool:
+    """The Mac says its own daily line (its `warned_on`): it gets UNREAD_GIVE of its working time from the day's first
+    sighting (kept in UNREAD_SEEN) before thrift-api says it instead."""
+    seen = core._loads(core.setting(db, UNREAD_SEEN + site)) or {}
+    first = parse_time(seen.get("at")) if seen.get("day") == today else None
+    if first is None:
+        core.put_setting(db, UNREAD_SEEN + site, json.dumps({"day": today, "at": iso(now)}, sort_keys=True))
+        return False
+    return quiet.aged(first, now, UNREAD_GIVE, q)
+
+
+def _ebay_unread(db: Database, now: datetime, today: str, day_start: datetime, singly: dict) -> str | None:
+    """eBay's own orders read (ebay.read_orders: its last whole read, ebay.ORDERS_READ; its failure, ORDERS_ERROR) not
+    working for UNREAD_AFTER — while eBay is on and connected (a refused permission has its own 🔐 line)."""
+    if not ebay.configured() or ebay._consent(db) is None or not ebay.on(db) or ebay._get(db, ebay.NEEDS):
+        return None
+    if core.setting(db, UNREAD_SAID + util.EBAY) == today:
+        return None
+    ok = parse_time(core.setting(db, ebay.ORDERS_READ))
+    began = parse_time((ebay._get(db, ebay.ORDERS_ERROR) or {}).get("since"))
+    if (ok is not None and now - ok < UNREAD_AFTER) or (ok is None and (began is None or now - began < UNREAD_AFTER)):
+        return None
+    single = singly.get(util.EBAY)
+    return unread_line(util.EBAY, ok, began, single if single is not None and day_start <= single <= now else None,
+                       _open_on(db, util.EBAY), now)
+
+
+def orders_unread(db: Database, now: datetime | None = None, mode: str | None = None,
+                  q: quiet.Quiet | None = None) -> list[str]:
+    """WO72: a site whose sold orders haven't been read — the Mac's: UNREAD_AFTER of its working time since the later
+    of its own last good read (`orders_reads.<site>.ok_at`) and the last one that reached here (`orders:<site>`), or
+    its last UNREAD_FAILS+ reads failed (`fails`); eBay's (read here): UNREAD_AFTER — → ONE private line per site per
+    New York day while it lasts (`unread_line`), not on a day the Mac said its own (`warned_on`), and only once the Mac
+    had UNREAD_GIVE to (`_gave_the_mac`). The Mac's part of the heartbeat must be there and fresh: a site it doesn't
+    name is unknown, never an alarm, and a silent Mac is mac_watch's. Rests while the Mac is quiet or starting back.
+    Returns the sites said."""
+    now, mode = (util.aware(now) if now else util.utcnow()), mode or util.mode()
+    if mode == "off":
+        return []
+    q = q or quiet.read(db)
+    if quiet.settling(now, q):
+        return []
+    local = deadlines.local(now)
+    today = local.date().isoformat()
+    day_start = datetime.combine(local.date(), time(0), tzinfo=ZoneInfo(deadlines.TZ))
+    seen, info = beat(db)
+    reads = _part(info, "orders_reads") if fresh(seen, now) else {}
+    swept = {site: parse_time(at) for site, at in orders.swept(db).items()}
+    singly = orders.sale_reads(db)
+    out = core.Outbox(now, mode)
+    said = []
+    with db.tx():
+        for site in MAC_SITES:
+            entry = reads.get(site)
+            if not isinstance(entry, dict):
+                continue                                  # the heartbeat doesn't say: unknown, never an alarm
+            ok = max((t for t in (parse_time(entry.get("ok_at")), swept.get(site)) if t is not None), default=None)
+            fails = entry.get("fails")
+            failing = isinstance(fails, int) and not isinstance(fails, bool) and fails >= UNREAD_FAILS
+            if not (failing or (ok is not None and quiet.aged(ok, now, UNREAD_AFTER, q))):
+                if core.setting(db, UNREAD_SEEN + site) is not None:
+                    core.drop_setting(db, UNREAD_SEEN + site)       # read again: the next time is a new first sighting
+                continue
+            if str(entry.get("warned_on") or "") == today or core.setting(db, UNREAD_SAID + site) == today:
+                continue                                  # said today — by the Mac, or here
+            if not _gave_the_mac(db, site, today, now, q):
+                continue
+            single = max((t for t in (parse_time(entry.get("sale_reads_at")), singly.get(site))
+                          if t is not None and day_start <= t <= now), default=None)
+            since = parse_time(entry.get("since")) or parse_time(entry.get("failed_at"))
+            out.ops(unread_line(site, ok, since, single, _open_on(db, site), now))
+            core.put_setting(db, UNREAD_SAID + site, today)
+            said.append(site)
+        if (line := _ebay_unread(db, now, today, day_start, singly)) is not None:
+            out.ops(line)
+            core.put_setting(db, UNREAD_SAID + util.EBAY, today)
+            said.append(util.EBAY)
+    out.flush()
+    return said
+
+
 def run(db: Database, now: datetime | None = None, mode: str | None = None, q: quiet.Quiet | None = None) -> dict:
     """Every rule here, in the 5-minute timer (the agent not running: timers.mac_watch, beside it)."""
     now, mode = (util.aware(now) if now else util.utcnow()), mode or util.mode()
@@ -534,7 +672,7 @@ def run(db: Database, now: datetime | None = None, mode: str | None = None, q: q
     q = q or quiet.read(db)
     return {"shares": shares_uncarded(db, now, mode, q), "priced": priced_unposted(db, now, mode, q),
             "deploy": deploy_failed(db, now, mode, q), "blocked": sites_blocked(db, now, mode, q),
-            "battery": battery_low(db, now, mode, q)}
+            "battery": battery_low(db, now, mode, q), "orders": orders_unread(db, now, mode, q)}
 
 
 # --- the 9 PM line's day --------------------------------------------------------------------------------------------

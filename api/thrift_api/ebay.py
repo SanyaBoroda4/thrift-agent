@@ -98,6 +98,12 @@ ORDERS_LIMIT = 200                       # eBay's most a page
 ORDERS_PAGES = 10
 ORDERS_DOWN = timedelta(hours=1)         # the read failing this long → ONE private line
 ORDERS_CHUNK = orders.MAX_ORDERS
+# WO72 — the second way: an open sale's own order, read by its id (read_open_sales)
+READ_EVERY = timedelta(hours=2)          # an open sale the 5-minute read didn't settle: its own order this often …
+EVENING_READ = (20, 30)                  # … and once more from 8:30 PM New York, before the 9 PM list
+UNSETTLED_AFTER = timedelta(hours=24)    # a sale still to ship this long after it sold is one of them
+READS_A_RUN = 5                          # orders read one by one in one 5-minute run
+ORDER_TRIED = "ebay_order_reads"         # settings: {sale id: when its own order was last asked for}
 DAY_ZONE = "America/Los_Angeles"         # eBay's ship-by is the end of a US day; the Pacific date reads every US zone's right
 TASKS_A_RUN = 10
 RETRY_AFTER = timedelta(minutes=4)       # a failed take-down waits this long (the 5-minute timer tries it again)
@@ -792,9 +798,9 @@ def read_orders(db: Database, now: datetime | None = None, mode: str | None = No
         return {"read": False, "why": str(e)}
     results = []
     for start in range(0, len(entries), ORDERS_CHUNK):
-        results += orders.sweep(db, SITE, entries[start:start + ORDERS_CHUNK], now, now, mode)
+        results += orders.sweep(db, SITE, entries[start:start + ORDERS_CHUNK], now, now, mode, via=orders.API)
     if not entries:
-        orders.sweep(db, SITE, [], now, now, mode)             # the read itself is the news: "orders read at …"
+        orders.sweep(db, SITE, [], now, now, mode, via=orders.API)     # the read itself is the news: "orders read at …"
     with db.tx():
         if whole:
             core.put_setting(db, ORDERS_READ, iso(now))
@@ -826,6 +832,113 @@ def _orders_ok(db: Database, now: datetime, mode: str) -> None:
     core.drop_setting(db, ORDERS_ERROR)
     if error.get("said"):
         _say(now, mode, "✓ eBay's orders are read again.")
+
+
+# --- WO72: each open sale's own order -----------------------------------------------------------------------------
+
+def _real(order_id: object) -> str:
+    """An eBay order id we hold (never our own rows' "#<sale id>")."""
+    value = str(order_id or "").strip()
+    return "" if not value or value.startswith(orders.OWN_ROW) else value
+
+
+def due_reads(db: Database, now: datetime) -> tuple[list[dict], set[str]]:
+    """WO72: (the open eBay sales whose own order is read now, most urgent first; every open one's id). An open sale —
+    hers too; never one not paid yet (unpaid.read reads those every 5 minutes), never one with no eBay order id yet —
+    the 5-minute read didn't settle: that read failing, the sale not in it (no order of it seen), still not shipped
+    UNSETTLED_AFTER after it sold, or its ship-by today or tomorrow; due when no read of its status came for
+    READ_EVERY (from 8:30 PM, none since 8:30 PM) and its own order wasn't asked for meanwhile either."""
+    rows = db.query("SELECT s.id, s.order_id, s.sold_at, s.ship_by, s.status_seen, s.status_read_at, "
+                    "o.order_id AS row_id, o.status AS row_status FROM sales s LEFT JOIN orders o ON o.sale_id = s.id "
+                    "AND o.marketplace = s.marketplace WHERE s.marketplace = ? AND s.shipped_at IS NULL AND s.status "
+                    "NOT IN ('cancelled', 'double_sale', 'done', 'merged') AND COALESCE(s.payment, '') <> 'unpaid' "
+                    "ORDER BY s.sold_at, s.id", (SITE,))
+    sales: dict[str, dict] = {}
+    for row in rows:
+        sale = sales.setdefault(row["id"], {**row, "rows": [], "order": _real(row["order_id"])})
+        if row["row_id"] is not None:
+            sale["rows"].append(row)
+            sale["order"] = sale["order"] or _real(row["row_id"])
+    tried = _get(db, ORDER_TRIED) or {}
+    local = deadlines.local(now)
+    today = local.date()
+    evening = local.replace(hour=EVENING_READ[0], minute=EVENING_READ[1], second=0, microsecond=0)
+    failing = _get(db, ORDERS_ERROR) is not None
+    due = []
+    for sale in sales.values():
+        if not sale["order"] or (sale["status_seen"] or "") in orders.OFF_LIST or any(
+                r["row_status"] in orders.OFF_LIST for r in sale["rows"]):
+            continue
+        sold = parse_time(sale["sold_at"])
+        ship_by = core.day_of(sale["ship_by"]) if sale["ship_by"] else None
+        soon = ship_by is not None and 0 <= (ship_by - today).days <= 1
+        late = sold is not None and now - sold >= UNSETTLED_AFTER
+        missing = not sale["rows"]
+        if not (failing or missing or late or soon):
+            continue
+        last = max((t for t in (parse_time(sale["status_read_at"]), parse_time(tried.get(sale["id"]))) if t),
+                   default=None)
+        if last is not None and now - last < READ_EVERY and not (local >= evening > deadlines.local(last)):
+            continue
+        due.append({"id": sale["id"], "order": sale["order"], "rank": (not soon, not late, not missing,
+                                                                      iso(last) if last else "")})
+    return sorted(due, key=lambda d: d["rank"]), set(sales)
+
+
+def read_open_sales(db: Database, now: datetime | None = None, mode: str | None = None) -> dict:
+    """WO72, the second way (the owner: every open sale's status from its site two ways): the 5-minute read brings
+    only the orders eBay changed since the last one — each open sale it didn't settle (`due_reads`) is read by its own
+    order (Fulfillment getOrder, by its id: ids, dates and states only, never the buyer — `order_entries`), at most
+    READS_A_RUN a run, through the order sweeps' own path (orders.sweep, per_sale: that sale's, never a new one) with
+    status_via "api". A missing order (404) is left as it is; eBay away or refusing ends the run (the next one tries
+    again). {"read", "missing", "tied"}."""
+    now, mode = _clock(now), mode or util.mode()
+    if mode == "off" or not configured() or _consent(db) is None:
+        return {"read": 0}
+    due, open_ids = due_reads(db, now)
+    if not due:
+        return {"read": 0}
+    try:
+        token = access_token(db, "user", now, mode)["access_token"]
+    except NotConnected:
+        return {"read": 0, "why": "not connected"}
+    except ApiError as e:
+        return {"read": 0, "why": str(e)[:120]}
+    tried = {k: v for k, v in (_get(db, ORDER_TRIED) or {}).items() if k in open_ids}
+    entries: list[dict] = []
+    read = missing = 0
+    why = None
+    for sale in due[:READS_A_RUN]:
+        try:
+            status, data = _send("GET", f"{ORDERS_URL[environment()]}/{quote(sale['order'].split(':', 1)[0], safe='')}",
+                                 {"Authorization": f"Bearer {token}", "Accept": "application/json"})
+        except Unreachable as e:
+            why = str(e)
+            break
+        if status == 401:                       # the token eBay just gave is refused: the next run mints another
+            core.drop_setting(db, TOKEN + "user")
+            why = "HTTP 401"
+            break
+        if status not in (200, 404):
+            why = f"HTTP {status}"
+            break
+        tried[sale["id"]] = iso(now)
+        if status == 404:
+            missing += 1
+            continue
+        read += 1
+        for entry in order_entries(_json(data)):
+            if entry["order_id"] == sale["order"]:             # its line (a one-line order's id is the order's own)
+                entry["sale_id"] = sale["id"]
+            entries.append(entry)
+    with db.tx():
+        _put(db, ORDER_TRIED, tried)
+    results = orders.sweep(db, SITE, entries, now, now, mode, per_sale=True, via=orders.API) if entries else []
+    out = {"read": read, "missing": missing, "tied": sum(1 for r in results if r.get("sale_id"))}
+    if why:
+        out["why"] = why
+        log.warning("ebay: an order read one by one failed: %s", why)     # our own words: a status or a type
+    return out
 
 
 # --- ending a listing ------------------------------------------------------------------------------------------------
@@ -1060,12 +1173,14 @@ def ended(db: Database, now: datetime | None = None, mode: str | None = None) ->
 
 
 def tick(db: Database, now: datetime | None = None, mode: str | None = None) -> dict:
-    """The 5-minute timer's eBay work: the orders read, then every open take-down. One failing never stops the other
-    (nor the timer's other work): it is logged as its type and place."""
+    """The 5-minute timer's eBay work: the orders read, then every open take-down — WO72: then the open sales that read
+    didn't settle, each by its own order. One failing never stops the other (nor the timer's other work): it is
+    logged as its type and place."""
     now, mode = _clock(now), mode or util.mode()
     out: dict = {}
     from . import unpaid                        # WO68: the orders not paid yet (the Trading API), after the paid ones
-    for name, job in (("orders", read_orders), ("unpaid", unpaid.tick), ("takedowns", run_takedowns)):
+    for name, job in (("orders", read_orders), ("unpaid", unpaid.tick), ("takedowns", run_takedowns),
+                      ("sales", read_open_sales)):
         try:
             out[name] = job(db, now, mode)
         except Exception as e:  # noqa: BLE001

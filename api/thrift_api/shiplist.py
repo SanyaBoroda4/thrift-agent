@@ -27,7 +27,15 @@ The day is claimed in `settings` (`ship_list_sent_on`, one conditional write) be
 a retry in the hour sends nothing. The list goes with sound (9 PM is before the night hours; at 10 PM or later it
 would be their one exception) unless `settings` holds `shipping.night_list.silent` = true. Azure's job: the Mac's
 quiet hours don't touch it.
-Nothing of a buyer is read: only what `sales`, `items`, `listings`, `orders` and the sale email's parsed links hold."""
+Nothing of a buyer is read: only what `sales`, `items`, `listings`, `orders` and the sale email's parsed links hold.
+
+WO72 (every open sale's status from its site two ways — the sold orders, and the sale's own page; orders.py): a
+package whose status nothing read today (its sale's last status read, or its order row's last sighting, before
+today's New York midnight) says so in ONE line, "⚠️ status not read since Thu Nov 26, 3:10 PM" / "⚠️ status never
+read on the site"; the footer's "🔎 Checked on the sites" keeps each site's sold-orders read, and a site whose list is
+stale but whose sales were read one by one today shows that ("Vinted 8:35 PM — each sale's own page"); a sale a read
+of its site took off the list today has ONE footer line, "✓ Birkenstock Rio Kids Sandals — shipped (Vinted, the sale's
+own page, 6:10 PM)" (`moved_today`)."""
 from __future__ import annotations
 
 import html
@@ -35,7 +43,8 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from . import core, deadlines, emails, match, util
 from .db import Database
@@ -65,6 +74,11 @@ NUMBERS = "ship_list_numbers"              # WO66: settings — the last list's 
 LABEL_LINK = "🏷 Order &amp; label"
 PAID = "💵 Paid"                            # WO68: on every package (an unpaid eBay order is in the ⏳ block)
 SOLD_LINK = "🏷 Sold orders &amp; labels"
+NEVER_READ = "⚠️ status never read on the site"           # WO72: a package whose status no read of its site gave
+NOT_READ = "⚠️ status not read since {when}"              # … none today
+MOVED_MAX = 10                             # WO72: the footer's "✓ … went off the list today" lines, at most
+VIA_WORDS = {"orders": "{site}'s sold orders", "transaction": "{site}, the sale's own page",
+             "order page": "{site}, the sale's own page", "chat": "{site} chat", "api": "eBay"}
 
 # WO62 — each site's own order page, only as verified on the site (never a made-up address):
 ORDER_PAGES = {
@@ -117,6 +131,7 @@ class Sale:
     unpaid: bool = False                      # WO68: an eBay order not paid yet — the ⏳ block, never to ship
     cancel_at: datetime | None = None         # WO68: the first moment eBay allows its cancel (unpaid.allowed_from)
     reminded: int = 0                         # WO68: the reminders the buyer has had (eBay's own and the agent's)
+    read_at: datetime | None = None           # WO72: its status's last read by its site (None: never)
 
 
 @dataclass
@@ -147,6 +162,12 @@ class Package:
     def order(self) -> tuple[str | None, bool]:
         own = next((s.order_url for s in self.sales if s.order_url and s.order_page), None)
         return (own, True) if own else (next((s.order_url for s in self.sales if s.order_url), None), False)
+
+    @property
+    def read_at(self) -> datetime | None:
+        """WO72: the last read of its status (an order's sales share one): None when none was ever read."""
+        known = [s.read_at for s in self.sales if s.read_at is not None]
+        return max(known) if known else None
 
 
 def short(title: str | None, limit: int = TITLE_CHARS) -> str:
@@ -219,9 +240,9 @@ def open_sales(db: Database, now: datetime) -> tuple[list[tuple[Sale, str | None
     ship again, its `label_day` set (the "check it went out" line)."""
     rows = db.query(
         "SELECT s.id, s.marketplace, s.item_id, s.listing_id, s.title_seen, s.price, s.order_id, s.sold_at, s.ship_by, "
-        "s.created_at, s.payment, s.committed_at, s.cancel_from, s.pay_ref, "
+        "s.created_at, s.payment, s.committed_at, s.cancel_from, s.pay_ref, s.status_seen, s.status_read_at, "
         "i.title AS item_title, i.size AS item_size, l.url AS held_url, l.former AS held_before, "
-        "o.status AS site_status, "
+        "o.status AS site_status, o.last_seen AS site_seen, "
         "o.order_id AS site_order_id, o.label_at AS site_label_at, o.seen_json AS site_seen_json, e.parsed_json "
         "FROM sales s LEFT JOIN items i ON i.id = s.item_id "
         "LEFT JOIN listings l ON l.item_id = s.item_id AND l.marketplace = s.marketplace "
@@ -232,12 +253,16 @@ def open_sales(db: Database, now: datetime) -> tuple[list[tuple[Sale, str | None
     by_id: dict[str, dict] = {}
     gone: set[str] = set()
     labels: dict[str, datetime] = {}
+    reads: dict[str, datetime] = {}
     for row in rows:
-        if row["site_status"] in LEFT_ON_SITE:
+        if row["site_status"] in LEFT_ON_SITE or (row["status_seen"] or "") in LEFT_ON_SITE:
             gone.add(row["id"])                       # the site shows it on its way (or not to be shipped)
         if row["site_status"] == WAITING:
             at = parse_time(row["site_label_at"]) or parse_time(_parsed(row["site_seen_json"]).get(WAITING)) or now
             labels[row["id"]] = min(at, labels.get(row["id"], at))
+        for at in (parse_time(row["status_read_at"]), parse_time(row["site_seen"])):   # WO72: its last status read
+            if at is not None and (row["id"] not in reads or at > reads[row["id"]]):
+                reads[row["id"]] = at
         by_id.setdefault(row["id"], row)
     today = deadlines.local(now).date()
     out, no_day = [], []
@@ -270,7 +295,7 @@ def open_sales(db: Database, now: datetime) -> tuple[list[tuple[Sale, str | None
                     price=float(row["price"]) if row["price"] is not None else None, ship_by=day, approx=approx,
                     hers=core.hers(site, row["item_id"]), sold=deadlines.local(sold).date() if sold else None,
                     url=listing_url(site, held, parsed.get("listing_url"), sold_id),
-                    order_url=own, order_page=is_page)
+                    order_url=own, order_page=is_page, read_at=reads.get(sid))
         if (label := labels.get(sid)) is not None:
             sale.label_day = deadlines.local(label).date()
             sale.waiting = now - label < WAIT_FOR_SCAN and day >= today
@@ -368,10 +393,34 @@ def block(n: int, pkg: Package, today: date) -> str:
     if labelled:                                      # WO66: back from the 📮 block — the label never got its scan
         lines.append(f"⏰ label printed {deadlines.DAY_NAMES[min(labelled).weekday()]}, no USPS scan yet — "
                      "check it went out")
+    if (unread := unread_line(pkg.read_at, today)) is not None:
+        lines.append(unread)                          # WO72: nothing read its status today
     url, own = pkg.order
     if url:
         lines.append(_link(url, LABEL_LINK if own else SOLD_LINK))
     return "\n".join(lines)
+
+
+def midnight(day: date) -> datetime:
+    """The first instant of the local `day` (New York), aware."""
+    return datetime.combine(day, time(0), tzinfo=ZoneInfo(deadlines.TZ))
+
+
+def unread_line(read_at: datetime | None, today: date) -> str | None:
+    """WO72: "⚠️ status never read on the site" / "⚠️ status not read since Thu Nov 26, 3:10 PM" — for a package whose
+    status no read of its site gave today; None when one did."""
+    if read_at is None:
+        return NEVER_READ
+    if read_at >= midnight(today):
+        return None
+    return NOT_READ.format(when=day_and_time(read_at))
+
+
+def day_and_time(moment: datetime) -> str:
+    """"Thu Nov 26, 3:10 PM" in the owner's zone."""
+    local = deadlines.local(moment)
+    return f"{deadlines.fmt_day(local.date())}, {local.hour % 12 or 12}:{local.minute:02d} " \
+           f"{'AM' if local.hour < 12 else 'PM'}"
 
 
 def counts_line(pkgs: list[Package], today: date, unpaid: int = 0) -> str:
@@ -391,30 +440,67 @@ def group_title(g: str, today: date) -> str:
 
 
 def _clock(moment: datetime, now: datetime) -> str:
+    """"8:31 PM" today, "Tue 3:10 PM" this week — WO72: "Sun Nov 22, 2:00 PM" six days or more back (on a Sunday
+    "since Sun 2:00 PM" read as today)."""
     local, today = deadlines.local(moment), deadlines.local(now).date()
     hm = f"{local.hour % 12 or 12}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'}"
-    return hm if local.date() == today else f"{deadlines.DAY_NAMES[local.weekday()]} {hm}"
+    if local.date() == today:
+        return hm
+    if (today - local.date()).days >= 6:
+        return f"{deadlines.fmt_day(local.date())}, {hm}"
+    return f"{deadlines.DAY_NAMES[local.weekday()]} {hm}"
 
 
 def freshness(db: Database, sites: set[str], now: datetime) -> list[str]:
     """WO65: when each site's statuses were last read — the sites on the list, and any of the Mac's sites not read in
     12 hours (its sales may be missing or stale): "Checked on the sites: Poshmark 8:31 PM · Depop 8:33 PM", then
-    "⚠️ Vinted not checked since Tue 3:10 PM — its sales may be out of date." Never stale presented as fresh."""
+    "⚠️ Vinted not checked since Tue 3:10 PM — its sales may be out of date." Never stale presented as fresh.
+    WO72: the time is each site's sold-orders read; a site whose list read is stale but whose sales were read one by
+    one today is checked that way — "Vinted 8:35 PM — each sale's own page" (eBay's: "— each sale's own order")."""
     from . import orders
     seen = {site: parse_time(at) for site, at in orders.swept(db).items()}
+    today = midnight(deadlines.local(now).date())
+    singly = {site: at for site, at in orders.sale_reads(db).items() if today <= at <= now}
     show = [s for s in (*MAC_SITES, EBAY) if s in sites or (s in MAC_SITES and (seen.get(s) is None or (
         now - seen[s]).total_seconds() > STALE_AFTER))]
     fresh, stale = [], []
     for site in show:
         at = seen.get(site)
-        if at is None:
-            stale.append(f"⚠️ {site_name(site)}'s orders haven't been read yet — its sales may be out of date.")
-        elif (now - at).total_seconds() > STALE_AFTER:
-            stale.append(f"⚠️ {site_name(site)} not checked since {_clock(at, now)} — its sales may be out of date.")
-        else:
+        if at is not None and (now - at).total_seconds() <= STALE_AFTER:
             fresh.append(f"{site_name(site)} {_clock(at, now)}")
+        elif site in singly:
+            fresh.append(f"{site_name(site)} {_clock(singly[site], now)} — each sale's own "
+                         + ("order" if site == EBAY else "page"))
+        elif at is None:
+            stale.append(f"⚠️ {site_name(site)}'s orders haven't been read yet — its sales may be out of date.")
+        else:
+            stale.append(f"⚠️ {site_name(site)} not checked since {_clock(at, now)} — its sales may be out of date.")
     lines = [f"🔎 Checked on the sites: {' · '.join(fresh)}"] if fresh else []
     return lines + stale
+
+
+def moved_today(db: Database, now: datetime) -> list[str]:
+    """WO72: the sales a read of their site took off the list today (`status_moved`, orders.note_read), the earliest
+    first — ONE line each: "✓ Birkenstock Rio Kids Sandals — shipped (Vinted, the sale's own page, 6:10 PM)"; past
+    MOVED_MAX, one "✓ … and N more" line. Titles escaped (HTML)."""
+    start = midnight(deadlines.local(now).date())
+    moved = []
+    for row in db.query("SELECT s.id, s.marketplace, s.title_seen, s.status_moved, i.title AS item_title FROM sales s "
+                        "LEFT JOIN items i ON i.id = s.item_id WHERE s.status_moved IS NOT NULL AND s.status <> "
+                        "'merged' AND s.status_read_at >= ?", (iso(start),)):
+        got = _parsed(row["status_moved"])
+        at = parse_time(got.get("at"))
+        if at is None or not start <= at <= now:
+            continue
+        site = str(row["marketplace"] or "").lower()
+        how = VIA_WORDS.get(str(got.get("via") or ""), "{site}").format(site=site_name(site))
+        title, _ = title_and_size(row["item_title"] or row["title_seen"], None)
+        moved.append((at, row["id"], f"✓ {_esc(title)} — {_esc(str(got.get('status') or 'moved'))} "
+                                     f"({_esc(how)}, {_clock(at, now)})"))
+    lines = [line for _, _, line in sorted(moved)]
+    if len(lines) > MOVED_MAX:
+        lines = lines[:MOVED_MAX] + [f"✓ … and {len(lines) - MOVED_MAX} more"]
+    return lines
 
 
 def visible(text: str) -> int:
@@ -470,6 +556,9 @@ def render(pkgs: list[Package], today: date, footer: list[str] | None = None,
     pages: list[list[str]] = []
     page: list[str] = list(head)
     group, blocks, shown = None, [], 0
+    tail = "\n" + "\n".join([FOOTER, *(footer or []), NUMBERS_HINT, HINT])
+    # the last message keeps room for its footer — WO72: its "✓" lines can make it longer than the 400 kept before
+    reserve = max(visible(FOOTER) + 400, visible(tail) + 100)
 
     def close() -> None:
         if blocks:
@@ -482,7 +571,7 @@ def render(pkgs: list[Package], today: date, footer: list[str] | None = None,
         g = group_of(pkg.ship_by, today)
         text = block(n, pkg, today)
         title = "" if g == group else "\n" + group_title(g, today)
-        if shown and (shown == PER_MESSAGE or size_with(title + text) + visible(FOOTER) + 400 > MAX_CHARS):
+        if shown and (shown == PER_MESSAGE or size_with(title + text) + reserve > MAX_CHARS):
             close()
             pages.append(page)
             page, blocks, shown = list(cont), [], 0
@@ -496,11 +585,11 @@ def render(pkgs: list[Package], today: date, footer: list[str] | None = None,
         blocks.append(text)
         shown += 1
     close()
-    if mailed and visible("\n".join([*page, *mailed])) + visible(FOOTER) + 400 > MAX_CHARS:
+    if mailed and visible("\n".join([*page, *mailed])) + reserve > MAX_CHARS:
         pages.append(page)                            # WO66: the 📮 block goes on the next message, never cut
         page = list(cont)
     page += mailed
-    page.append("\n" + "\n".join([FOOTER, *(footer or []), NUMBERS_HINT, HINT]))
+    page.append(tail)
     pages.append(page)
     return ["\n".join(p) for p in pages]
 
@@ -538,8 +627,9 @@ def sample(today: date) -> list[Package]:
     rows = [("poshmark", "Tory Burch Croc Loafers", "8.5", 120, -1, -8), ("ebay", "Zara TRF Leather Moto Jacket", "S",
             161, 1, -1), ("depop", "Birkenstock Rio Sandals", "38", 49, 1, -4),
             ("vinted", "Moncler Down Snowsuit", "9-12M", 76, 6, -2)]
+    read = midnight(today) + timedelta(hours=20, minutes=31)                 # made up too: read this evening
     return [Package(site, [Sale(f"sample{n}", site, t, size, float(p), day(due), False, False, sold=day(sold),
-                                order_url=None)]) for n, (site, t, size, p, due, sold) in enumerate(rows)]
+                                order_url=None, read_at=read)]) for n, (site, t, size, p, due, sold) in enumerate(rows)]
 
 
 def night_list(db: Database, now: datetime | None = None, mode: str | None = None, preview: bool = False) -> dict:
@@ -559,8 +649,9 @@ def night_list(db: Database, now: datetime | None = None, mode: str | None = Non
     mark = PREVIEW
     if preview and not pkgs and not waiting and not unpaid:
         pkgs, mark = sample(local.date()), SAMPLE
-    pages = render(pkgs, local.date(), freshness(db, {p.site for p in pkgs} | {s.site for s in [*waiting, *unpaid]},
-                                                 now), waiting, unpaid, now)
+    footer = (moved_today(db, now)                                         # WO72: what a site read took off today
+              + freshness(db, {p.site for p in pkgs} | {s.site for s in [*waiting, *unpaid]}, now))
+    pages = render(pkgs, local.date(), footer, waiting, unpaid, now)
     today = local.date().isoformat()
     out = core.Outbox(now, mode)
     with db.tx():

@@ -14,7 +14,8 @@ paid" gives her no defect, "out of stock" does. So the owner's 48-hour cancel is
   "<item>-<transaction>", which the paid order carries again as legacyItemId + lineItemId): recorded once — the
   take-downs elsewhere as for any sale, and the group's "🛒 Sold on eBay: <title> — $44 · not paid yet, don't ship."
   instead of the 💰 line. A sale of ours already recorded (the Mac saw the listing sold) is marked so, with the same line.
-  Her own eBay listings are never acted on here (no SKU of ours).
+  Her own eBay listings are never acted on here (no SKU of ours). WO72: each read of such a line is its sale's status
+  read (orders.note_read, status_via "api": "to_ship" while unpaid, "cancelled" once eBay shows it so).
 - **Paid** at any point (`mark_paid`: the Fulfillment API's order tied by `pay_ref`, or GetOrders' PaidTime): everything
   stops; "✅ Paid on eBay: <title> — ship by Tue Nov 17." (eBay's own ship-by when the order names it); a normal package
   from then on.
@@ -47,7 +48,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from xml.sax.saxutils import escape
 
-from . import core, deadlines, ebay, match, quiet, util
+from . import core, deadlines, ebay, match, orders, quiet, util
 from .db import Database
 from .util import ApiError, iso, parse_time
 
@@ -390,16 +391,23 @@ def read(db: Database, now: datetime, mode: str) -> dict:
             if state in ("unpaid", "cancelling"):
                 unpaid += 1
                 if sale is None:
-                    if state == "unpaid" and _record(db, line, item_id, now, mode, out):
+                    if state == "unpaid" and (made := _record(db, line, item_id, now, mode, out)):
                         changed.append(f"{line['ref']}: recorded unpaid")
-                elif not sale.get("payment") and sale.get("status") != "cancelled" and _flag(db, sale, line, now,
-                                                                                            mode, out):
-                    changed.append(f"{line['ref']}: marked unpaid")
+                        orders.note_read(db, made["id"], "to_ship", orders.API, now)       # WO72: read by its site
+                else:
+                    if not sale.get("payment") and sale.get("status") != "cancelled" and _flag(db, sale, line, now,
+                                                                                                mode, out):
+                        changed.append(f"{line['ref']}: marked unpaid")
+                    if sale.get("status") != "cancelled":
+                        orders.note_read(db, sale["id"], "to_ship", orders.API, now)       # still not paid: read now
             elif sale is not None and sale.get("payment") == "unpaid":
                 if state == "paid" and mark_paid(db, sale, line["paid_at"] or now, None, out, mode):
                     changed.append(f"{line['ref']}: paid")
-                elif state == "cancelled" and _cancelled(db, sale, now, mode, out):
-                    changed.append(f"{line['ref']}: cancelled")
+                elif state == "cancelled":
+                    listed = orders.on_list(db, sale)                 # WO72: its ⏳ block on the 9 PM list until now
+                    if _cancelled(db, sale, now, mode, out):
+                        changed.append(f"{line['ref']}: cancelled")
+                    orders.note_read(db, sale["id"], "cancelled", orders.API, now, listed)
         out.flush()
     if any(c.endswith("recorded unpaid") for c in changed):
         core._ebay_kick(db, now, mode)                # a take-down a new sale made: done from here, at once

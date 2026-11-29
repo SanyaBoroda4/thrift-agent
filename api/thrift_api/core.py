@@ -44,10 +44,18 @@ RESULTS = ("done", "not_found", "failed", "sold")
 MAC_PREFIX = "mac:"
 SALE_COLUMNS = ("id", "marketplace", "item_id", "listing_id", "title_seen", "price", "order_id", "sold_at", "ship_by",
                 "ship_by_source", "shipped_at", "delivered_at", "status", "message_id", "created_at",
-                "payment", "committed_at", "cancel_from", "paid_at")       # WO68: an eBay order not paid (yet)
+                "payment", "committed_at", "cancel_from", "paid_at",       # WO68: an eBay order not paid (yet)
+                "status_seen", "status_read_at", "status_via")            # WO72: the last status its site gave
+# WO72: what takes a sale off the 9 PM list — a read of its site showing it on its way, done, cancelled or returned
+OFF_LIST_SQL = "('shipped', 'delivered', 'completed', 'cancelled', 'returned')"
 SALE_LISTS = {"open": "s.shipped_at IS NULL AND s.status NOT IN ('cancelled', 'done', 'merged')",
               "unmatched": "s.status = 'unmatched'",
-              "all": "s.status <> 'merged'"}
+              "all": "s.status <> 'merged'",
+              # WO72: the sales the Mac keeps an eye on — every one the 9 PM list holds (its packages, the 📮 and ⏳
+              # blocks): not shipped, not closed, no read of its site showing it gone
+              "unsettled": "s.shipped_at IS NULL AND s.status NOT IN ('cancelled', 'double_sale', 'done', 'merged') "
+                           f"AND COALESCE(s.status_seen, '') NOT IN {OFF_LIST_SQL} AND NOT EXISTS (SELECT 1 FROM orders "
+                           f"o WHERE o.sale_id = s.id AND o.status IN {OFF_LIST_SQL})"}
 # the sales a follow-up email can be about, when it doesn't name its order
 FOLLOWUP_OPEN = {"SHIPPED": "s.shipped_at IS NULL AND s.status NOT IN ('cancelled', 'done', 'merged')",
                  "DELIVERED": "s.status NOT IN ('cancelled', 'done', 'merged')",
@@ -1449,11 +1457,13 @@ def sold_sites(db: Database, now: datetime | None = None, mode: str | None = Non
 # --- the owner's and the developer's views ---------------------------------------------------------------------------
 
 def sales_list(db: Database, state: str = "open") -> list[dict]:
-    """The sales, newest first, each with "title" (the item's, else the email's) and its take-downs: open (not
-    shipped, not cancelled or done), unmatched, or all."""
+    """The sales, newest first, each with "title" (the item's, else the email's), its take-downs and (WO72) the last
+    status its site gave: open (not shipped, not cancelled or done), unmatched, all, or — WO72 — unsettled (the ones
+    the Mac keeps an eye on, `SALE_LISTS`), each also with its listing's address and its order row's status
+    (`_watched`)."""
     state = (state or "open").strip().lower()
     if state not in SALE_LISTS:
-        raise BadRequest("state is open, unmatched or all")
+        raise BadRequest("state is open, unmatched, unsettled or all")
     rows = db.query(f"SELECT s.*, i.title AS item_title FROM sales s LEFT JOIN items i ON i.id = s.item_id "
                     f"WHERE {SALE_LISTS[state]} ORDER BY s.sold_at DESC, s.created_at DESC")
     tasks: dict[str, list] = {}
@@ -1461,8 +1471,37 @@ def sales_list(db: Database, state: str = "open") -> list[dict]:
                          f"ORDER BY {TASK_ORDER}"):
         tasks.setdefault(task["sale_id"], []).append({k: task[k] for k in ("id", "marketplace", "status", "attempts",
                                                                            "last_error")})
-    return [{**{k: row[k] for k in SALE_COLUMNS}, "title": row["item_title"] or row["title_seen"],
-             "tasks": tasks.get(row["id"], [])} for row in rows]
+    out = [{**{k: row[k] for k in SALE_COLUMNS}, "title": row["item_title"] or row["title_seen"],
+            "tasks": tasks.get(row["id"], [])} for row in rows]
+    return _watched(db, out) if state == "unsettled" else out
+
+
+def _watched(db: Database, sales: list[dict]) -> list[dict]:
+    """WO72, GET /sales?state=unsettled: each sale with `listing_url` — the listing that sold: the sale's own (its
+    email's address, else its listing id by a verified form), else the item's listing on that site (never one the
+    item's row holds since a relist, when the sale names an older one) — and `order_status` / `order_seen_at`: its
+    order row's status and last sighting (the row seen last when it has several), null without one."""
+    from . import shiplist                          # the list's own address rules (shiplist imports this module)
+    if not sales:
+        return sales
+    extra = {r["id"]: r for r in db.query(
+        "SELECT s.id, e.parsed_json, l.url AS held_url, l.former AS held_before FROM sales s LEFT JOIN email_events e "
+        "ON e.message_id = s.message_id LEFT JOIN listings l ON l.item_id = s.item_id AND l.marketplace = s.marketplace "
+        f"WHERE {SALE_LISTS['unsettled']}")}
+    seen: dict[str, dict] = {}
+    for row in db.query("SELECT sale_id, status, last_seen FROM orders WHERE sale_id IS NOT NULL ORDER BY last_seen"):
+        seen[row["sale_id"]] = row                  # the last seen wins
+    for sale in sales:
+        site, more = str(sale["marketplace"] or "").lower(), extra.get(sale["id"]) or {}
+        parsed = _loads(more.get("parsed_json")) or {}
+        sold_id = sale["listing_id"] or parsed.get("listing_id")
+        url = shiplist.listing_url(site, None, parsed.get("listing_url"), sold_id)
+        if url is None and not (sold_id and str(sold_id).strip().lower() in match.former_ids(site,
+                                                                                           more.get("held_before"))):
+            url = shiplist.listing_url(site, more.get("held_url"), None, None)
+        order = seen.get(sale["id"]) or {}
+        sale.update(listing_url=url, order_status=order.get("status"), order_seen_at=order.get("last_seen"))
+    return sales
 
 
 def match_sale(db: Database, sale_id: str, item_id: object, now: datetime | None = None,
