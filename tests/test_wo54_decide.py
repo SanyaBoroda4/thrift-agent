@@ -408,6 +408,8 @@ ALLOWED = [
     ("relistcycle.py", "Nothing more is deleted and no new item is started; the listings already deleted still go "
                        "up", "operator"),
     ("relistcycle.py", "reply “resume relists” in the private chat", "operator"),
+    # … and the speed-up's progress line (Alex, 2026-11-29) names the same pause and the same release
+    ("relistcycle.py", "⏸ paused: {…} — reply “resume relists”", "operator"),
     ("approve.py", "Poshmark has no {…} under {…} — reply 'category {…} › …' with its name", "answer"),
     ("approve.py", "The sales tracker didn't answer — reply again in a minute", "answer"),
     ("approve.py", "Condition: reply 'condition nwt'", "answer"),
