@@ -1710,7 +1710,13 @@ backfill waits for its plan (`--not-before`).**
   (kv `orders_fails`, `orders_failing_since`, `orders_warned`); the heartbeat's `orders_reads` (`salestatus.beat`) for
   thrift-api's watchdog. `thrift orders --table [--send]`: every open sale — site, title, sold, ship-by, status, read
   how, when — to the private chat. Records keep a link's query KEYS only (`T.keysShape`; live 2026-11-29 Depop's sold
-  list links `/messages/create/?userId=<the buyer>`).
+  list links `/messages/create/?userId=<the buyer>`). **Live 2026-11-29** (installed 9:21 AM thrift-api, 10:07 AM the
+  Mac): Vinted's list read at 9:42 AM, the first time since Nov 22 (its default view drew only the sale in progress —
+  the page asked for `?order_type=sold&status=all` since); the four open sales read on their own sites (Vinted's
+  transaction "Payment successful! / Shipping label sent to seller.", Poshmark's order pages "Sold / … / Shipping Label
+  Created" — the order page's HTML fetched from a Poshmark page as the sweep does: a page drawn in a tab keeps no
+  state); the Moncler snowsuit's Depop "sale" has no receipt (Depop's receipts end Nov 20: marked sold by hand?); the
+  inbox LIST read twice marked nothing (the same 4 unread before and after).
 - **The Mac's link** (`THRIFT_API_URL`, `THRIFT_API_KEY` in .env; missing → all of this off, one private line a day):
   SQLite triggers mark changed items / listings / price_changes / shares (`api_dirty`), pushed to `/sync` each minute in
   order (kv `api_dirty_seeded`); other calls wait in `api_outbox`; the heartbeat every 15 min and on wake carries
