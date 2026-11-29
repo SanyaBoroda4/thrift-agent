@@ -2846,6 +2846,34 @@ test("Vinted 2026-11-28: another leaf suggested — ours is walked to in the tre
   assert.equal(p.w.__suggestionClicks || 0, 0);
 });
 
+// Live 2026-11-29 12:01 PM (the Polo Ralph Lauren tee's relist): our leaf (Print T-shirts) not among the suggestions,
+// Vinted's own pick pre-chosen; the click on "Men" left the tree where it was — "no 'Clothing' (offered: Women, Men, …)".
+const TEE_SUGGESTED = [["Plain T-shirts", 1806, "Men > Clothing > Tops & T-shirts > T-shirts"]];
+
+test("Vinted 2026-11-29: a branch whose click is ignored opens on Enter — the walk reaches our leaf", async () => {
+  const p = page("vinted", undefined, undefined, { sweaters: "Sweaters and sweatshirts", suggested: TEE_SUGGESTED,
+                                                   suggestedChecked: true, firstClickIgnored: true });
+  await run(p, SWEATER_JOB);
+  const r = plain(p.last());
+  assert.equal(r.event, "result", JSON.stringify(r));
+  assert.equal(p.d.getElementById("category").value, "Knitted sweaters");      // ours, not Vinted's pick
+  assert.equal(p.w.__branchEnter, 1);
+  assert.equal(p.w.__suggestionClicks || 0, 0);                                 // Vinted's pick never touched
+  assert.ok((r.seen.notes || r.notes || []).some?.((n) => /opened on a second press \(Enter\)/.test(n))
+            || JSON.stringify(r).includes("opened on a second press (Enter)"));
+});
+
+test("Vinted 2026-11-29: a tree that never opens is still refused — bounded, after the panel is opened once more",
+     async () => {
+  const p = page("vinted", undefined, undefined, { sweaters: "Sweaters and sweatshirts", suggested: TEE_SUGGESTED,
+                                                   suggestedChecked: true, treeStuck: true });
+  await run(p, SWEATER_JOB);
+  const r = plain(p.last());                                     // a dry run: the step's failure in `failed`
+  assert.ok((r.failed || []).some((x) => /^category: no 'Clothing'/.test(x)), JSON.stringify(r));
+  assert.ok((r.notes || []).some((x) => /the panel opened again/.test(x)));
+  assert.equal(p.w.__suggestionClicks || 0, 0);
+});
+
 test("Vinted 2026-11-27: the old branch name still walks as before (nothing asked)", async () => {
   const p = page("vinted");
   const asked = fakeModel(p, () => "none");

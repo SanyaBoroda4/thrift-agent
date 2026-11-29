@@ -143,9 +143,15 @@ function level(node) {
     const leaf = typeof sub === "number";
     const id = leaf ? "catalog-" + sub : (IDS[name] ? "catalog-" + IDS[name] : undefined);
     const [li, d] = cell(name, id, leaf ? "radio" : "button");
+    d.setAttribute("tabindex", "0");
     d.addEventListener("click", () => {
       if (leaf) chooseLeaf(name);
+      // live 2026-11-29 12:01 PM (the Polo tee, Vinted's own pick pre-chosen): the first click on a branch is ignored
+      else if (F.firstClickIgnored && node === TREE && !window.__branchClickIgnored) window.__branchClickIgnored = true;
       else if (!(F.treeStuck && node === TREE)) level(sub);
+    });
+    if (!leaf) d.addEventListener("keydown", (e) => {        // the row's keyboard way in (Enter)
+      if (e.key === "Enter" && !(F.treeStuck && node === TREE)) { window.__branchEnter = (window.__branchEnter || 0) + 1; level(sub); }
     });
     ul.appendChild(li);
   }

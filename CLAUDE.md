@@ -286,6 +286,10 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   "Suggested" group** (live 2026-11-28 10:04 AM, the Club Monaco sweater's relist refused "no 'Clothing'"):
   `div#catalog-suggestion-<id>[role=radio]` — taken by its id like the tree's (selectors.json `category.leaf`); a
   leaf already chosen (`aria-checked=true`, Vinted pre-picks it) is never clicked again and the tree isn't walked.
+  **A branch whose click doesn't open** (live 2026-11-29 12:01 PM, the Polo tee: our leaf 1807 not suggested, Vinted's
+  pick 1806 pre-chosen, "Men" clicked and the tree stayed — "no 'Clothing' (offered: Women, Men, …)"): after a branch's
+  click its level must change (`levelKey`), else it is pressed again — Enter on the row, then a click on its title
+  (`branchOpened`); a walk that still loses its way closes the panel and walks once more (`walkCategory`).
 **Blocks** seen: Depop's login page and 403 "Forbidden - Depop" in a driven browser; Vinted logged-out
 `[data-testid=header--login-button]` — why Depop / Vinted go through the extension. Chromium: `captureVisibleTab` needs
 `<all_urls>` or `activeTab`.

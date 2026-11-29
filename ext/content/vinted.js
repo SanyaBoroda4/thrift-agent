@@ -61,7 +61,49 @@
   // sweater: "no 'Jumpers & sweaters' (offered: Outerwear, Sweaters and sweatshirts, …)") — its new name from
   // selectors.json category.renamed, else the model's reading of the site's new wording (WO52 §2, the row only when it
   // IS our branch reworded). The leaf clicked by its id is ours whatever Vinted calls it now (`st.leafById`).
+  // A level of the category panel as text (its Suggested group and the tree's rows): a branch that opened changes it.
+  const levelKey = () => T.$$(S().rows.selectors).filter(T.visible).map(rowText).join("\n");
+  // Enter on a row (Vinted's cells are focusable, tabindex=0): the keyboard's own way into a branch.
+  const pressEnter = (el) => {
+    const at = { key: "Enter", code: "Enter", bubbles: true, cancelable: true };
+    el.focus?.();
+    el.dispatchEvent(new KeyboardEvent("keydown", at));
+    el.dispatchEvent(new KeyboardEvent("keyup", at));
+  };
+  // Live 2026-11-28 10:04 AM (the Club Monaco sweater) and 2026-11-29 12:01 PM (the Polo tee, its leaf 1807 not among
+  // the suggestions, Vinted's own pick 1806 pre-chosen): a branch clicked stayed where it was — "no 'Clothing'
+  // (offered: Women, Men, Kids, …)" — and the relist was refused with the old listing already deleted. The level must
+  // change after a branch's click; when it doesn't, the row is pressed again: Enter on it, then a click on its title.
+  async function branchOpened(st, name, also, before) {
+    if (await T.until(() => levelKey() !== before || null, 2500)) return true;
+    const want = [name, ...also].map(T.norm);
+    for (const how of ["Enter", "its title"]) {
+      const row = T.$$(S().rows.selectors).filter(T.visible).find((r) => want.includes(T.norm(rowText(r))));
+      if (!row) return levelKey() !== before;
+      if (how === "Enter") pressEnter(row);
+      else await T.click(T.$(S().rows.title, row) || row);
+      if (await T.until(() => levelKey() !== before || null, 2500)) {
+        st.notes.push(`category: '${name}' opened on a second press (${how})`);
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function walkCategory(st, f) {
+    try {
+      await walkTree(st, f);
+    } catch (e) {
+      if (!/^no '/.test(String(e && e.message))) throw e;
+      // the walk lost its way: the panel closed, opened afresh, walked once more (a second "no …" is the answer)
+      st.notes.push(`category: ${String(e.message).slice(0, 120)} — the panel opened again`);
+      escape();
+      await T.sleep(500);
+      await walkTree(st, f);
+    }
+  }
+
+  async function walkTree(st, f) {
     await open("category");
     const leafSel = S().category.leaf.map((s) => s.replace("{id}", f.category_id));
     const parts = (f.category_path || "").split(" > ");
@@ -78,7 +120,10 @@
         break;
       }
       if (k >= parts.length) throw new Error(`the leaf ${f.category_id} isn't under ${f.category_path}`);
-      await clickRow(parts[k], 8000, { st, name: "category", also: [].concat(renamed[parts[k]] || []) });
+      const also = [].concat(renamed[parts[k]] || []);
+      const before = levelKey();
+      await clickRow(parts[k], 8000, { st, name: "category", also });
+      if (k < parts.length - 1) await branchOpened(st, parts[k], also, before);   // a branch: its level must show
     }
     await T.until(() => valueOf("category").trim(), 3000);   // the field shows the leaf
     if (st.leafById) st.leafById = valueOf("category").trim();
