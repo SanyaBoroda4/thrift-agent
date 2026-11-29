@@ -297,11 +297,11 @@ def test_without_the_quiet_hours_the_clocks_are_wall_clocks():
 def test_job_health_counts_only_active_time(db, monkeypatch):
     said = []
     monkeypatch.setattr(notify, "say", said.append)
-    jobs.ok(db, "order_sweep:poshmark", at=at(2026, 11, 10, 8, 0))
+    jobs.ok(db, "photo_check:poshmark", at=at(2026, 11, 10, 8, 0))       # (WO72: not an order sweep — theirs is daily)
     assert jobs.check(db, at=at(2026, 11, 10, 20, 0)) == []                 # 12 h on the wall, 6.5 of them active
     assert jobs.lines(db, at=at(2026, 11, 10, 20, 0))[0].startswith("✓")
-    assert jobs.check(db, at=at(2026, 11, 11, 1, 30)) == ["order_sweep:poshmark"]   # 17.5 − 5.5 = 12 active hours
-    assert said == ["⚠️ Poshmark's order sweep hasn't worked for 12 h."]
+    assert jobs.check(db, at=at(2026, 11, 11, 1, 30)) == ["photo_check:poshmark"]   # 17.5 − 5.5 = 12 active hours
+    assert said == ["⚠️ Poshmark's listing photo check hasn't worked for 12 h."]
 
 
 @pytest.mark.quiet_on
