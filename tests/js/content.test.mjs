@@ -1528,16 +1528,226 @@ test("depop: receipts refused → the list as drawn: each receipt's id and statu
   for (const secret of ["Jane Doe", "janedoe", "Bob", "tok123"]) assert.ok(!all.includes(secret), `${secret} left the page`);
 });
 
-test("a sweep whose site answers an error ends with the error, nothing clicked (WO38)", async () => {
+test("a sweep whose site answers an error and draws no list ends with the error, nothing clicked (WO38)", async () => {
   const p = soldPage("vinted");
+  p.d.querySelectorAll("[data-testid='my-orders-item']").forEach((n) => n.remove());   // no list on the page either
   const json = "https://www.vinted.com/api/v2/my_orders?type=sold&status=all&page=1&per_page=20";
   p.answer[json] = { status: 500, body: {} };
   await run(p, { job_id: "vinted-sweep-err", site: "vinted", mode: "orders", orders_url: ORDERS_URL.vinted, sweep: true });
   await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
   const error = plain(p.events().find((e) => e.event === "error"));
   assert.equal(error.stage, "orders");
-  assert.match(error.message, /answered 500/);
+  assert.match(error.message, /answered .*→ 500/);
   assert.deepEqual(plain(p.w.clicks), []);
+});
+
+// ---------------------------------------------------------------- WO72: Vinted's list as drawn, ONE sale's own data
+
+test("vinted (WO72): its orders JSON answering 404 → the list as drawn, scrolled: titles and status words only",
+     async () => {
+  const p = soldPage("vinted");
+  const list = p.d.createElement("div");
+  list.setAttribute("data-testid", "my-orders-list");
+  list.innerHTML = `<div data-testid="my-orders-item"><div data-testid="my-orders-item--title">Birkenstock Rio Kids
+      Sandals Silver &amp; White</div><div data-testid="my-orders-item--content"><span>Jane Doe</span>
+      <span>Shipping label sent to seller</span><span>$35.00</span></div></div>
+    <div data-testid="infinite-scroll"></div>`;
+  p.d.querySelector("main").prepend(list);
+  let scrolled = 0;
+  p.w.HTMLElement.prototype.scrollIntoView = function () {                   // the infinite scroll draws one more
+    if (scrolled++ === 0) {
+      const more = p.d.createElement("div");
+      more.setAttribute("data-testid", "my-orders-item");
+      more.innerHTML = `<div data-testid="my-orders-item--title">Zara Textured Tie Top</div>
+        <div data-testid="my-orders-item--content"><span>@janedoe</span><span>Order completed</span></div>`;
+      list.insertBefore(more, list.lastElementChild);
+    }
+  };
+  const json = "https://www.vinted.com/api/v2/my_orders?type=sold&status=all&page=1&per_page=20";
+  p.answer[json] = { status: 404, body: { code: 404 } };
+  await run(p, { job_id: "vinted-sweep-drawn", site: "vinted", mode: "orders", orders_url: ORDERS_URL.vinted, sweep: true });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = plain(p.events().find((e) => e.event === "result"));
+  assert.ok(result, JSON.stringify(plain(p.events())));
+  assert.equal(result.source, "page");
+  const titles = result.orders.map((o) => [o.title, o.status_text]);
+  assert.deepEqual(titles, [["Birkenstock Rio Kids Sandals Silver & White", "Shipping label sent to seller"],
+                            ["Zara Textured Tie Top", "Order completed"],
+                            ["Nike sandals boy size 10", "Package delivered."]]);
+  assert.ok(result.orders.every((o) => o.order_id === null));               // the Mac ties them by title
+  assert.match(result.note, /→ 404/);
+  assert.match(result.note, /3 orders in \d+ scrolls/);
+  assert.deepEqual(plain(p.w.clicks), []);
+  const all = JSON.stringify(p.sent);
+  for (const secret of ["Jane Doe", "janedoe", "$35.00"]) assert.ok(!all.includes(secret), `${secret} left the page`);
+});
+
+// Vinted's own JSON for ONE sale: its transaction (the shape recorded live 2026-11-29) and the inbox list
+const TX = "https://www.vinted.com/api/v2/transactions/24613100136";
+const INBOX1 = "https://www.vinted.com/api/v2/inbox?page=1&per_page=50";
+const vintedTx = (title = "Shipping label sent to seller", ship = "Label sent") => ({ code: 0, transaction: {
+  id: 24613100136, status: 230, status_title: title, status_updated_at: "2026-11-28T18:20:00Z", item_id: 10735101147,
+  user_msg_thread_id: 501581388484, buyer: { login: "janedoe", real_name: "Jane Doe" }, buyer_id: 77,
+  shipment: { id: 51575809933, status: 230, status_title: ship, status_updated_at: "2026-11-28T18:21:00Z",
+              tracking_code: "9400111899223344556677" },
+  order: { status: 30, item_ids: [10735101147], items: [{ id: 10735101147, title: "Birkenstock Rio" }] },
+  available_actions: ["mark_as_shipped"] } });
+const inboxOf = (unread) => ({ code: 0, pagination: { page: 1, total_pages: 1 }, conversations: [
+  { id: 501581388484, unread, updated_at: "2026-11-28T19:00:00Z", description: "hi, Jane here", item_photos: [],
+    opposite_user: { login: "janedoe" } },
+  { id: 501580329269, unread: false, updated_at: "2026-11-20T10:00:00Z", description: "thanks", item_photos: [] }] });
+
+test("vinted (WO72): ONE sale's status from its transaction — read only, its words and times, nothing of the buyer",
+     async () => {
+  const p = soldPage("vinted");
+  p.answer[INBOX1] = { status: 200, body: inboxOf(false) };
+  p.answer[TX] = { status: 200, body: vintedTx() };
+  const methods = [];
+  const inner = p.w.fetch;
+  p.w.fetch = (u, init) => { methods.push(init?.method || "GET"); return inner(u, init); };
+  await run(p, { job_id: "vinted-sale", site: "vinted", mode: "orders", orders_url: ORDERS_URL.vinted,
+                 sale: { id: "s_1", order_id: "24613100136", sold_at: "2026-11-28T18:10:14Z" } });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = plain(p.events().find((e) => e.event === "result"));
+  assert.ok(result, JSON.stringify(plain(p.events())));
+  assert.equal(result.sale.found, true);
+  assert.equal(result.sale.via, "transaction");
+  assert.equal(result.sale.status_text, "Shipping label sent to seller / Label sent");
+  assert.deepEqual(result.sale.codes, ["230", "230"]);
+  assert.equal(result.sale.shipment_updated_at, "2026-11-28T18:21:00Z");
+  assert.equal(result.sale.unread, false);
+  assert.equal(result.sale.unread_kept, null);                       // nothing unread: no second look needed
+  assert.deepEqual(p.calls.map((c) => c.u), [INBOX1, TX]);             // the list and the transaction; no chat opened
+  assert.ok(methods.every((m) => m === "GET"));
+  assert.deepEqual(plain(p.w.clicks), []);
+  assert.equal(p.sent.filter((m) => m.type === "screenshot").length, 0);
+  const all = JSON.stringify(p.sent);
+  for (const secret of [...BUYER, "mark_as_shipped", "501581388484"]) assert.ok(!all.includes(secret), `${secret} left the page`);
+});
+
+test("vinted (WO72): a sale whose chat is unread — its transaction read, the inbox read again: still unread (proof)",
+     async () => {
+  const p = soldPage("vinted");
+  p.answer[INBOX1] = { status: 200, body: inboxOf(true) };
+  p.answer[TX] = { status: 200, body: vintedTx("Order shipped", "Shipped") };
+  await run(p, { job_id: "vinted-sale-unread", site: "vinted", mode: "orders", orders_url: ORDERS_URL.vinted,
+                 sale: { id: "s_1", order_id: "24613100136", sold_at: "2026-11-28T18:10:14Z" } });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = plain(p.events().find((e) => e.event === "result"));
+  assert.equal(result.sale.unread, true);
+  assert.equal(result.sale.unread_kept, true);
+  assert.equal(result.sale.status_text, "Order shipped / Shipped");
+  assert.deepEqual(p.calls.map((c) => c.u), [INBOX1, TX, INBOX1]);    // before and after; never the conversation
+  assert.ok(!p.calls.some((c) => /conversations/.test(c.u)));
+  assert.deepEqual(plain(p.w.clicks), []);
+});
+
+test("vinted (WO72): after a read once marked a message read, an unread chat's sale isn't read at all", async () => {
+  const p = soldPage("vinted");
+  p.answer[INBOX1] = { status: 200, body: inboxOf(true) };
+  p.answer[TX] = { status: 200, body: vintedTx() };
+  await run(p, { job_id: "vinted-sale-avoid", site: "vinted", mode: "orders", orders_url: ORDERS_URL.vinted,
+                 sale: { id: "s_1", order_id: "24613100136", avoid_unread: true } });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = plain(p.events().find((e) => e.event === "result"));
+  assert.equal(result.sale.found, false);
+  assert.equal(result.sale.unread, true);
+  assert.equal(result.sale.status_text, undefined);
+  assert.deepEqual(p.calls.map((c) => c.u), [INBOX1]);                // the list only: no transaction read
+});
+
+test("vinted (WO72): no transaction id — only conversations with nothing unread are opened, never an unread one",
+     async () => {
+  const p = soldPage("vinted");
+  p.answer[INBOX1] = { status: 200, body: inboxOf(true) };          // 501581388484 unread, 501580329269 read
+  p.answer["https://www.vinted.com/api/v2/conversations/501580329269"] = { status: 200, body: { conversation: {
+    id: 501580329269, transaction: { id: 1, item_id: 999 }, messages: [{ body: "hi, Jane here" }] } } };
+  await run(p, { job_id: "vinted-sale-chat", site: "vinted", mode: "orders", orders_url: ORDERS_URL.vinted,
+                 sale: { id: "s_2", order_id: null, listing_id: "10735101147", sold_at: "2026-11-18T18:10:14Z" } });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = plain(p.events().find((e) => e.event === "result"));
+  assert.ok(result, JSON.stringify(plain(p.events())));
+  assert.equal(result.sale.found, false);
+  assert.equal(result.sale.unread, true);
+  assert.equal(result.sale.maybe, true);
+  assert.ok(!p.calls.some((c) => c.u.endsWith("/conversations/501581388484")));      // the unread one: never opened
+  assert.ok(p.calls.some((c) => c.u.endsWith("/conversations/501580329269")));       // a read one: its JSON only
+  const all = JSON.stringify(p.sent);
+  assert.ok(!all.includes("hi, Jane here"));
+});
+
+test("vinted (WO72): no transaction id — the read conversation that names our listing gives its transaction",
+     async () => {
+  const p = soldPage("vinted");
+  p.answer[INBOX1] = { status: 200, body: inboxOf(false) };
+  p.answer["https://www.vinted.com/api/v2/conversations/501581388484"] = { status: 200, body: { conversation: {
+    id: 501581388484, transaction: { id: 24613100136, item_id: 10735101147 } } } };
+  p.answer[TX] = { status: 200, body: vintedTx("Order completed", "Delivered") };
+  await run(p, { job_id: "vinted-sale-chat2", site: "vinted", mode: "orders", orders_url: ORDERS_URL.vinted,
+                 sale: { id: "s_2", order_id: null, listing_id: "10735101147", sold_at: "2026-11-28T18:10:14Z" } });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = plain(p.events().find((e) => e.event === "result"));
+  assert.ok(result, JSON.stringify(plain(p.events())));
+  assert.equal(result.sale.found, true);
+  assert.equal(result.sale.via, "chat");
+  assert.equal(result.sale.order_id, "24613100136");
+  assert.equal(result.sale.status_text, "Order completed / Delivered");
+});
+
+// Depop's receipt as its sold-item page reads it (the shape recorded live 2026-11-29)
+const RECEIPT = (id, sku, status = "shipped", state = "IN_TRANSIT",
+                 slug = "tetianasorokinj-moncler-down-snowsuit-fur-trim-hood-bd9b") => ({
+  purchase_id: id, transaction_id: 361199484, status, sold_timestamp: "2026-11-27T05:40:00Z",
+  buyer: { username: "janedoe", first_name: "Jane", last_name: "Doe" },
+  lines: [{ id: 1, product_id: 991932374, slug, sku }],
+  shipping_details: { ship_to: { name: "Jane Doe", address: "12 Main St" }, ship_by: "2026-12-02",
+                      parcels: [{ state, tracking: "9400111899223344556677", shipment_timestamp: "2026-11-28T20:00:00Z" }] } });
+
+test("depop (WO72): ONE sale's receipt by its purchase id — the token, no cookies; its status words and times only",
+     async () => {
+  const p = soldPage("depop");
+  p.d.cookie = "access_token=tok123";
+  const one = "https://webapi.depop.com/presentation/api/v1/receipts/481041624213/";
+  p.answer[one] = { status: 200, body: RECEIPT(481041624213, "i_261109_600947") };
+  await run(p, { job_id: "depop-sale", site: "depop", mode: "orders", orders_url: ORDERS_URL.depop,
+                 sale: { id: "s_3", order_id: "481041624213", item_id: "i_261109_600947" } });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = plain(p.events().find((e) => e.event === "result"));
+  assert.ok(result, JSON.stringify(plain(p.events())));
+  assert.equal(result.sale.found, true);
+  assert.equal(result.sale.status_text, "shipped / IN_TRANSIT");
+  assert.equal(result.sale.shipped_at, "2026-11-28T20:00:00Z");
+  assert.equal(result.sale.ours, true);
+  assert.deepEqual(p.calls.map((c) => [c.u, c.credentials, c.auth]), [[one, "omit", "Bearer tok123"]]);
+  assert.deepEqual(plain(p.w.clicks), []);
+  const all = JSON.stringify(p.sent);
+  for (const secret of [...BUYER, "tok123"]) assert.ok(!all.includes(secret), `${secret} left the page`);
+});
+
+test("depop (WO72): no purchase id — the receipts sold near it, each one's own until one carries our SKU", async () => {
+  const p = soldPage("depop");
+  p.d.cookie = "access_token=tok123";
+  const list = "https://webapi.depop.com/presentation/api/v1/receipts/?role=seller&limit=24";
+  p.answer[list] = { status: 200, body: { objects: [
+    { purchase_id: 481100000001, sold_timestamp: "2026-11-26T09:00:00Z" },          // near: another item's
+    { purchase_id: 481100000002, sold_timestamp: "2026-11-27T05:40:00Z" },          // near: ours (a relist's SKU)
+    { purchase_id: 470000000000, sold_timestamp: "2026-10-01T00:00:00Z" }] } };      // weeks before: never read
+  p.answer["https://webapi.depop.com/presentation/api/v1/receipts/481100000001/"] = {
+    status: 200, body: RECEIPT(481100000001, "i_261018_aaaaaa", "shipped", "IN_TRANSIT", "tetianasorokina-zara-top-1a2b") };
+  p.answer["https://webapi.depop.com/presentation/api/v1/receipts/481100000002/"] = {
+    status: 200, body: RECEIPT(481100000002, "i_261109_b522ca-r1", "delivered_pending_feedback", "DELIVERED") };
+  await run(p, { job_id: "depop-sale2", site: "depop", mode: "orders", orders_url: ORDERS_URL.depop,
+                 sale: { id: "s_4", order_id: null, item_id: "i_261109_b522ca", sold_at: "2026-11-27T06:13:55Z",
+                         slug: "tetianasorokinj-moncler-down-snowsuit-fur-trim-hood-bd9b" } });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = plain(p.events().find((e) => e.event === "result"));
+  assert.ok(result, JSON.stringify(plain(p.events())));
+  assert.equal(result.sale.found, true);
+  assert.equal(result.sale.order_id, "481100000002");
+  assert.equal(result.sale.matched, "our SKU");
+  assert.equal(result.sale.status_text, "delivered_pending_feedback / DELIVERED");
+  assert.ok(!p.calls.some((c) => c.u.includes("470000000000")));
+  assert.ok(p.calls.every((c) => c.credentials === "omit"));
 });
 
 // ---------------------------------------------------------------- WO41: a price drop on the listing's edit page

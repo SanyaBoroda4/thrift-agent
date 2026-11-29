@@ -1431,7 +1431,14 @@ async def serve_record(s: Settings, db: DB, site: str, poster, ctx=None) -> bool
             got = await orders.probe_extension(poster, url, known=[], candidates=cands, read_own=not cands)
             for drop in ("rows", "status_texts", "title"):          # a row's text, a page's title: a person's maybe
                 got.pop(drop, None)
-            got["links"] = {k: v for k, v in (got.get("links") or {}).items() if k.startswith(KEEP_LINKS)}
+            links: dict[str, int] = {}
+            for k, v in (got.get("links") or {}).items():
+                if k.startswith(KEEP_LINKS):          # WO72: a query's KEYS only (live 2026-11-29: Depop's sold list
+                    path, _, query = k.partition("?")  # links "/messages/create/?userId=<the buyer>&productId=…")
+                    keys = "&".join(p.split("=", 1)[0] for p in query.split("&") if p)
+                    shape = f"{path}?{keys}" if keys else path
+                    links[shape] = links.get(shape, 0) + (v if isinstance(v, int) else 1)
+            got["links"] = links
             for part in ("resources", "documents", "candidates"):  # the page scrubbed them; here: shapes only
                 for entry in got.get(part) or []:
                     if isinstance(entry, dict) and "json" in entry:

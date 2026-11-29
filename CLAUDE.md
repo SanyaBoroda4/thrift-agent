@@ -268,7 +268,11 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
 - Upload → `/member/<id>?promo_shown=true` with "Item listed": press **Later** `[data-testid=list-promotion-cancel-cta]`
   only (never List another / Bump). Confirm by `/api/v2/wardrobe/<member id>/items?order=newest_first` (exact title).
   Listing `/items/<id>`; Hide `button[data-testid=item-hide-button]` (never Delete `item-delete-button`; "Unhide" =
-  hidden); edit `/items/<id>/edit`. Orders: `/api/v2/my_orders?type=sold&status=all&page=1&per_page=20`. Pages may
+  hidden); edit `/items/<id>/edit`. Orders: `/api/v2/my_orders?type=sold&status=all&page=1&per_page=20` — **404 since
+  2026-11-22** (WO72): the "My orders" page draws its list itself (`my-orders-list` / `my-orders-item` /
+  `my-orders-item--title`, an infinite scroll; no JSON call for its first page); one sale: `/api/v2/transactions/<id>`
+  (status, status_title, shipment {status, status_title, status_updated_at}, user_msg_thread_id); the inbox LIST
+  `/api/v2/inbox?page=n&per_page=50` (`unread` per conversation). Pages may
   pass through `/session-refresh?ref_url=…`. Refused titles: "Title contains too many capital letters" (limit between
   29% and 38%).
 - **Vinted renames category branches** (live 2026-11-27 12:22 AM: "category: no 'Jumpers & sweaters' (offered: …
@@ -1026,7 +1030,8 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   waiting — Depop paused: … since 1:04 AM", `watch.pause_words`; live 11-09 it said "waiting in line").
 - **Jobs** (`thrift_agent/jobs.py`, kv `job_health`; `jobs.ok` / errors): order sweeps, photo checks, take-downs, price
   drops, sync, heartbeat, cleanup, form check — no success for 12 h (24 for daily ones) → ONE private line with the last
-  error, "✅ … works again" after.
+  error, "✅ … works again" after. WO72: never for the order sweeps (`DAILY_ELSEWHERE`) — theirs is `orders.failing`,
+  every day while it lasts (Sales, below).
 - **Memory** (`thrift_agent/memory.py`): `top` grouped by browser (ours vs Safari / her Chrome); pressure warning+ with
   the Thrift Chrome over 3 GB and sites idle → restarted through its LaunchAgent (≤ every 12 h, one line); critical for
   30 min → one line naming the biggest users. The extension tidies its Chrome every 30 min with no job (`background.js
@@ -1646,6 +1651,36 @@ backfill waits for its plan (`--not-before`).**
   DELIVERED / COMPLETED quietly, CANCELLED said; an order our records lack (sold ≤ 45 days, not cancelled) is recorded
   as a sale. kv `orders_swept` / `orders_stopped` / `orders_failed`. `thrift orders --sweep [--marketplace m] |
   --probe`.
+- **WO72 — every open sale's status, two ways** (the owner, 2026-11-29: "agent needs to see each platform sold orders
+  and open chats to see if it was shipped"; live 2026-11-22 → 29 Vinted's `my_orders` answered 404 and no Vinted sale
+  was seen shipped for a week, said once; `thrift_agent/salestatus.py`, `tests/test_wo72_salestatus.py`, the JS tests
+  "WO72"): (1) the sold orders (the sweep above) — Vinted's JSON addresses (selectors.json `vinted.orders.json`, a list)
+  tried in order, none answering → the list as drawn (`vinted.js ordersDrawn`: each row's title and its status words
+  only, `T.statusTexts`; scrolled to its end; the JSON calls the page made while scrolled named in the sweep's note),
+  rows without an order id tied to the ONE open sale of that title (`orders.tie_by_title`, its `sale_id`); (2) **the
+  sale's own page** whenever (1) didn't settle it (`salestatus.reasons`: the site's orders read failed, the sale isn't
+  in it, still to ship 24 h after the sale, ship-by today or tomorrow; Poshmark's sweep reading the order's own page
+  counts): Vinted's transaction `/api/v2/transactions/<id>` (the sale email's id; `vinted.js saleStatus`) — no chat
+  opened; a sale without that id → its conversation by the listing id, opened (JSON) only when it has NO unread message
+  — an unread one never (ONE private "💬 <title> (Vinted): the buyer has an unread message — open the chat in the app;
+  I didn't, to keep it unread.", `salestatus.say_unread`); the inbox LIST read before and after a transaction read of a
+  sale whose chat is unread: still unread = the read marked nothing (`unread_kept`; one that marked it → kv
+  `vinted_tx_marks_read`, ONE private ⚠️ line, those reads stop: `avoid_unread`); Depop's receipt
+  `/presentation/api/v1/receipts/<purchase id>/` (what its sold-item page draws; `depop.js saleStatus`; no purchase id
+  → the receipts sold near it, each one's own until one carries our SKU or the listing's slug); Poshmark's order page
+  `/order/sales/<id>` (`orders.read_poshmark_sale`, `poshmark_sale_status`); eBay is thrift-api's. **When**
+  (`salestatus.due`): after each sweep of the site (worked or not, kv `sale_reads_asked`), at 8:30 PM and 8:50 PM, every
+  2 h from 2:00 PM for a ship-by today / tomorrow, `thrift orders --read-sales` (every open sale, next idle turns);
+  one sale at a time (`PER_TURN` 2, `PACE` 4 s), on idle turns, the sweeps' lock, never in the quiet hours / with PAUSE
+  / the lid closed / a sign-in page; a failed read again 10 min later, twice a run. Sent as `POST /orders
+  {"per_sale": true}` entries tied by `sale_id`, with `via` (transaction | chat | order page) and `read_at`; thrift-api's
+  open list `GET /sales?state=unsettled` (an older API: `open`). **Never silent** (`orders.failing`): from the second
+  failure in a row ONE private line a New York day while it lasts — "⚠️ Vinted's sold orders haven't been read since
+  Sun Nov 22, 2:00 PM — 2 tries in a row failed (last: …). Each open Vinted sale is read from its own page meanwhile."
+  (kv `orders_fails`, `orders_failing_since`, `orders_warned`); the heartbeat's `orders_reads` (`salestatus.beat`) for
+  thrift-api's watchdog. `thrift orders --table [--send]`: every open sale — site, title, sold, ship-by, status, read
+  how, when — to the private chat. Records keep a link's query KEYS only (`T.keysShape`; live 2026-11-29 Depop's sold
+  list links `/messages/create/?userId=<the buyer>`).
 - **The Mac's link** (`THRIFT_API_URL`, `THRIFT_API_KEY` in .env; missing → all of this off, one private line a day):
   SQLite triggers mark changed items / listings / price_changes / shares (`api_dirty`), pushed to `/sync` each minute in
   order (kv `api_dirty_seeded`); other calls wait in `api_outbox`; the heartbeat every 15 min and on wake carries
@@ -1729,7 +1764,8 @@ backfill waits for its plan (`--not-before`).**
   `recategorize <item> "<path>" --dry-run|--now` · `titles --review [--send] | --apply` · `brand-fix <item> …` ·
   `cover-fix <item> …` · `relist-cycle --plan [--send] | --status | --practice <site> | --resume` (WO71) · `price-drop --list | --skip | --dry-run | --now <item>` · `login --site poshmark|vinted|depop`.
 - Sales: `sales [--open|--unmatched|--all] | sales match <sale> <item> | delist --run | --verify … | --practice … | --item
-  <item> --marketplace poshmark | relist <item> | orders --sweep | --probe | sync --push [--all] | api ping | cleanup`.
+  <item> --marketplace poshmark | relist <item> | orders --sweep | --probe | --read-sales | --table [--send] (WO72) | sync --push [--all] | api ping |
+  cleanup`.
 - WO57: `ebay status | price [bases…] [--items N] | plan <item> | validate <item> | first <item> [--yes] | backfill
   [--since D] [--dry-run | --status] | record | spike <item>` (the section "eBay — the fourth site").
 - WO54: `cards --backfill [--dry-run]` (the ✅ cards never sent, oldest first; refused in the quiet hours) · `quiet

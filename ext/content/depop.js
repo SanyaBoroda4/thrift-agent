@@ -44,6 +44,9 @@
   // /sellinghub/sold-items/<id>/ —, status "delivered_pending_feedback", sold_timestamp, items_amount, line_items[{
   // product_id}], parcels[{parcel_status "DELIVERED", shipped_at}], buyer, shipping_address, …}]}): the order's id,
   // its two status words, when it sold and shipped, the price, the product — never the buyer or the address.
+  // the receipts list's raw entries (WO72's sale read picks one by its own receipt)
+  const receiptsRaw = (data) => (Array.isArray(data) ? data : [data?.objects, data?.receipts, data?.data, data?.items]
+    .find((x) => Array.isArray(x)) || []).filter((r) => r && typeof r === "object" && (r.purchase_id || r.id));
   const receiptsOf = (data) => {
     const list = Array.isArray(data) ? data : [data?.objects, data?.receipts, data?.data, data?.items]
       .find((x) => Array.isArray(x)) || [];
@@ -1439,6 +1442,63 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
       await T.until(() => soldRows().length > 0 || null, 15000);
       await T.quiet(800, 5000);
       return { source: "page", orders: soldRows(), note };
+    },
+
+    // WO72: ONE sale's status from its receipt — the data its sold-item page draws (live 2026-11-29: that page calls
+    // webapi.depop.com/presentation/api/v1/receipts/<purchase id>/ with its sign-in token: status, lines[sku, slug],
+    // shipping_details.parcels[state, shipment_timestamp]), read only, with the token, without cookies. A sale with
+    // no purchase id (the photo check found it sold): the receipts sold near it (the list, newest first), each one's
+    // own receipt until one carries our SKU or the listing's slug (6 at most). Only the status words, their times, the
+    // purchase id and how it was matched leave the page — never the buyer, the address or the tracking number.
+    async saleStatus(job) {
+      const sale = job.sale || {};
+      const token = (document.cookie.match(/(?:^|;\s*)access_token=([^;]+)/) || [])[1];
+      if (!token) throw new Error("no sign-in token on the page");
+      const get = async (url) => {
+        const r = await fetch(url, { credentials: "omit", headers: { Accept: "application/json",
+                                                                       Authorization: `Bearer ${decodeURIComponent(token)}` } });
+        if (!r.ok) return { http: r.status };
+        try { return { http: r.status, data: await r.json() }; } catch (e) { return { http: r.status }; }
+      };
+      const one = String(T.selectors.depop.receipt?.json || "https://webapi.depop.com/presentation/api/v1/receipts/{id}/");
+      const linesOf = (d) => [].concat(d?.lines || [], d?.line_items || [], d?.items || []).filter((l) => l && typeof l === "object");
+      const ours = (d) => linesOf(d).some((l) => (sale.item_id && String(l.sku || "").split("-r")[0] === sale.item_id)
+        || (sale.slug && String(l.slug || "") === sale.slug));
+      let receipt = null;
+      let how = null;
+      let read = 0;
+      if (/^\d{6,}$/.test(String(sale.order_id || ""))) {
+        const got = await get(one.replace("{id}", sale.order_id));
+        if (!got.data) return { found: false, order_id: String(sale.order_id), error: `its receipt answered ${got.http}` };
+        receipt = got.data;
+        how = "purchase id";
+        read = 1;
+      } else {
+        const list = await get(String(T.selectors.depop.orders?.json
+          || "https://webapi.depop.com/presentation/api/v1/receipts/?role=seller&limit=24"));
+        if (!list.data) return { found: false, error: `the receipts list answered ${list.http}` };
+        const sold = Date.parse(sale.sold_at || "");
+        const near = (receiptsRaw(list.data)).filter((r) => {
+          const t = Date.parse(r.sold_timestamp || "");
+          return Number.isNaN(sold) || Number.isNaN(t) || (t >= sold - 4 * 86400000 && t <= sold + 86400000);
+        });
+        for (const r of near.slice(0, 6)) {
+          const got = await get(one.replace("{id}", String(r.purchase_id || r.id)));
+          read++;
+          if (got.data && ours(got.data)) { receipt = got.data; how = sale.item_id ? "our SKU" : "the listing's slug"; break; }
+        }
+        if (!receipt) return { found: false, note: `${read} receipt(s) near the sale read: none carries our SKU or slug` };
+      }
+      const parcels = [].concat(receipt.shipping_details?.parcels || [], receipt.parcels || []);
+      const parcel = parcels[0] || {};
+      const words = [receipt.status, receipt.receiptStatus, parcel.state, parcel.parcel_status, parcel.parcelStatus]
+        .filter((x) => typeof x === "string" && x);
+      const delivered = parcel.delivery_timestamp || parcel.delivered_at || null;
+      return { found: true, order_id: String(receipt.purchase_id || receipt.purchaseId || sale.order_id || ""),
+               via: "order page", matched: how, ours: ours(receipt), receipts_read: read,
+               status_text: [...new Set(words)].join(" / ").slice(0, 120) || null,
+               shipped_at: parcel.shipment_timestamp || parcel.shipped_at || parcel.shipmentTimestamp || null,
+               delivered_at: delivered };
     },
 
     async find(job, st) {

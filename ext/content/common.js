@@ -764,7 +764,10 @@
     + "accepted rate rated rating left day days hour hours minute minutes ago today tomorrow yesterday overdue late "
     + "buyer seller mark marked as expected estimated date due jan feb mar apr may jun jul aug sep sept oct nov dec "
     + "january february march april june july august september october november december mon tue wed thu fri sat "
-    + "sun am pm est edt").split(" "));
+    + "sun am pm est edt "
+    // WO72: the words of a sale's own status (Vinted's transaction titles, Depop's receipt states)
+    + "successful successfully dispatched carrier courier handed collected prepare preparing wait until within must "
+    + "now will please already money transferred balance wallet reserved finished done").split(" "));
   T.statusTexts = (texts, limit = 40) => {
     const out = [];
     for (const raw of texts) {
@@ -799,6 +802,19 @@
       return "<bad url>";
     }
   };
+  T.pathShape = pathShape;
+  // WO72: an address as a note may name it — host and path (long numbers masked), the query's KEYS only (a value can
+  // be a person's id: live 2026-11-29 Depop's sold list links "/messages/create/?userId=<the buyer>")
+  T.keysShape = (url) => {
+    try {
+      const u = new URL(url, location.href);
+      const q = [...u.searchParams.keys()].join("&");
+      return `${u.hostname}${u.pathname.replace(/\d{6,}/g, "<n>").replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, "<id>")}`
+        + (q ? `?${q}` : "");
+    } catch (e) {
+      return "<bad url>";
+    }
+  };
   // Two titles with most of their words in common (case and punctuation aside): a row shows ours, maybe cut.
   T.sameWords = (a, b, share = 0.6) => {
     const words = (x) => new Set(String(x || "").toLowerCase().match(/[a-z0-9]+/g) || []);
@@ -811,6 +827,15 @@
   // data-testid names and the shapes of its links. Nothing else.
   T.orders = async (job) => {
     await T.until(() => document.readyState === "complete" || null, 15000);
+    if (job.sale) {                      // WO72: ONE sale's own status (vinted.js / depop.js `saleStatus`), read only —
+      try {                              // its status words and their dates, nothing of the buyer
+        const found = await T.sites[job.site].saleStatus(job);
+        return T.emit({ event: "result", job_id: job.job_id, sale: found });
+      } catch (e) {
+        return T.emit({ event: "error", job_id: job.job_id, stage: "sale", page: "unknown",
+                        message: String(e && e.message ? e.message : e).slice(0, 300) });
+      }
+    }
     if (job.sweep) {                     // WO38 §2: the site's own reader (vinted.js / depop.js `orders`), our fields only
       try {
         const found = await T.sites[job.site].orders(job);
@@ -860,7 +885,7 @@
     const testids = [...new Set(T.$$("[data-testid]").map((n) => n.getAttribute("data-testid")))].slice(0, 300);
     const links = {};
     for (const a of T.$$("a[href]")) {
-      const shape = pathShape(a.href).replace(/^[^/]*/, "");
+      const shape = T.keysShape(a.href).replace(/^[^/]*/, "");
       links[shape] = (links[shape] || 0) + 1;
     }
     // Probe 2: the addresses the job names (the site's own JSON of the orders), each read once with GET — on this
@@ -905,7 +930,7 @@
       const texts = [...row.querySelectorAll("*")].filter((n) => !n.childElementCount).map((n) => (n.textContent || "").trim())
         .filter(Boolean);
       const hrefs = [...new Set([row, ...row.querySelectorAll("a[href]")].filter((a) => a.href)
-        .map((a) => pathShape(a.href).replace(/^[^/]*/, "")))];
+        .map((a) => T.keysShape(a.href).replace(/^[^/]*/, "")))];
       // the row's title only when it is one of ours (job.known): any other text could be a person's name
       const title = texts.find((x) => x.length <= 120 && (job.known || []).some((k) => T.sameWords(x, k))) || "";
       rows.push({ hrefs, status_texts: T.statusTexts(texts), title: title ? T.mask(title) : "<other>",

@@ -50,7 +50,10 @@ ORDER_VOCAB = frozenset((
     "status tracking track way dropped off picked up confirm confirmed accept accepted rate rated rating left day days "
     "hour hours minute minutes ago today tomorrow yesterday overdue late buyer seller mark marked as expected "
     "estimated date due jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july "
-    "august september october november december mon tue wed thu fri sat sun am pm est edt").split())
+    "august september october november december mon tue wed thu fri sat sun am pm est edt "
+    # WO72: the words of a sale's own status (Vinted's transaction titles, Depop's receipt states)
+    "successful successfully dispatched carrier courier handed collected prepare preparing wait until within must now "
+    "will please already money transferred balance wallet reserved finished done").split())
 
 
 def words_of(key: str) -> list[str]:
@@ -369,11 +372,17 @@ DETAILS = 10                            # Poshmark: the open orders' own pages r
                                         # ones AND the ones Poshmark calls "Shipped": scanned, or only her label?)
 KV_SWEPT, KV_STOPPED, KV_FAILED = "orders_swept", "orders_stopped", "orders_failed"
 KV_OPEN = "orders_open"                 # WO66: {site: its last sweep's orders to ship or waiting for their scan}
+# WO72 (live 2026-11-22 → 29: Vinted's orders read failed for a week, said once): the failures in a row, since when,
+# the NY day the daily line was said, and what the last good read saw ({site: {order id: via}}, its sales' ids)
+KV_FAILS, KV_SINCE, KV_WARNED, KV_SEEN = "orders_fails", "orders_failing_since", "orders_warned", "orders_seen"
+WARN_AFTER = 2                          # failures in a row before the daily private line
 SWEEP_LOCK = threading.Lock()           # one site at a time: the Poshmark thread and the extension sites alike
 STOP_PAGES = ("login", "captcha", "block", "verify", "challenge")   # WO56: a "Just a moment" that stayed 2 minutes
 LABEL = {"poshmark": "Poshmark", "depop": "Depop", "vinted": "Vinted"}
 SEND = ("order_id", "status", "status_text", "title", "price", "sold_at", "listing_id", "listing_url", "sku",
-        "shipped_at", "delivered_at", "completed_at", "label_at")   # what leaves the Mac for the API: never a buyer field
+        "shipped_at", "delivered_at", "completed_at", "label_at",
+        "sale_id", "via", "read_at")    # WO72: the sale an untied row is (by its title), how and when it was read
+#                                         — what leaves the Mac for the API: never a buyer field
 
 # What each site's status words mean (WO38 §1): Poshmark's display_status (and its unit status), Depop's list words,
 # Vinted's sentences — anything else is unknown: those orders are left as they are, and the words told once.
@@ -480,7 +489,7 @@ async def sweep(s: Settings, db, site: str, read, now: datetime | None = None) -
     words and the orders sent to the API (POST /orders; kept in the outbox when it doesn't answer). A login / CAPTCHA
     page stops this site's sweep for the day with ONE private line; a failure is tried again after RETRY. Returns
     {"site", "status": swept | stopped | failed | busy | yielded, …}."""
-    from thrift_agent import notify, sales
+    from thrift_agent import sales, salestatus
     if not SWEEP_LOCK.acquire(blocking=False):
         return {"site": site, "status": "busy"}
     t0 = time.monotonic()
@@ -493,16 +502,21 @@ async def sweep(s: Settings, db, site: str, read, now: datetime | None = None) -
         except Yielded:
             return {"site": site, "status": "yielded"}
         except Exception as e:  # noqa: BLE001 — tried again after RETRY; never the poster's end
+            error = f"{type(e).__name__}: {e}"[:300]
             _put(db, KV_FAILED, site, _iso(now))
-            db.log(None, "orders_failed", {"site": site, "error": f"{type(e).__name__}: {e}"[:300]})
+            failing(db, site, error, now)                                            # WO72: counted, said daily
+            db.log(None, "orders_failed", {"site": site, "error": error})
             from thrift_agent import jobs
-            jobs.failed(db, f"order_sweep:{site}", f"{type(e).__name__}: {e}")      # WO52 §4
-            return {"site": site, "status": "failed", "error": f"{type(e).__name__}: {e}"[:300]}
+            jobs.failed(db, f"order_sweep:{site}", error)                            # WO52 §4
+            salestatus.ask(db, site, now)                                            # WO72: each sale's own page
+            return {"site": site, "status": "failed", "error": error}
         moment = now or datetime.now(timezone.utc)
+        if any(not (raw.get("order_id") or raw.get("sale_id")) for raw in found):
+            tie_by_title(db, site, found)                     # WO72: a row drawn without its order id (Vinted's list)
         orders, unknown = [], []
         for raw in found:
             order = {k: raw.get(k) for k in SEND}
-            if not order["order_id"]:
+            if not (order["order_id"] or order["sale_id"]):
                 continue
             sold = _when(order["sold_at"])
             if sold is not None and moment - sold > RECENT:
@@ -511,15 +525,18 @@ async def sweep(s: Settings, db, site: str, read, now: datetime | None = None) -
                 if order["status_text"]:
                     unknown.append(order["status_text"])
                 continue
+            order["via"] = order["via"] or "orders"
+            order["read_at"] = order["read_at"] or _iso(moment)
             orders.append(order)
         for text in sorted(set(unknown)):
-            notify.say(f"🔎 {LABEL[site]} shows an order status I don't know: “{mask(text)[:80]}” — those orders are "
-                       "left as they are.")
+            unknown_status(db, site, text)
         sent = sales.call(db, "/orders", {"marketplace": site, "swept_at": _iso(moment), "orders": orders})
         _put(db, KV_SWEPT, site, _iso(moment))
         still = sum(1 for o in orders if o["status"] in OPEN)
         _put(db, KV_OPEN, site, str(still) if still else None)                       # WO66: the 8:50 PM look
         _put(db, KV_FAILED, site, None)
+        working(db, site, orders)                                                    # WO72: what it saw
+        salestatus.ask(db, site, moment)
         counts: dict[str, int] = {}
         for order in orders:
             counts[order["status"]] = counts.get(order["status"], 0) + 1
@@ -531,6 +548,87 @@ async def sweep(s: Settings, db, site: str, read, now: datetime | None = None) -
         return {"site": site, "status": "swept", "orders": len(orders), "statuses": counts, "sent": sent}
     finally:
         SWEEP_LOCK.release()
+
+
+def unknown_status(db, site: str, text: str) -> None:
+    """A status in words we don't know: ONE private line per wording (notify never says a text twice); those orders /
+    sales are left as they are."""
+    from thrift_agent import notify
+    notify.say(f"🔎 {LABEL[site]} shows an order status I don't know: “{mask(text)[:80]}” — those orders are left as "
+               "they are.")
+
+
+def read_state(db, site: str) -> dict:
+    """WO72: the site's sold-orders read as the per-sale reads judge it — its last success, its last failure, the
+    failures in a row and since when, the day the daily line was said, and what the last good read saw."""
+    seen = _kv(db, KV_SEEN).get(site) or {}
+    fails = _kv(db, KV_FAILS).get(site)
+    return {"ok_at": _when(_kv(db, KV_SWEPT).get(site)), "failed_at": _when(_kv(db, KV_FAILED).get(site)),
+            "fails": int(fails) if str(fails or "").isdigit() else 0,
+            "since": _when(_kv(db, KV_SINCE).get(site)), "warned_on": _kv(db, KV_WARNED).get(site),
+            "seen": seen.get("orders") or {}, "seen_sales": set(seen.get("sales") or [])}
+
+
+def working(db, site: str, orders: list[dict]) -> None:
+    """A good read: the failures forgotten (a new run of them starts the daily line over) and what it saw kept."""
+    _put(db, KV_FAILS, site, None)
+    _put(db, KV_SINCE, site, None)
+    _put(db, KV_WARNED, site, None)
+    _put(db, KV_SEEN, site, {
+        "orders": {str(o["order_id"]): o.get("via") or "orders" for o in orders if o.get("order_id")},
+        "sales": sorted({o["sale_id"] for o in orders if o.get("sale_id")})})
+
+
+def failing(db, site: str, error: str, now: datetime | None = None, tz: str = "America/New_York") -> bool:
+    """WO72 §2 (the owner, 2026-11-29 — live, Vinted's read failed for a week and was said once): a failure counted;
+    from the second in a row ONE private line a New York day while it lasts — the site, since when, the last error,
+    and that each open sale is read from its own page meanwhile. True when it was said now."""
+    from thrift_agent import notify
+    now = now or datetime.now(timezone.utc)
+    fails = read_state(db, site)["fails"] + 1
+    _put(db, KV_FAILS, site, str(fails))
+    if read_state(db, site)["since"] is None:
+        _put(db, KV_SINCE, site, _iso(now))
+    st = read_state(db, site)
+    today = now.astimezone(ZoneInfo(tz)).date().isoformat()
+    if fails < WARN_AFTER or st["warned_on"] == today:
+        return False
+    _put(db, KV_WARNED, site, today)
+    since = st["ok_at"] or st["since"]
+    words = f"since {_said_time(since, tz)}" if since else "yet"
+    notify.say(f"⚠️ {LABEL[site]}'s sold orders haven't been read {words} — {fails} tries in a row failed (last: "
+               f"{mask(error)[:120]}). Each open {LABEL[site]} sale is read from its own page meanwhile.")
+    db.log(None, "orders_warned", {"site": site, "fails": fails, "since": _iso(since) if since else None})
+    return True
+
+
+def _said_time(moment: datetime, tz: str = "America/New_York") -> str:
+    local = moment.astimezone(ZoneInfo(tz))
+    return f"{local:%a} {local:%b} {local.day}, {local.hour % 12 or 12}:{local:%M} {local:%p}"
+
+
+def tie_by_title(db, site: str, found: list[dict]) -> int:
+    """WO72: rows drawn without their order id (Vinted's "My orders" list since its JSON went away) — each tied to the
+    ONE open sale of this site with that title (most of its words; never two candidates, never a guess), with that
+    sale's own order id. The rest stay untied (left out). Returns how many were tied."""
+    from thrift_agent import salestatus
+    rows = [r for r in found if not (r.get("order_id") or r.get("sale_id"))]
+    if not rows:
+        return 0
+    open_ = salestatus.open_sales(db, site) or []
+    tied = 0
+    for row in rows:
+        title = str(row.get("title") or "")
+        hits = [x for x in open_ if title and (same_words(title, x.get("title") or "", 0.8)
+                                               or same_words(title, x.get("title_seen") or "", 0.8))]
+        rivals = [r for r in rows if r is not row and same_words(str(r.get("title") or ""), title, 0.8)]
+        if len(hits) == 1 and not rivals:
+            row["sale_id"] = hits[0]["id"]
+            row["order_id"] = row.get("order_id") or hits[0].get("order_id")
+            tied += 1
+    if tied or rows:
+        db.log(None, "orders_tied_by_title", {"site": site, "rows": len(rows), "tied": tied})
+    return tied
 
 
 def stop_today(db, site: str, page: str, tz: str = "America/New_York") -> None:
@@ -679,6 +777,7 @@ async def read_poshmark(ctx, yield_to=None, timeout: float = 25.0) -> list[dict]
             else:
                 order["status"] = furthest(order["status"], unit)
             order.update({k: v for k, v in detail.items() if v})
+            order["via"] = "order page"                   # WO72: its own page read — the second way already
         return orders
     finally:
         await page.close()
@@ -706,6 +805,129 @@ async def read_extension(poster, site: str, timeout: float = 120.0) -> list[dict
             order["sold_at"] = ago(row["sold_ago"])
         order["status"] = status_of(site, order["status_text"])
         out.append(order)
+    return out
+
+
+# ---- WO72: ONE sale's own page (salestatus.py — the second way)
+
+POSHMARK_ORDER_ID = re.compile(r"[0-9a-f]{24}")
+POSHMARK_ORDER_KEYS = ("display_status", "status", "order_status", "state")
+
+
+def poshmark_sale_status(order: dict) -> dict:
+    """An order page's `$_order_details.order` as one sale's status: the unit's status and times (poshmark_detail),
+    the order's own status words; a sold unit not yet sent is to ship; cancelled / returned words win."""
+    detail = poshmark_detail(order)
+    units = order.get("inventory_units") or [{}]
+    unit = units[0] if isinstance(units[0], dict) else {}
+    words = [str(order.get(k) or "") for k in POSHMARK_ORDER_KEYS if isinstance(order.get(k), str) and order.get(k)]
+    raw_unit = str(unit.get("status") or "").lower()
+    texts = [w for w in (*words, raw_unit, str(unit.get("shipment_status") or "")) if w]
+    status = detail.pop("unit_status")
+    if status is None and raw_unit in ("sold", "booked", "pending", "pending_shipment", "awaiting_shipment"):
+        status = "to_ship"
+    for word in (*words, raw_unit):
+        w = word.strip().lower()
+        if re.search(r"\bcancel", w):
+            status = "cancelled"
+        elif re.search(r"\breturn", w) and status != "cancelled":
+            status = "returned"
+        elif POSHMARK_STATUS.get(w) and status is None:
+            status = POSHMARK_STATUS[w]
+    return {"status": status, "status_text": mask(" / ".join(dict.fromkeys(texts)))[:120] or None,
+            "via": "order page", **{k: v for k, v in detail.items() if v and k != "listing_id"}}
+
+
+async def read_poshmark_sale(ctx, sale: dict, timeout: float = 25.0) -> dict:
+    """ONE Poshmark sale's order page (`/order/sales/<id>`, the id its sale email named), in a NEW page of its own
+    browser, read only: its state JSON — the unit's status, its times, our SKU — and nothing of the buyer. A login page
+    → Stopped. No order id → nothing read (the sale's line says so)."""
+    oid = str(sale.get("order_id") or "")
+    if not POSHMARK_ORDER_ID.fullmatch(oid):
+        return {"found": False, "note": "no Poshmark order id for this sale", "via": "order page"}
+    page = await ctx.new_page()
+    try:
+        await page.goto(f"https://poshmark.com/order/sales/{oid}", wait_until="domcontentloaded",
+                        timeout=int(timeout * 1000))
+        if re.search(r"/(login|signup)\b", page.url):
+            raise Stopped("login")
+        try:
+            state = parse_state(await page.content())
+        except ValueError:
+            return {"found": False, "error": "the order page carried no state", "via": "order page"}
+        if state.get("showCaptcha") is True or state.get("showOneTimeLoginCaptcha") is True:
+            raise Stopped("captcha")
+        order = (state.get("$_order_details") or {}).get("order") or {}
+        if not isinstance(order, dict) or not order:
+            return {"found": False, "error": "no order on its page", "via": "order page"}
+        return {"order_id": oid, "found": True, **poshmark_sale_status(order)}
+    finally:
+        await page.close()
+
+
+def depop_slug(sale: dict) -> str | None:
+    """The sale's Depop listing slug, from its listing id or address (what its receipt's line names)."""
+    for value in (sale.get("listing_id"), sale.get("listing_url")):
+        m = re.search(r"(?:/products/)?([a-z0-9]+(?:-[a-z0-9]+){2,})/?$", str(value or ""))
+        if m:
+            return m[1]
+    return None
+
+
+def sale_job(site: str, sale: dict, avoid_unread: bool = False) -> dict:
+    """What the page needs to find ONE sale (ids and the sale time only — never a title or a name)."""
+    job = {"id": sale.get("id"), "order_id": str(sale.get("order_id") or "") or None, "item_id": sale.get("item_id"),
+           "sold_at": sale.get("sold_at")}
+    if site == "depop":
+        job["slug"] = depop_slug(sale)
+    if site == "vinted":
+        m = re.search(r"/items/(\d+)", str(sale.get("listing_url") or ""))
+        job["listing_id"] = m[1] if m else (str(sale.get("listing_id") or "") if str(sale.get("listing_id") or "")
+                                            .isdigit() else None)
+        job["avoid_unread"] = avoid_unread
+    return job
+
+
+def sale_page(site: str, sale: dict) -> str:
+    """The page the extension opens for ONE sale's read: Depop's sold-item page (its own receipt), else the site's
+    sold orders (same site: the page's own cookies / token for its JSON)."""
+    oid = str(sale.get("order_id") or "")
+    if site == "depop" and oid.isdigit():
+        return f"https://www.depop.com/sellinghub/sold-items/{oid}/"
+    return URLS[site]
+
+
+async def read_extension_sale(poster, site: str, sale: dict, db=None, timeout: float = 90.0) -> dict:
+    """ONE Depop / Vinted sale's own data by the extension's "orders" job (`sale`: vinted.js / depop.js
+    `saleStatus`), read only — its status words and their dates (see salestatus.py). A login / CAPTCHA page →
+    Stopped."""
+    from thrift_agent import salestatus
+    avoid = db is not None and salestatus.marks_read(db)
+    ev = await poster._job("orders", {"orders_url": sale_page(site, sale),
+                                      "sale": sale_job(site, sale, avoid_unread=avoid)}, timeout)
+    if ev.get("event") == "error":
+        if ev.get("page") in STOP_PAGES:
+            raise Stopped(ev["page"])
+        return {"error": f"{ev.get('stage') or 'sale'}: {ev.get('message')}"[:300]}
+    got = ev.get("sale") if isinstance(ev.get("sale"), dict) else {}
+    text = (got.get("status_text") or "")[:120] or None
+    status = status_of(site, text)
+    out = {"status": status, "status_text": text, "via": got.get("via") or ("transaction" if site == "vinted"
+                                                                             else "order page"),
+           "order_id": str(got.get("order_id") or "") or None, "found": got.get("found", True),
+           "unread": got.get("unread"), "maybe": got.get("maybe"), "unread_kept": got.get("unread_kept"),
+           "error": got.get("error"), "note": got.get("note")}
+    moved = got.get("shipment_updated_at") or got.get("updated_at")
+    if got.get("shipped_at"):
+        out["shipped_at"] = got["shipped_at"]
+    elif status == "shipped" and moved:
+        out["shipped_at"] = moved
+    if got.get("delivered_at"):
+        out["delivered_at"] = got["delivered_at"]
+    elif status == "delivered" and moved:
+        out["delivered_at"] = moved
+    if status == "completed" and (got.get("updated_at") or moved):
+        out["completed_at"] = got.get("updated_at") or moved
     return out
 
 
@@ -783,7 +1005,7 @@ def _kv(db, key: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _put(db, key: str, site: str, value: str | None) -> None:
+def _put(db, key: str, site: str, value: object) -> None:
     data = _kv(db, key)
     if value is None:
         data.pop(site, None)

@@ -29,16 +29,28 @@ def said(monkeypatch):
 
 # ---------------------------------------------------------------- §4: jobs
 
-def test_the_order_sweep_failing_for_12_hours_says_one_line(db, said):
+def test_a_job_failing_for_12_hours_says_one_line(db, said):
     """Live: Poshmark's sweep failed every 30 min from Oct 28 to Nov 1 and nobody heard."""
-    jobs.ok(db, "order_sweep:poshmark", at=T0)
+    jobs.ok(db, "photo_check:vinted", at=T0)
     for h in range(1, 30):
-        jobs.failed(db, "order_sweep:poshmark", "TargetClosedError: browser has been closed", at=T0 + timedelta(hours=h))
+        jobs.failed(db, "photo_check:vinted", "TargetClosedError: browser has been closed", at=T0 + timedelta(hours=h))
         jobs.check(db, at=T0 + timedelta(hours=h))
     assert len(said) == 1
-    assert said[0].startswith("⚠️ Poshmark's order sweep hasn't worked for 12 h — last error: TargetClosedError")
-    jobs.ok(db, "order_sweep:poshmark", at=T0 + timedelta(hours=31))
-    assert said[-1] == "✅ Poshmark's order sweep works again."
+    assert said[0].startswith("⚠️ Vinted's listing photo check hasn't worked for 12 h — last error: TargetClosedError")
+    jobs.ok(db, "photo_check:vinted", at=T0 + timedelta(hours=31))
+    assert said[-1] == "✅ Vinted's listing photo check works again."
+
+
+def test_the_order_sweeps_have_their_own_daily_line_not_this_one(db, said):
+    """WO72 §2 (live 2026-11-22 → 29: Vinted's sweep failed a week, this line said it once): orders.failing says it every
+    day while it lasts; the job watch stays silent for them (one line, not two)."""
+    jobs.ok(db, "order_sweep:vinted", at=T0)
+    for h in range(1, 30):
+        jobs.failed(db, "order_sweep:vinted", "RuntimeError: orders: Vinted's sold orders answered 404",
+                    at=T0 + timedelta(hours=h))
+        assert jobs.check(db, at=T0 + timedelta(hours=h)) == []
+    assert said == []
+    assert any("order sweep" in line for line in jobs.lines(db, at=T0 + timedelta(hours=30)))   # doctor still shows it
 
 
 def test_a_daily_job_has_24_hours(db, said):

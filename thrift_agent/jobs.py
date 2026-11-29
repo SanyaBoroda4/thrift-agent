@@ -26,6 +26,9 @@ LABEL = {"order_sweep": "The order sweep", "photo_check": "The listing photo che
          "price_drops": "The price drops", "form_check": "The form check", "sync": "The sync to thrift-api",
          "cleanup": "The daily cleanup", "inbox": "The inbox look", "heartbeat": "The heartbeat to thrift-api"}
 SITE = {"poshmark": "Poshmark", "depop": "Depop", "vinted": "Vinted", "ebay": "eBay"}
+# WO72 §2 (live 2026-11-22 → 29: Vinted's order sweep failed a week, this line said it once): the order sweeps have
+# their own line, every day while they fail (orders.failing) and thrift-api's watchdog behind it — none here
+DAILY_ELSEWHERE = "order_sweep:"
 
 
 def _now() -> datetime:
@@ -112,7 +115,7 @@ def check(db: DB, at: datetime | None = None) -> list[str]:
     data = _all(db)
     said = []
     for job, j in stale(db, t):
-        if j.get("said"):
+        if j.get("said") or job.startswith(DAILY_ELSEWHERE):
             continue
         since = _when(j.get("ok")) or _when(j.get("first"))
         hours = int(_active_h(since, t)) if since else limit_h(job)

@@ -207,6 +207,162 @@
                .filter((k) => k !== undefined && k !== null && String(k).length > 2).map(String) };
   }
 
+  // ---- WO72: the sold orders and ONE sale's status, read only
+
+  const getJson = async (path) => {
+    const r = await fetch(new URL(path, location.origin).href, { credentials: "include",
+                                                                 headers: { Accept: "application/json" } });
+    if (!r.ok) return { http: r.status };
+    try { return { http: r.status, data: await r.json() }; } catch (e) { return { http: r.status, error: "not JSON" }; }
+  };
+
+  // The sold orders' JSON from one address, page by page (its own pagination, else until a short page), 5 pages at
+  // most (WO65): {orders} or {why: "<address shape> → <HTTP status>"}.
+  async function ordersJson(first) {
+    const orders = [];
+    const seen = new Set();
+    for (let page = 1; page <= 5; page++) {
+      const url = new URL(first, location.origin);
+      url.searchParams.set("page", String(page));
+      const got = await getJson(url.pathname + url.search);
+      if (!got.data) {
+        if (page === 1) return { why: `${T.keysShape(url.href)} → ${got.http}${got.error ? ` ${got.error}` : ""}` };
+        break;
+      }
+      const list = (got.data.my_orders || got.data.orders || []).filter((o) => o && (o.transaction_id || o.id));
+      if (page === 1 && !Array.isArray(got.data.my_orders) && !Array.isArray(got.data.orders)) {
+        return { why: `${T.keysShape(url.href)} → ${got.http} without an order list` };
+      }
+      for (const o of list) {
+        const id = String(o.transaction_id || o.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        orders.push({
+          order_id: id, title: String(o.title || "").slice(0, 200) || null,
+          price: o.price && o.price.amount != null ? String(o.price.amount) : null, sold_at: o.date || null,
+          status_text: String(o.status || "").slice(0, 120) || null,
+        });
+      }
+      const pg = got.data.pagination || {};
+      const per = Number(url.searchParams.get("per_page")) || 20;
+      if ((pg.total_pages && page >= Number(pg.total_pages)) || list.length < per) break;
+    }
+    return { orders };
+  }
+
+  // the page's resource timings (the requests it made), [] where the browser keeps none
+  const resourcesSeen = () => (typeof performance !== "undefined" && typeof performance.getEntriesByType === "function"
+    ? performance.getEntriesByType("resource") : []);
+
+  // The "My orders" list as the page draws it (live 2026-11-29: [data-testid=my-orders-list] / my-orders-item, its
+  // title my-orders-item--title, an infinite scroll, the first page drawn with the page — no JSON call for it): each
+  // row's title and its status words only (T.statusTexts — any other text in a row could be the buyer's name), a
+  // transaction id only when the row links one; scrolled to its end (10 times at most). The page's own JSON calls made
+  // while scrolling are named (shapes, the query's keys only).
+  async function ordersDrawn(conf) {
+    const rowSel = conf.row || "[data-testid='my-orders-item']";
+    const titleSel = conf.title || "[data-testid='my-orders-item--title']";
+    const listSel = conf.list || "[data-testid='my-orders-list']";
+    const moreSel = conf.more || "[data-testid='infinite-scroll']";
+    await T.until(() => T.$(listSel) || T.$$(rowSel).length > 0 || null, 15000);
+    await T.quiet(600, 4000);
+    const before = new Set(resourcesSeen().map((e) => e.name));
+    let turns = 0;
+    let complete = false;
+    for (; turns < 10; turns++) {
+      const count = T.$$(rowSel).length;
+      const end = T.$(moreSel) || T.$$(rowSel).pop();
+      if (!end || !count) { complete = true; break; }
+      if (end.scrollIntoView) end.scrollIntoView({ block: "end" });          // its infinite scroll draws more
+      const grew = await T.until(() => (T.$$(rowSel).length > count) || null, 3000);
+      if (!grew) { complete = true; break; }
+    }
+    const calls = [...new Set(resourcesSeen()
+      .filter((e) => ["fetch", "xmlhttprequest"].includes(e.initiatorType) && !before.has(e.name) && T.readable(e.name))
+      .map((e) => T.keysShape(e.name)))].slice(0, 6);
+    const rows = [];
+    const seen = new Set();
+    for (const row of T.$$(rowSel)) {
+      const title = (T.$(titleSel, row)?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200);
+      const leaves = [...row.querySelectorAll("*")].filter((n) => !n.childElementCount).map((n) => n.textContent);
+      const words = T.statusTexts(leaves, 120).filter((t) => t !== title);
+      const href = [row, ...row.querySelectorAll("a[href]")].map((a) => a.href || a.getAttribute?.("href") || "")
+        .find((h) => /\/transactions\/\d+/.test(h)) || "";
+      const tid = (href.match(/\/transactions\/(\d+)/) || [])[1] || null;
+      const key = tid || `${title}|${words.join(" · ")}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push({ order_id: tid, title: title || null, status_text: words.join(" · ").slice(0, 120) || null,
+                  price: null, sold_at: null });
+    }
+    return { rows, turns, complete, calls, list: !!T.$(listSel) };
+  }
+
+  // The inbox list's unread flags ({ok, flags: Map(conversation id → {unread, updated_at, photos}), error}) — the
+  // LIST, never a conversation: it marks nothing read. Its entries' text never leaves this function.
+  async function inboxFlags(pages = 3) {
+    const tpl = String(T.selectors.vinted.inbox?.url || "/api/v2/inbox?page={n}&per_page=50");
+    const flags = new Map();
+    for (let page = 1; page <= pages; page++) {
+      const got = await getJson(tpl.replace("{n}", String(page)));
+      if (!got.data) return { ok: false, flags, error: `HTTP ${got.http}` };
+      const list = got.data.conversations || got.data.inbox || [];
+      if (!Array.isArray(list)) return { ok: false, flags, error: "no conversation list in the answer" };
+      for (const c of list) {
+        if (!c || c.id == null) continue;
+        flags.set(String(c.id), { unread: c.unread === true, updated_at: c.updated_at ?? null,
+                                  photos: (c.item_photos || []).flatMap((p) => p ? [p.id, String(p.url || p.full_size_url || "")
+                                    .split("?")[0].split("/").pop()] : []).filter((k) => k != null && String(k).length > 2)
+                                    .map(String) });
+      }
+      const pg = got.data.pagination || {};
+      if ((pg.total_pages && page >= Number(pg.total_pages)) || list.length < 50) break;
+    }
+    return { ok: true, flags };
+  }
+
+  // ONE transaction's status, read only (selectors.json vinted.transaction.json): its status and its parcel's — the
+  // words, the codes, their times — and its conversation's id (compared with the inbox list here, never sent on).
+  async function transactionOf(tid) {
+    const tpl = String(T.selectors.vinted.transaction?.json || "/api/v2/transactions/{id}");
+    const got = await getJson(tpl.replace("{id}", encodeURIComponent(tid)));
+    if (!got.data) return { error: `Vinted's transaction answered ${got.http}${got.error ? ` (${got.error})` : ""}` };
+    const t = got.data.transaction && typeof got.data.transaction === "object" ? got.data.transaction : got.data;
+    const ship = t.shipment && typeof t.shipment === "object" ? t.shipment : {};
+    return { status: t.status ?? null, status_title: typeof t.status_title === "string" ? t.status_title : null,
+             updated_at: t.status_updated_at ?? null, shipment_status: ship.status ?? null,
+             shipment_title: typeof ship.status_title === "string" ? ship.status_title : null,
+             shipment_updated_at: ship.status_updated_at ?? null,
+             thread: t.user_msg_thread_id ?? t.conversation_id ?? null,
+             item_ids: [t.item_id, ...((t.order && t.order.item_ids) || [])].filter((x) => x != null).map(String) };
+  }
+
+  // A sale with no transaction id: the transaction its conversation names — the conversations about the listing (by
+  // its photos) newest first; one with an unread message is never opened ({unread: true}); a read one's JSON is read
+  // (its `transaction`), 6 at most. {tid} | {unread} | {note}.
+  async function conversationOf(sale, inbox) {
+    if (!inbox.ok) return { note: `the inbox couldn't be read (${inbox.error})` };
+    const tpl = String(T.selectors.vinted.conversation?.json || "/api/v2/conversations/{id}");
+    const since = Date.parse(sale.sold_at || "") - 4 * 86400000;
+    const recent = [...inbox.flags.entries()].filter(([, f]) => !(Date.parse(f.updated_at || "") < since));
+    let unreadSeen = false;
+    let opened = 0;
+    for (const [id, f] of recent) {
+      if (opened >= 6) break;
+      if (f.unread) { unreadSeen = true; continue; }        // never opened: it would show as read to her
+      opened++;
+      const got = await getJson(tpl.replace("{id}", encodeURIComponent(id)));
+      const c = got.data && (got.data.conversation || got.data);
+      const tx = c && c.transaction && typeof c.transaction === "object" ? c.transaction : null;
+      const items = [tx && tx.item_id, ...((c && c.item_ids) || []), ...(((c && c.items) || []).map((x) => x && x.id))]
+        .filter((x) => x != null).map(String);
+      if (tx && tx.id != null && sale.listing_id && items.includes(String(sale.listing_id))) return { tid: String(tx.id) };
+    }
+    // an unread one may be this sale's: never opened to find out
+    return unreadSeen ? { unread: true, maybe: true }
+      : { note: `${opened} read conversation(s) opened: none is this sale's` };
+  }
+
   // WO56 §0.3: ONE listing's own state from Vinted's item JSON — never from its absence in the wardrobe. The address
   // is ext/selectors.json's vinted.item_details (the architect's read of 2026-11-09: the Tory Burch loafers'
   // /api/v2/items/10356602078/details answered 404 "Content not found" while the wardrobe's 192 entries lacked it).
@@ -959,36 +1115,79 @@
 
     // WO38: the sold orders from Vinted's own JSON (same origin, the page's cookies), read only — each order's
     // transaction id, title, price, date and status sentence; nothing about the buyer leaves the page.
+    // WO72 (live 2026-11-22 → 29: that JSON answered 404 for a week): its addresses (selectors.json vinted.orders.json,
+    // one or a list) tried in order; none answering → the "My orders" list as the page draws it (ordersDrawn), with
+    // the JSON calls the page made while it was scrolled named in the note, so its new address can be recorded.
     async orders(job) {
-      // WO65: page by page (its own pagination, else until a short page), at most 5 pages — an order on a later page
-      // was never read
-      const first = String(T.selectors.vinted.orders?.json || "/api/v2/my_orders?type=sold&status=all&page=1&per_page=20");
-      const orders = [];
-      const seen = new Set();
-      for (let page = 1; page <= 5; page++) {
-        const url = new URL(first, location.origin);
-        url.searchParams.set("page", String(page));
-        const r = await fetch(url.href, { credentials: "include", headers: { Accept: "application/json" } });
-        if (!r.ok) {
-          if (page === 1) throw new Error(`Vinted's sold orders answered ${r.status}`);
-          break;
-        }
-        const data = await r.json();
-        const list = (data.my_orders || []).filter((o) => o && o.transaction_id);
-        for (const o of list) {
-          if (seen.has(String(o.transaction_id))) continue;
-          seen.add(String(o.transaction_id));
-          orders.push({
-            order_id: String(o.transaction_id), title: String(o.title || "").slice(0, 200) || null,
-            price: o.price && o.price.amount != null ? String(o.price.amount) : null, sold_at: o.date || null,
-            status_text: String(o.status || "").slice(0, 120) || null,
-          });
-        }
-        const pg = data.pagination || {};
-        const per = Number(url.searchParams.get("per_page")) || 20;
-        if ((pg.total_pages && page >= Number(pg.total_pages)) || list.length < per) break;
+      const conf = T.selectors.vinted.orders || {};
+      const addresses = [].concat(conf.json || "/api/v2/my_orders?type=sold&status=all&page=1&per_page=20")
+        .filter(Boolean);
+      const tried = [];
+      for (const first of addresses) {
+        const got = await ordersJson(String(first));
+        if (got.orders) return { source: "json", orders: got.orders, note: tried.length ? `JSON: ${tried.join("; ")}` : null };
+        tried.push(got.why);
       }
-      return { source: "json", orders };
+      const drawn = await ordersDrawn(conf);
+      if (!drawn.list && !drawn.rows.length) {
+        throw new Error(`Vinted's sold orders answered ${tried.join("; ")} — and the page shows no order list`);
+      }
+      const calls = drawn.calls.length ? ` · its own calls while scrolled: ${drawn.calls.join(", ")}` : "";
+      return { source: "page", orders: drawn.rows,
+               note: `JSON ${tried.join("; ")} · the page's list: ${drawn.rows.length} orders in ${drawn.turns} scrolls`
+                 + `${drawn.complete ? "" : " (not to its end)"}${calls}`.slice(0, 600) };
+    },
+
+    // WO72: ONE sale's status from Vinted's own data, read only — nothing pressed, sent, accepted, declined or marked.
+    // Its transaction (/api/v2/transactions/<id>: the id the sale email named, or the one its conversation names):
+    // its status words (Vinted's titles, kept only in order words: T.statusTexts) and their dates. A transaction is no
+    // conversation: no chat is opened. The inbox LIST (its unread flags — reading the list marks nothing) is read
+    // first; a sale whose own chat is unread is read again after, to prove the read marked nothing (`unread_kept`).
+    // Without a transaction id: the conversations about the listing — only ones with no unread message are opened
+    // (their JSON, for the transaction they name); an unread one is never opened (`unread`: the Mac says so to her).
+    async saleStatus(job) {
+      const sale = job.sale || {};
+      const inbox = await inboxFlags(3);
+      let tid = /^\d{5,}$/.test(String(sale.order_id || "")) ? String(sale.order_id) : null;
+      let via = "transaction";
+      let note = inbox.error ? `inbox: ${inbox.error}` : null;
+      if (!tid) {
+        const talk = await conversationOf(sale, inbox);
+        if (talk.unread) {
+          return { found: false, unread: true, maybe: !!talk.maybe, via: "chat",
+                   note: "a conversation with an unread message may be this sale's: not opened" };
+        }
+        if (!talk.tid) return { found: false, via: "chat", note: talk.note || "no conversation names this listing" };
+        tid = talk.tid;
+        via = "chat";
+      }
+      if (sale.avoid_unread) {
+        // a read once marked a message read (the Mac's flag, kv vinted_tx_marks_read): no transaction is read while an
+        // unread chat came after the sale (which one is the sale's only its transaction would tell) — or unknown
+        const since = Date.parse(sale.sold_at || "");
+        const risky = !inbox.ok || [...inbox.flags.values()].some((f) => f.unread
+          && !(Date.parse(f.updated_at || "") < since));
+        if (risky) {
+          return { found: false, unread: true, maybe: true, via,
+                   note: "an unread chat came after the sale: its transaction isn't read" };
+        }
+      }
+      const tx = await transactionOf(tid);
+      if (tx.error) return { found: false, order_id: tid, via, error: tx.error };
+      const thread = tx.thread != null ? String(tx.thread) : null;
+      const unread = thread && inbox.ok ? inbox.flags.get(thread)?.unread === true : null;
+      let kept = null;
+      if (unread) {
+        const after = await inboxFlags(3);
+        kept = after.ok ? after.flags.get(thread)?.unread === true : null;
+      }
+      const words = T.statusTexts([tx.status_title, tx.shipment_title].filter(Boolean), 120);
+      if (!words.length && (tx.status_title || tx.shipment_title)) note = `${note ? `${note} · ` : ""}its status words `
+        + "weren't order words: not kept";
+      return { found: true, order_id: tid, via, status_text: words.join(" / ").slice(0, 120) || null,
+               codes: [tx.status, tx.shipment_status].filter((x) => x != null).map(String),
+               updated_at: tx.updated_at, shipment_updated_at: tx.shipment_updated_at,
+               unread: unread === null ? null : unread, unread_kept: kept, thread_known: thread != null, note };
     },
 
     // WO52 follow-up (the owner, 2026-11-01): the conversations about one of our listings — Vinted's offers happen in

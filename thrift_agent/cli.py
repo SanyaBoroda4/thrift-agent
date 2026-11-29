@@ -408,7 +408,18 @@ def beat_info(db) -> dict:
             "sites": health.beat(db), "alarms": alarm.beat(db),            # WO53 §3: why a site is ✗, the 🚨 said
             "quiet": quiet.beat(db),                       # WO54 §3: thrift-api mirrors the owner's quiet hours
             "ebay": ebay, "questions": _questions(db),     # WO58: the day's questions, for the 9 PM line
+            "orders_reads": _orders_reads(db),             # WO72 §2: each site's orders read and its per-sale reads
             **_stall_facts(db)}                            # WO70: what thrift-api's stall nets read
+
+
+def _orders_reads(db) -> dict | None:
+    """WO72 §2: the heartbeat's `orders_reads` (thrift-api's daily watchdog line). Never raises."""
+    try:
+        from thrift_agent import salestatus
+        return salestatus.beat(db)
+    except Exception as e:  # noqa: BLE001 — the heartbeat goes without it
+        db.log(None, "error", f"orders_reads for the heartbeat: {type(e).__name__}: {e}"[:300])
+        return None
 
 
 def _stall_facts(db) -> dict:
@@ -1931,22 +1942,42 @@ def orders_cmd(probe: bool = typer.Option(False, "--probe", help="WO38 §1: each
                                                                  "scrubbed of buyer data"),
                sweep: bool = typer.Option(False, "--sweep", help="WO38 §2: each site's orders read now and sent to the "
                                                                  "API (the poster stopped)"),
-               marketplace: list[str] = typer.Option(None, "--marketplace", help="poshmark | depop | vinted (repeat)")
+               marketplace: list[str] = typer.Option(None, "--marketplace", help="poshmark | depop | vinted (repeat)"),
+               read_sales: bool = typer.Option(False, "--read-sales", help="WO72: every open sale's own page read by the "
+                                                                          "running poster at its next idle turns"),
+               table: bool = typer.Option(False, "--table", help="WO72: every open sale — its status, read how, when"),
+               send: bool = typer.Option(False, "--send", help="with --table: also to the private chat")
                ) -> None:
     """WO38: the sites' sold orders, READ ONLY — nothing on their pages is clicked. --probe, the diagnostic: each site's
     sold-orders page read (Depop and Vinted in the Thrift Chrome's "Orders" window, Poshmark in a page of its own), the
     JSON it loaded read again and scrubbed (no buyer names, addresses or tracking numbers), saved to
     <control>/orders_probe/<site>.json. The poster stopped; with Poshmark in the GUI session:
-    bash deploy/gui_once.sh orders --probe."""
-    from thrift_agent import orders
+    bash deploy/gui_once.sh orders --probe. WO72: --read-sales (the poster running: each open sale's own page —
+    Vinted's transaction, Depop's receipt, Poshmark's order page — one at a time on its idle turns); --table [--send]."""
+    from thrift_agent import orders, salestatus
     s = settings()
     if not s.is_prod:
         raise typer.BadParameter("the orders are read on the Mac only (machine_role: prod)")
-    if probe == sweep:
-        raise typer.BadParameter("--probe or --sweep")
     sites = list(marketplace or []) or ["poshmark", "depop", "vinted"]
     if bad := [m for m in sites if m not in orders.SITES]:
         raise typer.BadParameter(f"unknown marketplace {bad[0]}")
+    if read_sales or table:
+        db = _db()
+        if read_sales:
+            asked = salestatus.request_all(db, sites)
+            print(f"asked the running poster to read every open sale's own page on {', '.join(asked)} at its next idle "
+                  "turns (read only) — `thrift orders --table` shows what each read")
+        if table:
+            text = salestatus.table_text(salestatus.table(db))
+            print(escape(text))
+            if send:
+                from thrift_agent import quiet
+                if quiet.state(db=db, s=s) in ("quiet", "signin"):
+                    raise typer.BadParameter("not sent: the quiet hours (nothing goes to Telegram then)")
+                notify.say(text)
+        return
+    if probe == sweep:
+        raise typer.BadParameter("--probe or --sweep")
     if probe:
         for mp, r in asyncio.run(orders.probe(s, sites)).items():
             print(f"{mp}: {escape(orders.probe_line(r))}")

@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from thrift_agent import (alerts, catalogs, crosslist, daily, formcheck, health, humansteps, memory, notify, orders,
-                          photocheck, power, pricedrop, sales)
+                          photocheck, power, pricedrop, sales, salestatus)
 from thrift_agent.config import Settings
 from thrift_agent.db import DB, loads
 from thrift_agent.post import runner
@@ -614,7 +614,8 @@ async def _poshmark_worker(s, poster, dry, stage, halt, state, opener, takedowns
                 waiting = functools.partial(_posh_waiting, s, db, dry)
                 await _sweep(s, db, "poshmark",
                              lambda: orders.read_poshmark(browser.ctx, yield_to=waiting), gap if worked else None,
-                             lost=browser.lost)
+                             lost=browser.lost,
+                             sale_read=lambda sale: orders.read_poshmark_sale(browser.ctx, sale))   # WO72
                 await _rest(halt, gap - (time.monotonic() - started))
     finally:
         awake.hold(False)
@@ -942,7 +943,7 @@ async def _cross_worker(s, db, ps, mp, dry, stop, state, awake, takedowns) -> No
         if not stop.is_set() and hasattr(ps[mp], "_job"):
             # WO38: the sold orders read between listings (the extension's "orders" job, its own window)
             await _sweep(s, db, mp, functools.partial(orders.read_extension, ps[mp], mp), gap if worked else None,
-                         ps[mp])
+                         ps[mp], sale_read=functools.partial(orders.read_extension_sale, ps[mp], mp, db=db))  # WO72
         await _rest(stop, gap - (time.monotonic() - started))
 
 
@@ -1063,10 +1064,11 @@ async def _cross_turn(s, db, ps, mp, dry, state, awake, takedowns) -> bool:
 
 # ---------------------------------------------------------------- WO38: the sold orders, between listings
 
-async def _sweep(s, db, site: str, read, gap: float | None, poster=None, lost=None) -> None:
+async def _sweep(s, db, site: str, read, gap: float | None, poster=None, lost=None, sale_read=None) -> None:
     """The site's order sweep when due (orders.maybe_sweep: on an idle turn, or inside a pause after a listing that
     leaves room for it) — never the worker's end. `lost`: told when the sweep found the browser closed (WO51: live
-    2026-10-28 → 11-01, Poshmark's sweep failed every 30 minutes on a closed browser and nobody heard)."""
+    2026-10-28 → 11-01, Poshmark's sweep failed every 30 minutes on a closed browser and nobody heard). WO72: then the
+    site's per-sale reads (`sale_read(sale)`: one open sale's own page) on the same terms."""
     if quiet_hold(s, db):                            # WO54 §3: no order sweep starts in the quiet hours (from 8:20)
         return
     try:
@@ -1077,6 +1079,30 @@ async def _sweep(s, db, site: str, read, gap: float | None, poster=None, lost=No
         jobs.failed(db, f"order_sweep:{site}", f"{type(e).__name__}: {e}")          # WO52 §4
         if lost is not None and browser_closed(e):
             lost(f"{type(e).__name__}: {e}")
+    if sale_read is not None:
+        await _sale_reads(s, db, site, sale_read, gap, poster, lost)
+
+
+async def _sale_reads(s, db, site: str, sale_read, gap: float | None, poster=None, lost=None) -> None:
+    """WO72: the site's per-sale reads (salestatus.turn — one sale's own page at a time, paced): only on an idle turn
+    or inside a pause with room for it, never with PAUSE, the lid closed, a sign-in / CAPTCHA page on the site or its
+    extension away; one site's read at a time (the sweeps' lock). Never the worker's end."""
+    if not orders.enabled(s) or (gap is not None and gap < orders.BUDGET) or runner._paused(db) or power.lid_closed():
+        return
+    if crosslist.account_blocked(db, site) or (poster is not None and not getattr(poster, "available", lambda: True)()):
+        return
+    if not orders.SWEEP_LOCK.acquire(blocking=False):
+        return
+    try:
+        await salestatus.turn(s, db, site, sale_read)
+    except orders.Stopped as e:
+        orders.stop_today(db, site, e.page)
+    except Exception as e:  # noqa: BLE001 — logged; the next idle turn goes on with the run
+        db.log(None, "sale_reads_failed", {"site": site, "error": f"{type(e).__name__}: {e}"[:300]})
+        if lost is not None and browser_closed(e):
+            lost(f"{type(e).__name__}: {e}")
+    finally:
+        orders.SWEEP_LOCK.release()
 
 
 def _posh_waiting(s, db, dry) -> bool:
