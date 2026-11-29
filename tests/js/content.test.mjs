@@ -1750,6 +1750,23 @@ test("depop (WO72): no purchase id — the receipts sold near it, each one's own
   assert.ok(p.calls.every((c) => c.credentials === "omit"));
 });
 
+test("depop (WO72): no receipt near the sale — the note names the list's dates only", async () => {
+  const p = soldPage("depop");
+  p.d.cookie = "access_token=tok123";
+  const list = "https://webapi.depop.com/presentation/api/v1/receipts/?role=seller&limit=24";
+  p.answer[list] = { status: 200, body: { objects: [
+    { purchase_id: 481041624213, sold_timestamp: "2026-11-21T09:07:41Z", buyer: { username: "janedoe" } },
+    { purchase_id: 480013913120, sold_timestamp: "2026-11-08T12:06:35Z" }] } };
+  await run(p, { job_id: "depop-sale3", site: "depop", mode: "orders", orders_url: ORDERS_URL.depop,
+                 sale: { id: "s_4", order_id: null, item_id: "i_261109_b522ca", sold_at: "2026-11-27T06:13:55Z" } });
+  await until(() => p.events().some((e) => e.event === "result" || e.event === "error"));
+  const result = plain(p.events().find((e) => e.event === "result"));
+  assert.equal(result.sale.found, false);
+  assert.equal(result.sale.note, "the receipts list holds 2, sold 2026-11-08 … 2026-11-21; 0 near the sale read: none "
+    + "carries our SKU or slug");
+  assert.ok(!JSON.stringify(p.sent).includes("janedoe"));
+});
+
 // ---------------------------------------------------------------- WO41: a price drop on the listing's edit page
 
 // The edit pages as the stand-in forms with the listing's values in them: Depop's (its Save "Save changes"), Vinted's

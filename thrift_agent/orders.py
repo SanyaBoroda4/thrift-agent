@@ -847,12 +847,13 @@ async def read_poshmark_sale(ctx, sale: dict, timeout: float = 25.0) -> dict:
         return {"found": False, "note": "no Poshmark order id for this sale", "via": "order page"}
     page = await ctx.new_page()
     try:
-        await page.goto(f"https://poshmark.com/order/sales/{oid}", wait_until="domcontentloaded",
-                        timeout=int(timeout * 1000))
+        # as the sweep reads an order's page (read_poshmark): its HTML fetched from a Poshmark page — the page drawn in
+        # a tab has no state left in it (live 2026-11-29 9:34 AM: "the order page carried no state" for both sales)
+        await page.goto(URLS["poshmark"], wait_until="domcontentloaded", timeout=int(timeout * 1000))
         if re.search(r"/(login|signup)\b", page.url):
             raise Stopped("login")
         try:
-            state = parse_state(await page.content())
+            state = parse_state(await page.evaluate(FETCH_TEXT, f"/order/sales/{oid}"))
         except ValueError:
             return {"found": False, "error": "the order page carried no state", "via": "order page"}
         if state.get("showCaptcha") is True or state.get("showOneTimeLoginCaptcha") is True:

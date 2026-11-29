@@ -266,6 +266,46 @@ def test_poshmarks_order_page_as_one_sales_status():
         "cancelled"
 
 
+class PoshPage:
+    """Poshmark as the sale read sees it (live 2026-11-29 9:34 AM: an order page drawn in a tab carries no state): a
+    page of its own opened on the sold orders, the order's HTML fetched from it as the sweep does."""
+    def __init__(self, html):
+        self.html, self.url, self.fetched, self.closed = html, "", [], False
+
+    async def goto(self, url, **kw):
+        self.url = url
+
+    async def evaluate(self, js, arg=None):
+        self.fetched.append(arg)
+        return self.html
+
+    async def content(self):
+        return "<html><body>drawn: no state</body></html>"
+
+    async def close(self):
+        self.closed = True
+
+
+class PoshCtx:
+    def __init__(self, page):
+        self.page = page
+
+    async def new_page(self):
+        return self.page
+
+
+def test_poshmarks_sale_read_fetches_its_order_page_as_the_sweep_does():
+    order = {"inventory_units": [{"status": "shipped", "shipped_on": "2026-11-29T10:00:00-08:00"}],
+             "line_items": [{"sku": "i_261109_805a98"}], "buyer": {"username": "janedoe"}}
+    page = PoshPage("<script>window.__INITIAL_STATE__ = " + json.dumps({"$_order_details": {"order": order}})
+                    + ";</script>")
+    got = run(orders.read_poshmark_sale(PoshCtx(page), a_sale(marketplace="poshmark",
+                                                             order_id="6b0a5f057ec1842e2b8dc08e")))
+    assert page.url == "https://poshmark.com/order/sales" and page.fetched == ["/order/sales/6b0a5f057ec1842e2b8dc08e"]
+    assert got["status"] == "shipped" and got["found"] and got["order_id"] == "6b0a5f057ec1842e2b8dc08e"
+    assert got["shipped_at"] == "2026-11-29T10:00:00-08:00" and "janedoe" not in json.dumps(got) and page.closed
+
+
 def test_a_poshmark_sale_without_its_order_id_is_no_failure():
     got = run(orders.read_poshmark_sale(None, a_sale(marketplace="poshmark", order_id=None)))
     assert got == {"found": False, "note": "no Poshmark order id for this sale", "via": "order page"}

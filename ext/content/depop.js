@@ -1478,7 +1478,8 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
           || "https://webapi.depop.com/presentation/api/v1/receipts/?role=seller&limit=24"));
         if (!list.data) return { found: false, error: `the receipts list answered ${list.http}` };
         const sold = Date.parse(sale.sold_at || "");
-        const near = (receiptsRaw(list.data)).filter((r) => {
+        const all = receiptsRaw(list.data);
+        const near = all.filter((r) => {
           const t = Date.parse(r.sold_timestamp || "");
           return Number.isNaN(sold) || Number.isNaN(t) || (t >= sold - 4 * 86400000 && t <= sold + 86400000);
         });
@@ -1487,7 +1488,13 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
           read++;
           if (got.data && ours(got.data)) { receipt = got.data; how = sale.item_id ? "our SKU" : "the listing's slug"; break; }
         }
-        if (!receipt) return { found: false, note: `${read} receipt(s) near the sale read: none carries our SKU or slug` };
+        if (!receipt) {
+          // the list's own dates (only dates leave the page): a sale with no receipt near it isn't one Depop holds
+          const days = all.map((r) => String(r.sold_timestamp || "").slice(0, 10)).filter(Boolean).sort();
+          const span = days.length ? `, sold ${days[0]} … ${days[days.length - 1]}` : "";
+          return { found: false, note: `the receipts list holds ${all.length}${span}; ${read} near the sale read: `
+            + "none carries our SKU or slug" };
+        }
       }
       const parcels = [].concat(receipt.shipping_details?.parcels || [], receipt.parcels || []);
       const parcel = parcels[0] || {};
