@@ -1,0 +1,569 @@
+"""WO73 — her own Poshmark listings, made before the agent, go up on Depop, Vinted and eBay and are the agent's from
+then on (thrift_agent/imports.py). Everything here runs on stand-ins: Poshmark's public pages are made-up HTML with a
+page state, the photos are generated pictures, and nothing reaches a real site."""
+import io
+import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+from test_crosslist_flow import _settings
+
+from thrift_agent import approve, crosslist, handedits, imports, notify, pricedrop
+from thrift_agent import relistcycle as rc
+from thrift_agent.db import DB, loads
+
+NOW = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)            # Tue Dec 1, 3:00 PM in New York
+SHE = "6a1b2c3d4e5f60718293a4b5"
+
+
+def iso(t):
+    return t.isoformat(timespec="seconds")
+
+
+def picture(seed: int, size=(64, 64)) -> bytes:
+    """A photo of its own: a pattern no other seed draws (so its perceptual hash is its own)."""
+    import random
+    rnd = random.Random(seed)
+    im = Image.new("RGB", size)
+    px = im.load()
+    for x in range(size[0]):
+        for y in range(size[1]):
+            v = rnd.randint(0, 255) if (x // 8 + y // 8 + seed) % 2 else 255 - rnd.randint(0, 60)
+            px[x, y] = (v, (v * 3 + seed) % 256, (v * 7) % 256)
+    buf = io.BytesIO()
+    im.resize((256, 256)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def listing(lid: str, title: str, price=40, status="available", n_photos=3, seed=1, **more) -> dict:
+    return {"id": lid, "title": title, "description": more.pop("description", "Lovely top."),
+            "brand": more.pop("brand", "Zara"), "price_amount": {"val": str(price)},
+            "original_price_amount": {"val": str(more.pop("original", 0))},
+            "department": {"display": more.pop("department", "Women")},
+            "category_v2": {"display": more.pop("category", "Tops")},
+            "category_features": [{"display": more.pop("subcategory", "Blouses")}],
+            "size": more.pop("size", "M"), "condition": more.pop("condition", "uln"),
+            "colors": [{"name": "White"}], "like_count": more.pop("likes", 3),
+            "created_at": more.pop("created", "2026-05-02T10:00:00-07:00"),
+            "inventory": {"status": status}, "status": "published",
+            "cover_shot": {"id": f"{lid}-c", "url_large": f"https://cdn/{lid}/l_{seed}c.jpg"},
+            "pictures": [{"id": f"{lid}-{n}", "url_large": f"https://cdn/{lid}/l_{seed}p{n}.jpg"}
+                         for n in range(n_photos - 1)], **more}
+
+
+def page(state: dict) -> str:
+    return f"<html><script>window.__INITIAL_STATE__ = {json.dumps(state)};</script></html>"
+
+
+class Posh:
+    """Her closet's public pages, `per` listings a page, and each listing's own page."""
+
+    def __init__(self, listings: list[dict], per: int = 2):
+        self.listings, self.per, self.asked = listings, per, []
+
+    def __call__(self, url: str):
+        self.asked.append(url)
+        if "/closet/" in url:
+            start = int(url.split("max_id=")[1]) if "max_id=" in url else 0
+            data = [x for x in self.listings if x["inventory"]["status"] == "available"]
+            chunk = data[start:start + self.per]
+            more = {"total": len(data)}
+            if start + self.per < len(data):
+                more["next_max_id"] = str(start + self.per)
+            return 200, page({"$_closet": {"listingsPostData": {"data": chunk, "more": more}}}), url
+        lid = url.rstrip("/").rsplit("/", 1)[-1]
+        d = next((x for x in self.listings if x["id"] == lid), None)
+        if d is None:
+            return 404, "", url
+        return 200, page({"$_listing_details": {"listingDetails": d}}), f"https://poshmark.com/listing/x-{lid}"
+
+
+def fetcher(extra: dict | None = None):
+    """Each photo address answers its own picture (the seed in its name); the originals (no l_ prefix) don't."""
+    def fetch(url: str):
+        if extra and url in extra:
+            return extra[url]
+        name = url.rsplit("/", 1)[-1]
+        if not name.startswith("l_"):
+            return None
+        return picture(sum(ord(c) for c in name))
+    return fetch
+
+
+@pytest.fixture
+def said(monkeypatch):
+    out = SimpleNamespace(group=[], ops=[])
+    monkeypatch.setattr(notify, "group", out.group.append)
+    monkeypatch.setattr(notify, "say", out.ops.append)
+    return out
+
+
+@pytest.fixture
+def s(tmp_path):
+    s = _settings(tmp_path)
+    s.data["marketplaces"]["poshmark"]["username"] = "hercloset"
+    s.data["imports"] = {"enabled": True, "per_day": 12}
+    return s
+
+
+@pytest.fixture
+def db(s):
+    return DB(s.path("db"))
+
+
+def made(s, db, *recs, fetch=None) -> list[str]:
+    """Her listings read and made into items, as the inventory makes them (no sleep between pages)."""
+    got = imports.inventory(s, db, get=Posh(list(recs)), pace=0)
+    assert got["read"], got
+    return imports.make_items(s, db, fetch or fetcher())
+
+
+def processed(s, db, iid, title="Zara Satin Blouse White size M", description="White satin blouse.") -> None:
+    """The worker's processing as it ends for an import (the copy written, the status the import's)."""
+    db.set_item(iid, renders={"poshmark": {"title": title, "description": description, "price": 40, "brand": "Zara",
+                                           "photos": ["01.jpg"]}},
+                facts={"condition": "like_new"}, gate={"decision": "publish", "reasons": []},
+                status=imports.status_for(db, iid))
+    imports.processed(s, db, iid)
+
+
+# ---------------------------------------------------------------- 1. the inventory
+
+def test_her_closet_read_to_its_end_every_available_listing_not_ours(s, db):
+    ours = "aa" * 12
+    mine = [listing(f"{n:024x}", f"Her top {n}") for n in range(1, 6)]
+    gone = [listing("bb" * 12, "Sold one", status="sold_out"), listing("cc" * 12, "Not for sale",
+                                                                       status="not_for_sale")]
+    theirs = Posh([listing(ours, "Our own"), *mine, *gone], per=2)
+    db.upsert_listing(db.add_item(db.add_batch("x", 1), 1, "w"), "poshmark", status="posted",
+                      url=f"https://poshmark.com/listing/Our-own-{ours}", listing_id=ours)
+    got = imports.inventory(s, db, get=theirs, pace=0)
+    assert got == {"read": True, "total": 6, "pages": 3, "ours": 1, "hers": 5}
+    assert [r["listing_id"] for r in imports.rows(db)] == [x["id"] for x in mine]
+    assert sum("max_id=" in u for u in theirs.asked) == 2          # Poshmark's own paging, page 2 and 3
+    assert {r["state"] for r in imports.rows(db)} == {imports.FOUND}
+
+
+def test_a_closet_not_read_to_its_end_records_nothing(s, db):
+    def short(url):
+        if "max_id" in url:
+            return 500, "", url
+        return 200, page({"$_closet": {"listingsPostData": {"data": [listing("dd" * 12, "One")],
+                                                            "more": {"total": 9, "next_max_id": "1"}}}}), url
+    got = imports.inventory(s, db, get=short, pace=0)
+    assert not got["read"] and imports.rows(db) == []
+
+
+def test_a_listing_reserved_or_sold_on_its_own_page_is_left_out(s, db):
+    one = listing("ee" * 12, "Reserved top")
+    posh = Posh([one])
+    seen = posh.__call__
+
+    def get(url):                                                      # the closet shows it, its own page says reserved
+        status, text, final = seen(url)
+        if "/listing/" in url:
+            return 200, page({"$_listing_details": {"listingDetails": {**one, "inventory": {"status": "reserved"}}}}), final
+        return status, text, final
+    assert imports.inventory(s, db, get=get, pace=0)["hers"] == 0
+
+
+def test_each_one_becomes_an_item_with_her_price_photos_and_poshmark_listing(s, db):
+    [iid] = made(s, db, listing(SHE, "Zara satin blouse", price=40, n_photos=4, size="M", condition="nwt"))
+    it = db.item(iid)
+    assert it["import_of"] == SHE and it["status"] == "new" and it["owner_price"] == 40
+    assert it["owner_brand"] == "Zara" and it["owner_size"] == "M" and it["owner_condition"] == "nwt"
+    assert loads(it["owner_category"]) == {"department": "Women", "category": "Tops", "subcategory": "Blouses"}
+    photos = sorted((s.path("work") / f"import_{SHE}" / "item_01" / "photos").glob("*.jpg"))
+    assert [p.name for p in photos] == ["01.jpg", "02.jpg", "03.jpg", "04.jpg"]       # her cover first, her order
+    posh = db.listing(iid, "poshmark")
+    assert posh["status"] == "posted" and posh["listing_id"] == SHE and posh["price"] == 40
+    assert posh["posted_at"].startswith("2026-05-02")                  # the day SHE listed it
+    assert "Her own Poshmark listing" in it["note"] and "Zara satin blouse" in it["note"]
+    ledger = loads(it["hand_edits"])                                   # her text: earlier values of ours
+    assert ledger["title"]["was"] == ["Zara satin blouse"] and "value" not in ledger["title"]
+
+
+def test_no_size_on_her_listing_is_decided_never_skipped(s, db, monkeypatch):
+    from thrift_agent import pipeline
+    [iid] = made(s, db, listing(SHE, "Zara scarf", size=""))
+    assert db.item(iid)["owner_size"] is None
+    asked = []
+    monkeypatch.setattr(pipeline, "settle_size", lambda s_, db_, i: asked.append(i) or "OS")
+    processed(s, db, iid)
+    assert asked == [iid]
+    assert any("listed as OS" in n for n in imports.data_of(imports.row_of_item(db, iid))["notes"])
+
+
+def test_fair_on_her_listing_is_good_never_fair(s, db):
+    [iid] = made(s, db, listing(SHE, "Zara top", condition="uf"))
+    assert db.item(iid)["owner_condition"] == "good"
+
+
+# ---------------------------------------------------------------- her facts kept, none invented
+
+HER = ("Gorgeous blouse for spring!\nMeasurements: pit to pit 19\", length 25\".\nSmall stain on the left cuff, "
+       "see last photo.\n100% silk.\nNever worn.\nOriginal price $198.\nBundle 2+ items for 15% off!\n#zara #silk")
+
+
+def test_her_lines_are_her_facts_word_for_word():
+    kinds = dict((line, kind) for kind, line in imports.her_lines(HER))
+    assert kinds == {"Measurements: pit to pit 19\", length 25\".": "measurement",
+                     "Small stain on the left cuff, see last photo.": "flaw", "100% silk.": "material",
+                     "Never worn.": "new", "Original price $198.": "retail",
+                     "Bundle 2+ items for 15% off!": "bundle"}
+
+
+def test_her_measurements_and_flaw_stay_in_the_agents_text(s, db):
+    [iid] = made(s, db, listing(SHE, "Zara silk blouse", description=HER))
+    processed(s, db, iid, description="White silk blouse with a relaxed fit.\nMaterial: 100% silk.")
+    text = loads(db.item(iid)["renders"])["poshmark"]["description"]
+    for line in ("pit to pit 19\", length 25\"", "Small stain on the left cuff", "Never worn.", "Original price $198.",
+                 "Bundle 2+ items"):
+        assert line in text
+    assert text.count("100% silk") == 1                               # said already: not added twice
+    assert text.startswith("White silk blouse with a relaxed fit.")
+
+
+def test_nothing_is_added_that_neither_her_text_nor_the_photos_show(s, db):
+    [iid] = made(s, db, listing(SHE, "Zara blouse", description="Cute blouse, fits true to size."))
+    processed(s, db, iid, description="White blouse.")
+    assert loads(db.item(iid)["renders"])["poshmark"]["description"] == "White blouse."
+    assert imports.keep_her_facts("White blouse.", []) == ("White blouse.", [])
+
+
+def test_a_closing_brand_line_stays_last():
+    text, added = imports.keep_her_facts("Blouse.\nBrand: Mango", [("measurement", "Length 25\".")])
+    assert text == "Blouse.\n\nLength 25\".\nBrand: Mango" and added == ["Length 25\"."]
+
+
+# ---------------------------------------------------------------- 2. duplicates
+
+def elsewhere_with(url, title, cover=None):
+    return {"vinted": [{"url": url, "title": title, "text": title, "cover": cover, "price": "35.00"}],
+            "depop": [], "ebay": []}
+
+
+def test_an_import_already_on_vinted_by_her_hand_is_adopted_never_listed_twice(s, db, said, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "Zara satin blouse white", n_photos=2))
+    cover = fetcher()(f"https://cdn/{SHE}/l_1c.jpg")                    # her very photo, on Vinted
+    found = imports.find_duplicates(s, db, elsewhere_with("https://www.vinted.com/items/111", "Zara blouse",
+                                                          "https://v/cover.jpg"), fetch=fetcher({"https://v/cover.jpg":
+                                                                                                 cover}))
+    assert found[SHE]["vinted"]["verdict"] == "sure"
+    processed(s, db, iid)
+    db.kv_set(imports.GO_KEY, "{}")
+    assert imports.let_in(s, db, NOW) == [iid]
+    v = db.listing(iid, "vinted")
+    assert v["status"] == "posted" and v["url"] == "https://www.vinted.com/items/111" and v["listing_id"] == "111"
+    assert db.listing(iid, "depop")["status"] == "queued"
+    assert imports.targets(s, db, imports.row_of_item(db, iid)) == ["depop"]
+    texts = {r["marketplace"]: loads(r["payload"]) for r in db.conn.execute("SELECT * FROM listing_edits")}
+    assert texts["vinted"]["expect_title"] == "Zara blouse"            # her Vinted listing gets the agent's text too
+
+
+def test_a_doubtful_duplicate_is_not_posted_on_that_site_and_named_in_the_plan(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "Zara satin blouse white size M", brand="Zara", size="M", price=40))
+    imports.find_duplicates(s, db, elsewhere_with("https://www.vinted.com/items/222", "Zara satin blouse white size M"),
+                            fetch=fetcher())                           # the title alone, no photo to prove it
+    row = imports.row_of_item(db, iid)
+    assert imports.dups_of(row)["vinted"]["verdict"] == "doubt"
+    assert "not posted there" in imports.left_out(row, "vinted")
+    processed(s, db, iid)
+    text = "\n".join(imports.plan_messages(s, db, NOW))           # the plan, before "go"
+    assert "not posted there" in text and "items/222" in text
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    assert db.listing(iid, "vinted") is None and db.listing(iid, "depop")["status"] == "queued"
+
+
+def test_a_sure_duplicate_on_ebay_is_left_out_there_and_said(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted", "ebay"])
+    [iid] = made(s, db, listing(SHE, "Zara satin blouse", n_photos=2))
+    cover = fetcher()(f"https://cdn/{SHE}/l_1c.jpg")
+    imports.find_duplicates(s, db, {"ebay": [{"url": "https://www.ebay.com/itm/123456789012", "title": "Blouse",
+                                              "cover": "https://e/c.jpg"}]}, fetch=fetcher({"https://e/c.jpg": cover}))
+    row = imports.row_of_item(db, iid)
+    assert "isn't the agent's" in imports.left_out(row, "ebay") and "ebay" not in imports.targets(s, db, row)
+
+
+def test_photos_that_differ_are_no_duplicate(s, db):
+    [iid] = made(s, db, listing(SHE, "Zara blouse"))
+    other = picture(999)
+    found = imports.find_duplicates(s, db, elsewhere_with("https://www.vinted.com/items/333", "Levi's jeans",
+                                                          "https://v/o.jpg"), fetch=fetcher({"https://v/o.jpg": other}))
+    assert found == {}
+
+
+# ---------------------------------------------------------------- the price, the clock
+
+def test_her_price_is_every_sites_price_by_the_existing_formulas(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "Zara top", price=40))
+    processed(s, db, iid)
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    assert db.item(iid)["owner_price"] == 40 and db.item(iid)["status"] == "posted"
+    assert db.listing(iid, "depop")["price"] == 40 and db.listing(iid, "vinted")["price"] == 40
+    from thrift_agent.ebay import fees
+    assert imports._site_price(None, "ebay", 40.0) == f"≈${fees.price_for(40):g}"
+
+
+def test_the_clock_starts_on_its_new_sites_never_her_old_poshmark_date(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    monkeypatch.setattr(pricedrop, "_now", lambda: NOW)
+    [iid] = made(s, db, listing(SHE, "Zara top", created="2026-05-02T10:00:00-07:00"))
+    processed(s, db, iid)
+    rows = db.listings_for(iid)
+    assert pricedrop.clock_of(db, iid, rows, NOW) is None              # her Poshmark listing alone: no clock
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    db.upsert_listing(iid, "depop", status="posted", url="https://www.depop.com/products/x-1/", posted_at=iso(NOW))
+    clock = pricedrop.clock_of(db, iid, db.listings_for(iid), NOW + timedelta(days=8))
+    assert clock == NOW + timedelta(days=7)                            # Vinted not up yet: 7 days after Depop
+    db.upsert_listing(iid, "vinted", status="posted", url="https://www.vinted.com/items/9",
+                      posted_at=iso(NOW + timedelta(hours=2)))
+    assert pricedrop.clock_of(db, iid, db.listings_for(iid), NOW) == NOW + timedelta(hours=2)
+    assert pricedrop.relist_due(db, db.item(iid), None, NOW) == NOW + timedelta(hours=2, days=30)
+
+
+def test_the_day_30_relist_deletes_her_poshmark_listing_and_posts_it_fresh_at_her_price(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    monkeypatch.setattr(rc, "_now", lambda: NOW + timedelta(days=31))
+    monkeypatch.setattr(pricedrop, "_now", lambda: NOW + timedelta(days=31))
+    [iid] = made(s, db, listing(SHE, "Zara top", price=40))
+    processed(s, db, iid)
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    for mp, url in (("depop", "https://www.depop.com/products/x-1/"), ("vinted", "https://www.vinted.com/items/9")):
+        db.upsert_listing(iid, mp, status="posted", url=url, posted_at=iso(NOW))
+    later = NOW + timedelta(days=31)
+    assert [i for i, _ in rc.due(s, db, later)] == [iid]
+    n = rc.start(s, db, iid, NOW + timedelta(days=30), later)
+    sites = {r["marketplace"]: r for r in db.conn.execute("SELECT * FROM relist_sites WHERE cycle=?", (n,))}
+    assert sites["poshmark"]["state"] == "due" and SHE in sites["poshmark"]["old_url"]
+    assert sites["poshmark"]["price"] == 40
+    rc._requeue(s, db, sites["poshmark"], later)                       # gone by Poshmark's own data: posted fresh
+    row = db.listing(iid, "poshmark")
+    fields = loads(row["fields_json"])
+    assert row["status"] == "queued" and "adopted" not in fields and fields["relisted_from"] == sites["poshmark"]["old_url"]
+    assert db.item(iid)["status"] == "ready"
+
+
+# ---------------------------------------------------------------- the improved text on every site
+
+def test_the_improved_text_goes_on_her_poshmark_listing_by_one_text_edit_no_brand(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "zara blouse!!", description="cute"))
+    processed(s, db, iid, title="Zara Satin Blouse White size M", description="White satin blouse.")
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    rows = db.conn.execute("SELECT * FROM listing_edits WHERE item_id=?", (iid,)).fetchall()
+    assert [(r["marketplace"], r["kind"]) for r in rows] == [("poshmark", "text")]
+    p = loads(rows[0]["payload"])
+    assert p["title"] == "Zara Satin Blouse White size M" and p["description"] == "White satin blouse."
+    assert p["expect_title"] == "zara blouse!!" and p["expect_description"] == "cute"
+    assert "brand" not in p
+    assert not db.conn.execute("SELECT 1 FROM listing_edits WHERE kind='brand'").fetchone()
+    render = loads(db.item(iid)["renders"])["poshmark"]
+    assert render["title"] == "Zara Satin Blouse White size M"         # the new sites' rows are mapped from it
+
+
+def test_keep_her_text_keeps_her_wording_everywhere(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "Zara blouse so pretty", description="Her own words."))
+    db.kv_set(imports.PLAN_KEY, json.dumps({"sent": True}))
+    assert "Her own wording stays" in imports.answer(s, db, "keep", "zara pretty")
+    processed(s, db, iid)
+    it = db.item(iid)
+    assert it["owner_title"] == "Zara blouse so pretty"
+    assert loads(it["renders"])["poshmark"]["description"] == "Her own words."
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    assert not db.conn.execute("SELECT 1 FROM listing_edits").fetchone()   # nothing to change on her listing
+
+
+def test_her_later_hand_edit_wins_her_original_is_never_one(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "zara blouse", description="cute", brand="Zara"))
+    processed(s, db, iid, title="Zara Satin Blouse White size M", description="White satin blouse.")
+    row = db.listing(iid, "poshmark")
+    assert handedits.differences(s, db, row, {"title": "zara blouse", "description": "cute", "brand": "Zara"}) == {}
+    assert handedits.differences(s, db, row, {"title": "Zara Satin Blouse White size M"}) == {}
+    got = handedits.differences(s, db, row, {"title": "Zara Silk Blouse — her new words"})
+    assert got == {"title": "Zara Silk Blouse — her new words"}
+
+
+# ---------------------------------------------------------------- the pace
+
+def test_nothing_is_let_in_before_go_or_while_the_relist_boost_runs(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "Zara top"))
+    processed(s, db, iid)
+    assert imports.let_in(s, db, NOW) == [] and imports.started(s, db, NOW) == "waiting for “go”"
+    db.kv_set(imports.GO_KEY, "{}")
+    s.data["relist_cycle"] = {"boost": {"per_day": "all", "from": "2026-11-29", "until": "2026-12-01"}}
+    assert imports.let_in(s, db, NOW) == [] and "speed-up" in imports.started(s, db, NOW)
+    s.data["relist_cycle"] = {"boost": {"per_day": "all", "from": "2026-11-29", "until": "2026-11-30"}}
+    assert imports.let_in(s, db, NOW) == [iid]
+
+
+def test_per_day_and_the_oldest_listing_first(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    s.data["imports"]["per_day"] = 2
+    recs = [listing(f"{n:024x}", f"Zara top {n}", created=f"2026-0{n}-01T10:00:00-07:00") for n in (5, 3, 4, 2)]
+    ids = made(s, db, *recs)
+    for iid in ids:
+        processed(s, db, iid)
+    db.kv_set(imports.GO_KEY, "{}")
+    got = imports.let_in(s, db, NOW)
+    assert [db.item(i)["import_of"] for i in got] == [f"{2:024x}", f"{3:024x}"]
+    assert imports.let_in(s, db, NOW + timedelta(minutes=5)) == []      # today's are let in
+    assert len(imports.let_in(s, db, NOW + timedelta(days=1))) == 2     # the next New York day: the next two
+
+
+def test_a_site_with_no_room_today_holds_the_imports(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "Zara top"))
+    processed(s, db, iid)
+    db.kv_set(imports.GO_KEY, "{}")
+    monkeypatch.setattr(imports, "room", lambda s_, db_, mp, now=None: 0 if mp == "vinted" else 5)
+    assert imports.let_in(s, db, NOW) == []
+
+
+def test_ebay_over_its_free_listings_goes_next_month(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted", "ebay"])
+    recs = [listing(f"{n:024x}", f"Zara top {n}", created=f"2026-0{n}-01T10:00:00-07:00") for n in (2, 3)]
+    a, b = made(s, db, *recs)
+    for iid in (a, b):
+        processed(s, db, iid)
+    db.kv_set(imports.PLAN_KEY, json.dumps({"sent": True, "ebay": {"2026-12": 1}}))
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    assert db.listing(a, "ebay")["status"] == "queued"
+    assert db.listing(b, "ebay") is None and imports.late_sites(db, b) == ["ebay"]
+    assert db.listing(b, "depop")["status"] == "queued"                 # the other sites don't wait
+    assert imports.let_in_late(s, db, NOW + timedelta(hours=1)) == []   # December's room is used
+    assert imports.let_in_late(s, db, datetime(2027, 1, 1, 20, 0, tzinfo=UTC)) == [b]
+    assert "ebay" in imports.clock_skip(db, b)                         # a month late: it never moves the clock
+
+
+def test_the_plan_says_when_ebays_free_listings_would_run_out(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted", "ebay"])
+    s.data["imports"]["ebay_free"] = 12                                # 12 free − 10 kept: room for 2
+    ids = made(s, db, *[listing(f"{n:024x}", f"Zara top {n}") for n in range(1, 5)])
+    for iid in ids:
+        processed(s, db, iid)
+    text = "\n".join(imports.plan_messages(s, db, NOW))
+    assert "2 go in 2026-12, the other 2 from 2027-01-01" in text
+
+
+def test_skip_keeps_an_item_out_for_good(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [a, b] = made(s, db, listing("1" * 24, "Zara red dress"), listing("2" * 24, "Levi's jeans"))
+    for iid in (a, b):
+        processed(s, db, iid)
+    db.kv_set(imports.PLAN_KEY, json.dumps({"sent": True}))
+    assert "Zara red dress" in imports.answer(s, db, "skip", "red dress")
+    db.kv_set(imports.GO_KEY, "{}")
+    assert imports.let_in(s, db, NOW) == [b]
+    assert imports.row_of_item(db, a)["state"] == imports.SKIPPED and db.listing(a, "depop") is None
+
+
+def test_a_site_that_pushes_back_halves_the_pace_said_once(s, db, said, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    monkeypatch.setattr(crosslist, "account_blocked", lambda db_, mp: False)
+    [iid] = made(s, db, listing(SHE, "Zara top"))
+    processed(s, db, iid)
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    db.upsert_listing(iid, "vinted", status="failed", error="Vinted refused the form: too many items, try again later")
+    db.conn.execute("UPDATE listings SET updated_at=? WHERE item_id=? AND marketplace='vinted'", (iso(NOW), iid))
+    assert imports.pushback(s, db, NOW) == ["vinted"]
+    assert imports.per_day(s, db) == 6 and said.ops[-1].startswith("🐢 Vinted pushed back")
+    assert imports.pushback(s, db, NOW) == []                           # once
+
+
+# ---------------------------------------------------------------- what she sees
+
+def test_one_silent_card_once_live_on_its_first_new_site(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    sent = []
+
+    class Bot:
+        chat_id = "-100"
+
+        def send_message(self, text, parse_mode=None, silent=False):
+            sent.append((text, silent))
+            return 77
+    monkeypatch.setattr(approve, "bot_for", lambda s_: Bot())
+    [iid] = made(s, db, listing(SHE, "Zara top"))
+    processed(s, db, iid)
+    assert crosslist.announce(s, db, iid) is None and iid not in crosslist.cards_due(db)   # her listing alone
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    db.upsert_listing(iid, "depop", status="posted", url="https://www.depop.com/products/x-1/", posted_at=iso(NOW))
+    assert iid in crosslist.cards_due(db)
+    text = crosslist.announce(s, db, iid)
+    assert text and sent and sent[0][1] is True                         # silent
+    assert SHE in text and "depop.com/products/x-1" in text             # her Poshmark listing's link too
+
+
+def test_progress_line_once_a_day_and_the_beat(s, db, said, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "Zara top"))
+    processed(s, db, iid)
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    for mp, url in (("depop", "https://www.depop.com/products/x-1/"), ("vinted", "https://www.vinted.com/items/9")):
+        db.upsert_listing(iid, mp, status="posted", url=url, posted_at=iso(NOW))
+    imports.follow(s, db, NOW)
+    assert imports.row_of_item(db, iid)["state"] == imports.DONE
+    line = imports.progress(s, db, NOW)
+    assert line.startswith("📥 Imported 1 of 1 · Depop 1 · Vinted 1")
+    assert imports.progress(s, db, NOW + timedelta(hours=1)) is None
+    assert imports.beat(s, db, NOW) == {"day": "2026-12-01", "today": 1, "total": 1, "live": 1, "waiting": 0}
+
+
+def test_import_items_never_hold_her_lane(s, db):
+    [iid] = made(s, db, listing(SHE, "Zara top"))
+    assert approve.queue(db, "real") == [] and approve.queue(db, "test") == []
+    assert approve.processing_order(db) == [(approve.NEW_ITEM, iid)]
+
+
+def test_the_take_downs_reach_her_original_poshmark_listing(s, db):
+    """A sale elsewhere takes every other posted row down (thrift-api: by the row's address and id) — her Poshmark
+    listing is the item's Poshmark row, so /sync hands thrift-api its id and address."""
+    from thrift_agent import sales
+    [iid] = made(s, db, listing(SHE, "Zara top"))
+    doc = sales.listing_doc(db, iid, "poshmark")
+    assert doc["status"] == "posted" and doc["listing_id"] == SHE and SHE in doc["url"]
+    assert sales.item_doc(db, iid)["created_at"].startswith("2026-05-02")   # never one of today's shares
+
+
+def test_her_words_in_the_private_chat():
+    assert imports.command("go") == ("go", "")
+    assert imports.command("Go imports!") == ("go", "")
+    assert imports.command("skip red dress") == ("skip", "red dress")
+    assert imports.command("keep her text") == ("keep", "")
+    assert imports.command("keep her text zara blouse") == ("keep", "zara blouse")
+    assert imports.command("keep her lower price zara") is None
+    assert imports.command("go titles") is None
+
+
+def test_the_plan_lists_counts_pace_batch_and_examples(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    s.data["imports"]["start"] = "2026-12-01"
+    ids = made(s, db, *[listing(f"{n:024x}", f"Zara top {n}") for n in range(1, 7)])
+    for iid in ids:
+        processed(s, db, iid)
+    msgs = imports.plan_messages(s, db, datetime(2026, 11, 30, 10, 0, tzinfo=UTC))
+    text = "\n".join(msgs)
+    assert "To import: 6 items — Depop 6 · Vinted 6" in text
+    assert "Day 1 (Tue Dec 1)" in text and "Poshmark $40 (hers) · Depop $40 · Vinted $40" in text
+    assert text.count("HERS:") == 5 and text.count("MINE:") == 5
+    assert "Reply “go” to start" in text
+    assert all(len(m) <= 4096 for m in msgs)

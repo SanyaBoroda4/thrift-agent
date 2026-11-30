@@ -536,6 +536,9 @@ def _requeue(s: Settings | None, db: DB, row, now: datetime, pressed: datetime |
     listing = db.listing(iid, mp)
     fields = (loads(listing["fields_json"]) or {}) if listing is not None and listing["fields_json"] else {}
     fields.update({"relisted_from": row["old_url"], "cycle": cycle, "relist_price": row["price"]})
+    if fields.get("adopted"):                    # WO73: her own listing (an import's) is gone — the new one is ours:
+        for key in ("adopted", "photos", "title", "description", "brand"):    # it counts in the clock, its photos
+            fields.pop(key, None)                #   are the render's, its text what the site was given
     with db.tx():
         db.conn.execute("UPDATE relist_sites SET state=?, deleted_at=?, sku=?, why=NULL, updated_at=? WHERE item_id=? "
                         "AND marketplace=? AND cycle=?", (DELETED, gone_at, extra.get("sku"), _iso(now), iid, mp, cycle))

@@ -324,7 +324,22 @@ ${body.textContent || ""}` : "";   // jsdom: no innerText
              sold: !!(p.sold || p.isSold || p.status === "SOLD"), photos: pics,
              // 2026-11-27: her hand edits are the item's own — the description (its first line is the title)
              ...(typeof p.description === "string" ? { description: p.description } : {}),
+             // WO73: the first photo's address — her own listings compared with her Poshmark ones by the photo
+             ...(firstPicture(p) ? { cover: firstPicture(p) } : {}),
              url: slug ? `${location.origin}/products/${slug}/` : null };
+  };
+  // the first picture's address, whatever shape Depop gives it: a string, {url}, {formats: {P0: {url}}}, a preview map
+  // of sizes → addresses (the largest), or a nested object holding one
+  const firstPicture = (p) => {
+    const pics = Array.isArray(p.pictures) ? p.pictures : Array.isArray(p.photos) ? p.photos
+      : Array.isArray(p.pictures_data) ? p.pictures_data : [];
+    const urls = (v, depth = 0) => {
+      if (typeof v === "string") return /^https?:\/\//.test(v) ? [v] : [];
+      if (!v || typeof v !== "object" || depth > 3) return [];
+      return Object.values(v).flatMap((x) => urls(x, depth + 1));
+    };
+    const found = urls(pics[0] ?? p.preview ?? null);
+    return found.length ? found[found.length - 1] : null;
   };
   async function shopAll(job) {
     const token = (document.cookie.match(/(?:^|;\s*)access_token=([^;]+)/) || [])[1];

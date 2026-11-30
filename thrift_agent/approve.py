@@ -342,11 +342,19 @@ def queue(db: DB, lane: str | None = "real") -> list[tuple[str, str]]:
     marks = ",".join("?" * len(QUEUED_ITEMS))
     # The items of a batch whose photos are being fixed ([Wrong photos]) wait, unasked and unprocessed, until the fix.
     rows = db.conn.execute(
-        "SELECT i.id, i.status, i.seq, i.gate, i.deferred_at, COALESCE(i.test, 0) AS test, "
+        "SELECT i.id, i.status, i.seq, i.gate, i.deferred_at, COALESCE(i.test, 0) AS test, i.import_of, "
         "COALESCE(b.created_at, i.created_at) AS since, "
         f"COALESCE(b.rowid, 0) AS n FROM items i LEFT JOIN batches b ON b.id = i.batch_id WHERE i.status IN ({marks}) "
         "AND COALESCE(b.status, '') != 'regroup'", QUEUED_ITEMS)
     for r in rows:
+        if r["import_of"]:
+            # WO73: an item made from her own Poshmark listing waits for no answer and never holds her lane: processed
+            # by the worker after everything of hers (the lane "import" is nobody's queue)
+            if lane is not None:
+                continue
+            entries.append((("9998", r["n"], r["seq"], r["id"]), _item_kind(r["status"], loads(r["gate"]) or {}),
+                            r["id"]))
+            continue
         if lane is not None and ("test" if r["test"] else "real") != lane:
             continue
         since = r["deferred_at"] or r["since"]
@@ -1298,6 +1306,11 @@ def _route_ops(s: Settings, db: DB, update: dict) -> str:
                          + ("several items match those words" if got == "several" else
                             "no item with a price lowered by hand matches"), reply_to=mid)
         return "ops: keep lower price (no match)"
+    from thrift_agent import imports
+    if (word := imports.command(text)) is not None and (imports.pending(db) or (word[0] == "go" and db.kv_get(
+            imports.PLAN_KEY))):                    # WO73: the imports' plan — "go", "skip <words>", "keep her text"
+        bot.send_message(imports.answer(s, db, word[0], word[1]), reply_to=mid)
+        return f"ops: import {word[0]}"
     if text.lower().strip(" /!.?") == "doctor":       # WO49: the health check, on the phone
         from thrift_agent import doctor
         bot.send_message(doctor.text(s, db), reply_to=mid)

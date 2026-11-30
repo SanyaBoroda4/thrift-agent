@@ -2079,6 +2079,10 @@ def process_item(s: Settings, db: DB, iid: str) -> dict:
     spelled = brands.for_settings(s).alias(facts.brand.value)    # Poshmark's spelling (WO27): "J.Crew" -> "J. Crew" —
     if spelled and brands.spelling_of(facts.brand.value, spelled):  # another spelling only: a short form stays the
         facts = facts.model_copy(update={"brand": facts.brand.model_copy(update={"value": spelled})})   # label's (WO36)
+    imported = "import_of" in it.keys() and bool(it["import_of"])    # WO73: made from her own Poshmark listing
+    if imported:
+        from thrift_agent import imports
+        imports.brand_read(db, iid, facts)               # the label's reading, before her brand goes over it
     facts = apply_owner_answers(it, facts)               # the owner's category, brand or "no brand"
     # WO54 §2: a brand not read surely is decided here, before the copy names it — never asked (the 🏷️ question is gone)
     facts, brand_note = settle_brand(facts, float(s["gate"]["min_confidence"]["brand"]))
@@ -2209,6 +2213,9 @@ def process_item(s: Settings, db: DB, iid: str) -> dict:
     # re-share) ride along in the same message; an item the owner already priced comes back only while something
     # is still unresolved.
     status = "awaiting_price" if not it["owner_price"] else "ready"   # WO37: the price is the only thing that waits
+    if imported:                                         # WO73: her listing is live on Poshmark — it waits for its turn
+        from thrift_agent import imports                 # (`imported`), then it is `posted`; never a card or a wait
+        status = imports.status_for(db, iid)
     row = {k: v.model_dump() for k, v in renders.items()}
     new_card = approve.card(iid, {**dict(it), "status": status, "facts": json.dumps(facts.model_dump()),
                                   "price": json.dumps(pr.model_dump()), "renders": json.dumps(row),
@@ -2238,8 +2245,10 @@ def process_item(s: Settings, db: DB, iid: str) -> dict:
             if cover_note == NO_FULL_COVER:              # WO37: one line to the private chat, never a question
                 title = (row.get("poshmark") or {}).get("title") or _title_of(db.item(iid))
                 no_cover_line = f"No full photo of {title} — a full front shot next time"
-    if no_cover_line:                                    # after the commit (2026-10-27: said inside it, the line held
+    if no_cover_line and not imported:                   # after the commit (2026-10-27: said inside it, the line held
         notify.say(no_cover_line)                        # the database 30 s+ — 'database is locked')
+    if imported and not stale:                           # WO73: her facts kept, her text if she keeps it, the size
+        imports.processed(s, db, iid)
     if stale:
         if in_place:
             raise ValueError(f"item {iid} changed while it was being reprocessed (an answer came in) — run it again")
@@ -2247,7 +2256,7 @@ def process_item(s: Settings, db: DB, iid: str) -> dict:
 
     if status in ("awaiting_condition", "awaiting_price"):
         approve.pump(s, db)                              # ONE open question at a time: sent now if it is next
-    elif gate.decision == "draft":
+    elif gate.decision == "draft" and not imported:
         first = next(iter(renders.values()), None)
         title = first.title if first else final.poshmark_title
         notify.say(f"Queued as draft ({iid}): {title} — ${pr.list_price}\n- " + "\n- ".join(gate.reasons))

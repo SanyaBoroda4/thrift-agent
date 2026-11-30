@@ -381,6 +381,10 @@ def pending(s: Settings, db: DB, mps: list[str] | None = None, paused_too: bool 
             from thrift_agent.ebay import backfill
             late = backfill.items(db)
             mine = [i for i in mine if i not in late] + [i for i in mine if i in late]
+        from thrift_agent import imports              # WO73: her old listings' items wait behind her new shares too
+        theirs = imports.items(db)                    # (their Poshmark date is old: by it they would go first)
+        if theirs:
+            mine = [i for i in mine if i not in theirs] + [i for i in mine if i in theirs]
         out += [(iid, mp) for iid in health.behind(db, mp, mine)]
     return out
 
@@ -1117,7 +1121,7 @@ def refresh_card(s: Settings, db: DB, iid: str) -> None:
     _card(s, db, iid, text, edit=True)
 
 
-def _card(s: Settings | None, db: DB, iid: str, text: str, edit: bool) -> bool:
+def _card(s: Settings | None, db: DB, iid: str, text: str, edit: bool, silent: bool = False) -> bool:
     """The card out, HTML, previews off — never twice (WO37, WO54). A new card is recorded in the outbox BEFORE it
     goes, under a placeholder id, in ONE statement that takes it only when the item has no card yet (the running
     poster's sweep and `thrift cards --backfill` may try at the same moment: one sends); a send that never left is
@@ -1159,7 +1163,8 @@ def _card(s: Settings | None, db: DB, iid: str, text: str, edit: bool) -> bool:
         return True
     from thrift_agent import telegram
     try:
-        mid = bot.send_message(text, parse_mode="HTML")
+        mid = bot.send_message(text, parse_mode="HTML", silent=True) if silent else bot.send_message(text,
+                                                                                                     parse_mode="HTML")
     except RuntimeError as e:
         if not telegram.maybe_delivered(e):
             db.conn.execute("DELETE FROM outbox WHERE chat_id=? AND message_id=?", (chat, placeholder))
@@ -1346,7 +1351,10 @@ def cards_due(db: DB) -> list[str]:
     carded = {r[0] for r in db.conn.execute("SELECT DISTINCT ref FROM outbox WHERE kind='posted'")}
     rows = db.conn.execute("SELECT item_id, MIN(COALESCE(posted_at, updated_at)) AS first FROM listings WHERE "
                            "status='posted' GROUP BY item_id ORDER BY first, item_id").fetchall()
-    return [r["item_id"] for r in rows if r["item_id"] not in said and r["item_id"] not in carded]
+    from thrift_agent import imports               # WO73: an import's card waits for its first new site
+    mine = imports.items(db)
+    return [r["item_id"] for r in rows if r["item_id"] not in said and r["item_id"] not in carded
+            and (r["item_id"] not in mine or not imports.card_held(db, r["item_id"]))]
 
 
 def open_cards(s: Settings, db: DB) -> list[str]:
@@ -1416,6 +1424,9 @@ def announce(s: Settings | None, db: DB, iid: str) -> str | None:
         return _update_card(s, db, iid, new) if s is not None else None   # (no settings: never a plain-text copy)
     if not new:
         return None
+    from thrift_agent import imports
+    if imports.card_held(db, iid):                     # WO73: her own listings alone are no news — the card goes
+        return None                                    # with the item's first NEW site
     if seen:                                           # announced before WO34 (the one-line message): the ops chat
         text = added_line(db, iid, new)
         db.log(iid, "posted_announced", {"mps": new, "to": "ops"})
@@ -1424,7 +1435,7 @@ def announce(s: Settings | None, db: DB, iid: str) -> str | None:
     last = daily.done_text(s, db) if s is not None and not _line_due(s, db, iid) else None
     text = card_text(s, db, iid, last)
     try:
-        sent = _card(s, db, iid, text, edit=False)
+        sent = _card(s, db, iid, text, edit=False, silent=imports.is_import(db, iid))   # WO73: many — no sound
     except RuntimeError as e:      # it never left the Mac (2026-10-27): not announced — the poster's sweep sends it
         db.log(iid, "card_not_sent", {"error": str(e)[:200]})
         return None

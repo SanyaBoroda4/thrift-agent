@@ -156,7 +156,8 @@ async def bulk_reads(s: Settings, db: DB, ps: dict, sites: list[str], now: datet
 
 
 SHOP_KEYS = ("id", "slug", "url", "title", "price", "sold", "sku", "photos", "is_closed", "is_hidden", "is_draft",
-             "is_reserved", "closing", "brand", "description")    # 2026-11-27: her hand edits read from them too
+             "is_reserved", "closing", "brand", "description",    # 2026-11-27: her hand edits read from them too
+             "cover")                                             # WO73: her own listings compared by their photo
 
 
 def save_shop(s: Settings, mp: str, bulk: dict, now: datetime) -> Path | None:

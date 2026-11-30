@@ -173,6 +173,12 @@
     closing: x.item_closing_action != null && x.item_closing_action !== "" ? String(x.item_closing_action) : null,
     // 2026-11-27: her hand edits are the item's own — the brand the listing shows (a string, or Vinted's object)
     brand: typeof x.brand === "string" ? x.brand : (x.brand?.title ?? x.brand_title ?? null),
+    // WO73: the first photo's address — her own listings compared with her Poshmark ones by the photo, never the title
+    ...((() => {
+      const p = x.photo || (Array.isArray(x.photos) ? x.photos[0] : null);
+      const u = p && (p.full_size_url || p.url);
+      return typeof u === "string" && u ? { cover: u } : {};
+    })()),
   });
 
   // WO56 §0.3: the wardrobe JSON read to its END. Until WO56 a fixed 5 pages of 96 (`page=` swapped by a pattern that

@@ -69,11 +69,12 @@ def load_shop(s: Settings, mp: str, now: datetime | None = None) -> dict:
 
 def active_items(db: DB) -> list[str]:
     """Every item for sale: live on at least one site by our records, sold on none, never a test item, the canary or
-    a dropped twin. The oldest listing first."""
+    a dropped twin — nor an import of hers not let in yet (WO73: only her own Poshmark listing, its turn to come). The
+    oldest listing first."""
     out = []
     for r in db.conn.execute(
             "SELECT l.item_id, MIN(COALESCE(l.posted_at, l.updated_at)) AS first FROM listings l JOIN items i ON "
-            "i.id = l.item_id WHERE COALESCE(i.test, 0) = 0 AND i.status NOT IN ('canary', 'dropped') "
+            "i.id = l.item_id WHERE COALESCE(i.test, 0) = 0 AND i.status NOT IN ('canary', 'dropped', 'imported') "
             "GROUP BY l.item_id ORDER BY first, l.item_id").fetchall():
         rows = db.listings_for(r["item_id"])
         if any(x["status"] == "posted" for x in rows) and not any(x["status"] == "sold" for x in rows):

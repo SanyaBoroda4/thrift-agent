@@ -410,6 +410,13 @@ ALLOWED = [
     ("relistcycle.py", "reply “resume relists” in the private chat", "operator"),
     # … and the speed-up's progress line (Alex, 2026-11-29) names the same pause and the same release
     ("relistcycle.py", "⏸ paused: {…} — reply “resume relists”", "operator"),
+    # WO73 (the owner, 2026-11-29): her own Poshmark listings are imported only after the plan's "go" — the work
+    # order's own go-ahead, in the private chat; nothing of her new shares waits for it ("skip" / "keep her text" only
+    # change what the import does)
+    ("imports.py", "the plan. Nothing is posted until you reply “go”.", "her request"),
+    ("imports.py", "Reply “go” to start · “skip <words of a title>” keeps an item out", "her request"),
+    ("imports.py", "No import matches those words — reply “skip” with words from its title.", "answer"),
+    ("imports.py", "No import matches those words — reply “keep her text” with words from its title", "answer"),
     ("approve.py", "Poshmark has no {…} under {…} — reply 'category {…} › …' with its name", "answer"),
     ("approve.py", "The sales tracker didn't answer — reply again in a minute", "answer"),
     ("approve.py", "Condition: reply 'condition nwt'", "answer"),

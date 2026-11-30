@@ -178,6 +178,11 @@ relist_cycle:              # WO71 (the owner, 2026-11-27): unsold at day 30 → 
     from: "2026-11-29"     #   included) every item due is started; each site still takes its daily cap (25, 3 kept
     until: "2026-11-30"    #   for her new items), one item off a site at a time, the brake, the offer waits
 
+imports:                   # WO73 (the owner, 2026-11-29): her own Poshmark listings made before the agent go up on
+  enabled: true            #   Depop, Vinted and eBay and are the agent's from then on (thrift_agent/imports.py) — only
+  per_day: 12              #   after "go" in the private chat and after the relist speed-up (relist_cycle.boost); this
+  start: "2026-12-01"      #   many items a New York day (25 a site, less 3 for her new shares and 10 for the relists)
+
 formcheck:                 # WO52 §3: each site's form filled for the canary item, never published — at these local
   enabled: true            #   times, after every poster start and after a browser was reopened (on prod only).
   slots: ["02:00"]         # WO54: once at night (+ the 2:00 PM start); never in the quiet hours, never beside real

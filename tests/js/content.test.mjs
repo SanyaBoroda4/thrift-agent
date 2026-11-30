@@ -1906,6 +1906,21 @@ test("Depop: the shop read in bulk from its products JSON with the page's token;
                                   url: "https://www.depop.com/products/example-skirt-91aa/" }]);
 });
 
+test("WO73: the shop's bulk read carries each listing's first photo (her own listings compared by the photo)", async () => {
+  const p = page("depop", undefined, "https://www.depop.com/exampleshopname/");
+  p.d.cookie = "access_token=tok123";
+  p.w.fetch = async () => ({ ok: true, status: 200,
+    json: async () => ({ objects: [{ id: 9, slug: "example-hat-77aa", price: { priceAmount: "18.0" }, sold: false,
+                                     pictures: [{ id: 1, formats: { P2: { url: "https://media/P2.jpg" },
+                                                                    P0: { url: "https://media/P0.jpg" } } }] }],
+                          meta: { end: true } }) });
+  await p.w.Thrift.run({ job: { job_id: "d-cover", site: "depop", mode: "find", shop: "exampleshopname", all: true },
+                         selectors: SELECTORS, photos: [], pace: "fast" });
+  const r = plain(p.last());
+  assert.equal(r.event, "result", JSON.stringify(r));
+  assert.equal(r.listings[0].cover, "https://media/P0.jpg");
+});
+
 // ---------------------------------------------------------------- WO56 §0.3: a whole shop; a missing listing's own data
 // Live 2026-10-20 → 11-09 (the Mac's photocheck_bulk events): every Depop bulk read was the shop page's first 25 tiles
 // (its products JSON never answered), so ~80 older listings — the Tory Burch loafers among them — were "not in bulk"

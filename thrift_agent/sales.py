@@ -145,8 +145,13 @@ def item_doc(db: DB, iid: str) -> dict | None:
     if it is None:
         return None
     render = (loads(it["renders"]) or {}).get("poshmark") or {}
+    created = it["created_at"]
+    if "import_of" in it.keys() and it["import_of"]:      # WO73: made from her own listing — the day she listed it
+        from thrift_agent import imports                  # (the 9 PM line's "items today" are the day's shares')
+        row = imports.row_of_item(db, iid)
+        created = (row["listed_at"] if row is not None and row["listed_at"] else None) or created
     return {"id": iid, "title": render.get("title"), "brand": render.get("brand"), "size": render.get("size"),
-            "price": it["owner_price"] or render.get("price"), "created_at": it["created_at"],
+            "price": it["owner_price"] or render.get("price"), "created_at": created,
             "updated_at": it["updated_at"],
             # WO45 §7: the API's safety net for an item priced but not live — the status, whether the owner priced
             # it, a test item (never listed), and how many photos it has

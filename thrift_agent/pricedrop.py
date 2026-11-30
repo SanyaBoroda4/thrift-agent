@@ -131,7 +131,10 @@ def clock_of(db: DB, iid: str, rows, now: datetime | None = None,
     if backfilled is None:
         from thrift_agent.ebay import backfill as ebay_backfill
         backfilled = ebay_backfill.items(db)
-    return clock([r for r in rows if not (r["marketplace"] == "ebay" and iid in backfilled)], now)
+    from thrift_agent import imports              # WO73: her own listings' old dates never count (her Poshmark
+    skip = imports.clock_skip(db, iid, rows)      # listing went up in May): the clock starts on the item's new sites
+    return clock([r for r in rows if not (r["marketplace"] == "ebay" and iid in backfilled)
+                  and r["marketplace"] not in skip], now)
 
 
 def not_for_sale(db: DB, it, rows=None) -> str | None:

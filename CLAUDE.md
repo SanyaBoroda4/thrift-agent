@@ -1472,6 +1472,56 @@ backfill waits for its plan (`--not-before`).**
   recordings, replaced for the real items by `thrift ebay record`), `test_ebay_client.py`, `test_ebay_flow.py` (the
   real poster and queue against the fake eBay), `tests/api/test_api_ebay.py`.
 
+## Her own Poshmark listings imported (WO73, `thrift_agent/imports.py`, `tests/test_wo73_import.py`)
+- **The owner's words (2026-11-29):** every active Poshmark listing she made by hand before the agent goes up on
+  Depop, Vinted and eBay; from then on it is the agent's like any item (take-downs on a sale — her original Poshmark
+  listing included —, the 9 PM list, the order reads, the day-14 cut, the day-30 delete-and-relist, her edits the
+  truth); "agent can actually enhance and improve the listing like work on title, description etc."
+- **The inventory** (`thrift import --inventory`, read only): her closet's public page to its END by Poshmark's own
+  paging (`?sort_by=added_desc&max_id=<more.next_max_id>`; verified live 2026-11-29: 48 a page, 3 pages, `more.total`
+  137 — 93 ours, 44 hers; only the available index is shown, sold / reserved / Not For Sale / drafts never), every
+  listing no record of ours holds (`ours_ids`: our rows, the relist's old ones), each read on its own public page
+  (`listing_record`: title, description, brand, department / category / subcategory, size, condition code nwt | uln |
+  ug | uf | none, colours, price, original price, `first_published_at`, likes, the cover then the pictures at
+  `url_large`, the original without the `l_` prefix when it answers). Kept in `<var>/imports/closet-<time>.json`;
+  table `imports` (found → made → ready → queued → live → done | skipped | left).
+- **Duplicates** (`find_duplicates`, again with `--dups`): her own listings elsewhere (the bulk reads' shop files —
+  each record now carries its first photo, `cover` — and eBay's Listing API, SKU not ours) by title AND photo
+  (phash of their cover against every photo of hers; `judge`: ≤ 6, or ≤ 12 with a title that agrees = sure; close or
+  a title alone = doubt). Sure on Vinted → her listing becomes the item's Vinted row (`ADOPT`); sure on Depop / eBay →
+  not listed twice, left there and named (their SKU isn't ours: the take-downs couldn't end them); doubt → not posted
+  on that site, named in the plan. Her listing that is one of OUR items (the pipeline's twin check) → `left`.
+- **The item** (`make_item`): photos in her order in `work/import_<id>/item_01/photos`, batch `import:<id>` (split),
+  `items.import_of`; her price = `owner_price`, her brand (`owner_brand`, "none" when empty — a label that reads
+  otherwise is named in the plan, never changed), category, size, condition (`uf` → good) as her answers, her text the
+  seller note; her Poshmark listing = the Poshmark row (`posted`, her id / address / listing date, fields `imported`,
+  `adopted`, her photo names, her text); `items.hand_edits` seeded with her title / description / brand as `was`.
+  Processed by the worker in a lane of its own (approve.queue: never in front of her cards, 2 a tick —
+  `cli.IMPORTS_A_TICK`); status `imported` until let in, then `posted` (`status_for`). `processed`: her facts kept
+  word for word (`her_lines`: measurements, flaws, materials, never worn, retail, bundle notes — added after the
+  agent's text when it doesn't say them, the closing "Brand:" line last; nothing else ever added: her own flaw words
+  stay on her imports), "keep her text" → her wording on every render, no size → `pipeline.settle_size` (WO58).
+- **The plan** (`thrift import --plan [--send]`): counts, duplicates, eBay's month (250 free less the relists due and
+  the shares' pace, 10 kept: `ebay_plan`; the rest from the next month, eBay only), the pace and the last day, what
+  was decided, the first day's batch with each site's price, five examples hers → mine. Her / his words in the
+  private chat (also `thrift import --go | --skip <words> | --keep-text <words|all>`): "go", "skip <words>", "keep her
+  text [<words>]" (`imports.command`, routed in `approve._route_ops` only while a plan is out).
+- **The pace** (`imports.tick` in the poster's housekeeping, never in the quiet hours): nothing before "go", before
+  `imports.start` (2026-12-01) or while `relist_cycle.boost` runs; `imports.per_day` (12) items a New York day, oldest
+  listing first, only while every new site has room (`room`: its cap less today's listings, what waits there, the
+  relist rows still to post, 3 for her shares); half pace once a site pushes back (`pushback`, ONE 🐢 line);
+  eBay over the month's room → that item without eBay (`late`, queued next month by `let_in_late`). Let in: rows
+  queued on its new sites (behind her new shares in `crosslist.pending`), adopted rows recorded, ONE text edit on her
+  Poshmark listing (title + description, `expect_*` hers; never a brand edit) and on an adopted Vinted one.
+- **What she sees:** ONE silent ✅ card per item at its first NEW site (`crosslist.announce` / `cards_due` hold it
+  while only her own listings are live; `_card(silent=True)`), with every site's link, Poshmark's (hers) too; ONE
+  private line a day "📥 Imported 36 of 44 · Depop 36 · Vinted 30 · eBay 25 · waiting: …" (`progress`, kv
+  `import_progress_said`); the heartbeat's `imports` → thrift-api's 9 PM line " · N imported" (`watch.imported_line`).
+- **The clock** (`pricedrop.clock_of` ← `imports.clock_skip`): her adopted listings (while they are hers) and a late
+  eBay never count — the cut and the relist count from the new sites. At the day-30 relist her Poshmark listing is
+  deleted and posted fresh at her price (`relistcycle._requeue` drops the `adopted` marks). /sync sends an import's
+  `created_at` as her listing date (the 9 PM line's items are the day's shares).
+
 ## Live listing edits and read-backs
 - **`listing_edits`** (`edits.py`; one row per item, site and kind — `category`, `photos`, `text`, `brand`, `size`
   (WO58: her size after the agent's went up, `edits.queue_size`; Poshmark's read-back checks the size too); pending →
@@ -1829,6 +1879,7 @@ backfill waits for its plan (`--not-before`).**
   cleanup`.
 - WO57: `ebay status | price [bases…] [--items N] | plan <item> | validate <item> | first <item> [--yes] | backfill
   [--since D] [--dry-run | --status] | record | spike <item>` (the section "eBay — the fourth site").
+- WO73: `import --inventory | --dups | --plan [--send] | --status | --go | --skip <words> | --keep-text <words|all>` (her own Poshmark listings → Depop, Vinted, eBay).
 - WO54: `cards --backfill [--dry-run]` (the ✅ cards never sent, oldest first; refused in the quiet hours) · `quiet
   [--status | --tick | --post-now | --quiet-now]` · `text <item> --title … | --add-line …` (WO53).
 - **The every-site check** (the owner, 2026-11-27; `thrift_agent/everysite.py`, `thrift everysite [--ask] [--apply]

@@ -80,6 +80,11 @@ CREATE TABLE IF NOT EXISTS relist_cycles (
   item_id TEXT NOT NULL, cycle INTEGER NOT NULL, state TEXT NOT NULL, due_at TEXT, started_at TEXT, done_at TEXT,
   base_price INTEGER, note TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (item_id, cycle)
 );
+CREATE TABLE IF NOT EXISTS imports (
+  listing_id TEXT PRIMARY KEY, url TEXT, item_id TEXT, state TEXT NOT NULL, title TEXT, price REAL, listed_at TEXT,
+  likes INTEGER, data TEXT, dups TEXT, keep_text INTEGER NOT NULL DEFAULT 0, why TEXT, late TEXT, let_in_at TEXT,
+  live_at TEXT, done_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS relist_sites (
   item_id TEXT NOT NULL, marketplace TEXT NOT NULL, cycle INTEGER NOT NULL, state TEXT NOT NULL,
   old_url TEXT, old_listing_id TEXT, old_posted_at TEXT, old_price REAL, price INTEGER, sku TEXT, why TEXT,
@@ -114,6 +119,7 @@ END;
 
 # batch: new → needs_confirm → split | failed
 # item:  new → awaiting_price | needs_info → ready → (posting → posted | drafted | failed) → sold
+#        imported (WO73): made from her own Poshmark listing, processed, waiting to be let in → posted
 #        needs_owner: the poster asked the owner a question; the reply reprocesses the item
 #        dropped: the owner confirmed a held re-share is the same garment as an existing item
 # listing (WO30, one row per item and marketplace — poshmark | depop | vinted; it replaced the `posts` table, whose
@@ -160,8 +166,10 @@ MIGRATIONS = {"items": {"cover_hash": "TEXT", "owner_price": "INTEGER", "owner_c
                         "no_relist": "TEXT",             # WO71: the owner's 'no relist' (when she said it)
                         "test": "INTEGER",               # WO45 §2: a test share's item — its card goes to the private
               #                                            chat marked 🧪, the poster refuses it
-                        "photos_expected": "INTEGER"},   # WO45 §6: the share's `done N` when the item was made from
+                        "photos_expected": "INTEGER",    # WO45 §6: the share's `done N` when the item was made from
               #                                            part of it — the card says "3 of 4 photos"
+                        "import_of": "TEXT"},            # WO73: her own Poshmark listing's id — the item was made from
+              #                                            it (imports.py; her listing is its Poshmark row)
               "batches": {"test": "INTEGER"},            # WO45 §2: from a test share (the Shortcut's test copy)
               # WO51 §6: what an open share waits for (shares.refresh_open) — its items, how many had their card, the
               # state (work | her | send | orphan | done), the words, when it last moved; synced for the API's watchdog

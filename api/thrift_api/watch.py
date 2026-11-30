@@ -523,6 +523,21 @@ def relisted_line(db: Database, day: str) -> str:
     return f" · {n} relisted"
 
 
+def imported_line(db: Database, day: str) -> str:
+    """WO73 (the owner, 2026-11-29: her own Poshmark listings from before the agent go up on Depop, Vinted and eBay):
+    " · 4 imported" for the 9 PM line — the items live on their first new site that day, from the Mac's heartbeat
+    (`imports.today`, its `day`); nothing when it is 0, absent, or not today's."""
+    row = db.one("SELECT last_seen, info FROM heartbeats WHERE source = 'mac'")
+    info = core._loads(row["info"]) if row and row["info"] else None
+    got = (info or {}).get("imports")
+    if not isinstance(got, dict) or str(got.get("day") or "") != day:
+        return ""
+    n = got.get("today")
+    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+        return ""
+    return f" · {n} imported"
+
+
 def evening_line(db: Database, now: datetime | None = None, mode: str | None = None) -> str | None:
     """§9, once a local day in the 21:00 hour: "📊 Today: 7 shares → 8 items, 7 live on all 3 sites with all photos,
     1 waiting for a size." to the private chat. Returns the line, or None when it isn't the hour or it went already.
@@ -569,7 +584,8 @@ def evening_line(db: Database, now: datetime | None = None, mode: str | None = N
     from .stalls import today_line
     text = (f"{head}: {len(shares)} share{'s' if len(shares) != 1 else ''} → {len(item_ids)} item"
             f"{'s' if len(item_ids) != 1 else ''}, {live_all} live on all {len(sites)} sites with all photos"
-            + (f", {n_wait} waiting for a size" if n_wait else "") + relisted_line(db, day) + "."
+            + (f", {n_wait} waiting for a size" if n_wait else "") + relisted_line(db, day) + imported_line(db, day)
+            + "."
             + questions_line(db, day)
             + _cleanup_today(db, day)
             + "\n" + today_line(db, day, now)          # WO70 §3: shared · priced · posted per site · waiting

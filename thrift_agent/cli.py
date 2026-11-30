@@ -52,16 +52,24 @@ def init() -> None:
     print(f"[green]ok[/] role={s['machine_role']} inbox={s.path('inbox')}")
 
 
+IMPORTS_A_TICK = 2      # WO73: items made from her own Poshmark listings processed a tick (they come after hers)
+
+
 def _tick(s, db) -> int:
     """Register what the iPhone shared, then process every new batch and item in the owner's queue order (WO20), one
     at a time and looking again after each: the card the owner needs next is ready first, and an item sent back for
     reprocessing by an answer jumps ahead of the rest. Each is taken once per tick."""
     n = _scan_inbox(s, db)
     done: set[tuple[str, str]] = set()
+    imported = 0
     while job := next((j for j in approve.processing_order(db) if j not in done and not waiting_retry(db, j[1])),
                       None):
         done.add(job)
         kind, ref = job
+        if kind == approve.NEW_ITEM and (row := db.item(ref)) is not None and row["import_of"]:
+            if imported >= IMPORTS_A_TICK:
+                break           # WO73: her own listings' items go two a tick — a share of hers is looked for between
+            imported += 1
         started = time.monotonic()                       # the Mac's clock that stops while it sleeps
         slept = _sleep_watch()
         if kind == approve.NEW_BATCH:
@@ -401,8 +409,12 @@ def beat_info(db) -> dict:
         ebay = ebay_duties.beat(settings(), db)
     except Exception as e:  # noqa: BLE001 — the heartbeat never fails for one part of it
         ebay = {"on": False, "error": type(e).__name__}
-    from thrift_agent import relistcycle                   # WO71: the 9 PM "Today: … · 7 relisted"
-    return {"relists": relistcycle.beat(settings(), db),
+    from thrift_agent import imports, relistcycle          # WO71: the 9 PM "Today: … · 7 relisted"
+    try:                                                   # WO73: "… · 4 imported"
+        imported = imports.beat(settings(), db)
+    except Exception as e:  # noqa: BLE001 — the heartbeat never fails for a line
+        imported = {"error": type(e).__name__}
+    return {"relists": relistcycle.beat(settings(), db), "imports": imported,
             "inbox_look": kv(alerts.SCAN_DONE), "progress": kv(alerts.PROGRESS), "uploads_poll": kv(uploads.LAST_POLL),
             "cleanup": kv(cleanup.LAST), "formcheck": formcheck.beat(db),   # WO52 §3: the 9 PM sites line
             "sites": health.beat(db), "alarms": alarm.beat(db),            # WO53 §3: why a site is ✗, the 🚨 said
@@ -2353,3 +2365,71 @@ def eval_(fixtures: Path = Path("eval/fixtures")) -> None:
 
 if __name__ == "__main__":
     app()
+
+
+@app.command("import")
+def import_cmd(inventory: bool = typer.Option(False, "--inventory", help="READ her closet to its end (Poshmark's own "
+                                              "paging, plain HTTP), record every available listing of hers no record "
+                                              "of ours holds, download its photos, make its item (the worker writes "
+                                              "its listing), compare it with her own listings on Vinted, Depop, eBay"),
+               dups: bool = typer.Option(False, "--dups", help="compare the imports with her own listings elsewhere "
+                                         "again (after a fresh bulk read of the shops)"),
+               plan: bool = typer.Option(False, "--plan", help="the plan: counts, duplicates, eBay's month, the pace, "
+                                         "the first day's batch with prices, five examples of her text and mine"),
+               send: bool = typer.Option(False, "--send", help="with --plan: to the owner's private chat"),
+               status: bool = typer.Option(False, "--status", help="every import and where it stands"),
+               go: bool = typer.Option(False, "--go", help="the twin of “go”: the imports start (after the relist "
+                                       "speed-up)"),
+               skip: str = typer.Option(None, "--skip", help="the twin of “skip <words>”: those items never imported"),
+               keep_text: str = typer.Option(None, "--keep-text", help="the twin of “keep her text [<words>]” ('all': "
+                                             "every item)")) -> None:
+    """WO73: her own Poshmark listings (made by hand before the agent) go up on Depop, Vinted and eBay and are the
+    agent's from then on (thrift_agent/imports.py). Nothing here posts: the running poster lets the items in, a day's
+    share at a time, after “go” and after the relist speed-up."""
+    from thrift_agent import crosslist, imports, quiet
+    s, db = settings(), _db()
+    if (inventory or dups or send) and quiet.is_quiet(None, db):
+        print("[yellow]refused: the quiet hours (8:30 AM – 2:00 PM) — nothing runs on the Mac then[/]")
+        raise typer.Exit(1)
+    if inventory:
+        got = imports.inventory(s, db)
+        print(got)
+        if not got.get("read"):
+            raise typer.Exit(1)
+        made = imports.make_items(s, db)
+        print(f"{len(made)} items made (their photos downloaded) — the worker writes their listings")
+    if inventory or dups:
+        ebay_hers = None
+        if "ebay" in crosslist.enabled(s):
+            try:
+                from thrift_agent import brands
+                from thrift_agent.ebay.poster import EbayPoster
+                poster = EbayPoster(s, brands.for_settings(s))
+
+                async def go_ebay():
+                    listings, _complete = await poster.client.active()
+                    return [{"url": x.url, "title": x.title, "text": x.title, "cover": (x.photos or [None])[0],
+                             "price": x.price, "description": x.description} for x in listings if not poster.ours(x)]
+                ebay_hers = asyncio.run(go_ebay())
+            except Exception as e:  # noqa: BLE001 — eBay unreadable: compared without it, said
+                print(f"[yellow]eBay not read: {type(e).__name__}: {e}[/]")
+        elsewhere = imports.her_listings_elsewhere(s, db, ebay_hers)
+        print({site: len(x) for site, x in elsewhere.items()}, "of her own listings elsewhere;",
+              {site: sum(1 for y in x if y.get("cover")) for site, x in elsewhere.items()}, "with a cover")
+        found = imports.find_duplicates(s, db, elsewhere)
+        for lid, f in found.items():
+            print(lid, {site: (d["verdict"], d["dist"], d["score"], d["url"]) for site, d in f.items()})
+    if go:
+        print(imports.answer(s, db, "go", "", by="cli"))
+    if skip:
+        print(imports.answer(s, db, "skip", skip, by="cli"))
+    if keep_text:
+        print(imports.answer(s, db, "keep", "" if keep_text.lower() == "all" else keep_text, by="cli"))
+    if plan:
+        msgs = imports.send_plan(s, db) if send else imports.plan_messages(s, db)
+        for m in msgs:
+            print(m, "\n")
+    if status or not (inventory or dups or plan or go or skip or keep_text):
+        for line in imports.status_lines(db):
+            print(escape(line))
+        print(imports.counts(db), "·", imports.started(s, db) or "running")

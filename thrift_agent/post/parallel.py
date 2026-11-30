@@ -1206,6 +1206,9 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
                         relistcycle.progress(s, db)
                     except Exception as e:  # noqa: BLE001 — a line, never the housekeeping's end
                         db.log(None, "relist_progress_failed", f"{type(e).__name__}: {e}"[:200])
+            if not dry and cross and not quiet_hold(s, db):  # WO73: her own listings' items let in, followed, the
+                from thrift_agent import imports            #   day's line (after "go" and the relist speed-up)
+                imports.tick(s, db)
             if (not dry and photocheck.due(db) and not runner._paused(db) and not quiet_hold(s, db)   # WO45 §6, WO54
                     and not any(sales.first_waits(db, mp) for mp in cross)):    # 2026-11-28: a sale's take-downs first
                 await photocheck.run(s, db, ps)
