@@ -538,6 +538,12 @@ def run(interval: int = 15) -> None:
             print(f"brand rule applied: {', '.join(changed)}")
     except Exception as e:  # noqa: BLE001 — never the reason the worker doesn't start
         db.log(None, "error", f"brand rule: {type(e).__name__}: {e}")
+    try:
+        from thrift_agent import imports
+        if fixed := imports.repair(db):                     # WO73: her NWT imports made with Poshmark's code
+            print(f"imports repaired: {', '.join(fixed)}")
+    except Exception as e:  # noqa: BLE001 — never the reason the worker doesn't start
+        db.log(None, "error", f"imports repair: {type(e).__name__}: {e}")
     bot = approve.bot_for(s)
     print(f"worker watching {s.path('inbox')}" + (" — Telegram on" if bot else " — Telegram off (dev: messages print)"))
     # The daily window (WO28): its first step() is the start's catch-up — the inbox, "Back online" when there is work,

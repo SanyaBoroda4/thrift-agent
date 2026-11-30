@@ -173,7 +173,7 @@ def test_each_one_becomes_an_item_with_her_price_photos_and_poshmark_listing(s, 
     [iid] = made(s, db, listing(SHE, "Zara satin blouse", price=40, n_photos=4, size="M", condition="nwt"))
     it = db.item(iid)
     assert it["import_of"] == SHE and it["status"] == "new" and it["owner_price"] == 40
-    assert it["owner_brand"] == "Zara" and it["owner_size"] == "M" and it["owner_condition"] == "nwt"
+    assert it["owner_brand"] == "Zara" and it["owner_size"] == "M" and it["owner_condition"] == "NWT"
     assert loads(it["owner_category"]) == {"department": "Women", "category": "Tops", "subcategory": "Blouses"}
     photos = sorted((s.path("work") / f"import_{SHE}" / "item_01" / "photos").glob("*.jpg"))
     assert [p.name for p in photos] == ["01.jpg", "02.jpg", "03.jpg", "04.jpg"]       # her cover first, her order
@@ -199,6 +199,52 @@ def test_no_size_on_her_listing_is_decided_never_skipped(s, db, monkeypatch):
 def test_fair_on_her_listing_is_good_never_fair(s, db):
     [iid] = made(s, db, listing(SHE, "Zara top", condition="uf"))
     assert db.item(iid)["owner_condition"] == "good"
+
+
+def test_every_condition_of_hers_is_one_the_schema_and_the_prices_know():
+    """Live 2026-11-30 12:53 AM: her NWT imports carried Poshmark's own code "nwt" and failed the price step
+    (KeyError 'nwt' in condition_multiplier) — every code maps onto our Condition names."""
+    from typing import get_args
+
+    import yaml
+
+    from thrift_agent.schema import Condition
+    from thrift_agent.brain.price import price  # noqa: F401 — the step that failed
+    multipliers = yaml.safe_load(open("config/settings.yaml", encoding="utf-8"))["pricing"]["condition_multiplier"]
+    for code, cond in imports.CONDITION.items():
+        assert cond in get_args(Condition) and cond in multipliers, (code, cond)
+
+
+def test_an_empty_brand_field_is_no_no_brand_of_hers(s, db):
+    """Live 2026-11-30: "Kendall + Kylie Striped Swimsuit Set" — the brand in her title, her brand field empty — went
+    "no brand" everywhere. An empty field leaves the brand to the brand rule (her title is in the seller note); what
+    it decided is named in the plan; the first install's "none" is taken back and the item written again."""
+    [iid] = made(s, db, listing(SHE, "Kendall + Kylie Striped Swimsuit Set Size: S", brand=""))
+    it = db.item(iid)
+    assert it["owner_brand"] is None and "Kendall + Kylie" in it["note"]
+    db.set_item(iid, renders={"poshmark": {"title": "Kendall + Kylie Striped Bikini Set size S",
+                                           "description": "Striped bikini."}},
+                facts={"brand": {"value": "Kendall + Kylie", "source": "note", "confidence": 0.9}},
+                status=imports.status_for(db, iid))
+    imports.processed(s, db, iid)
+    notes = imports.data_of(imports.row_of_item(db, iid))["notes"]
+    assert any("no brand on her listing — listed as “Kendall + Kylie”" in n for n in notes)
+    db.set_item(iid, owner_brand="none")                                  # as the first install made it
+    assert imports.repair(db) == [iid]
+    it = db.item(iid)
+    assert it["owner_brand"] is None and it["status"] == "new"            # written again, her title's brand read
+    db.set_item(iid, owner_brand="none")
+    imports._set(db, imports.row_of_item(db, iid)["listing_id"], state=imports.QUEUED)
+    assert imports.repair(db) == []                                       # let in already: never changed
+
+
+def test_an_import_made_with_poshmarks_code_is_repaired_and_processed_again(s, db):
+    [iid] = made(s, db, listing(SHE, "Zara blouse", condition="nwt"))
+    db.set_item(iid, owner_condition="nwt", status="failed")             # as the first install made it
+    assert imports.repair(db) == [iid]
+    it = db.item(iid)
+    assert it["owner_condition"] == "NWT" and it["status"] == "new"
+    assert imports.repair(db) == []                                       # idempotent
 
 
 # ---------------------------------------------------------------- her facts kept, none invented
@@ -288,6 +334,48 @@ def test_a_sure_duplicate_on_ebay_is_left_out_there_and_said(s, db, monkeypatch)
                                               "cover": "https://e/c.jpg"}]}, fetch=fetcher({"https://e/c.jpg": cover}))
     row = imports.row_of_item(db, iid)
     assert "isn't the agent's" in imports.left_out(row, "ebay") and "ebay" not in imports.targets(s, db, row)
+
+
+def test_vinted_shop_records_without_an_address_are_compared_and_adopted(s, db, monkeypatch):
+    """Live 2026-11-30 12:56 AM: Vinted's wardrobe records carry an id and no address — all 207 were dropped before
+    the comparison and her Vinted listings were never checked. The address is built from the id (as our rows hold
+    it); her hidden listing is never adopted (a doubt: not posted there); a draft and one of ours aren't hers."""
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    other = "7" * 24
+    made(s, db, listing(SHE, "Zara satin blouse white", n_photos=2),
+         listing(other, "Levi's 501 jeans", seed=5, n_photos=2, brand="Levi's"))
+    iid, iid2 = (imports.rows(db)[n]["item_id"] for n in (0, 1))
+    if imports.rows(db)[0]["listing_id"] != SHE:
+        iid, iid2 = iid2, iid
+    db.upsert_listing("i_ours", "vinted", status="posted", url="https://www.vinted.com/items/900", listing_id="900")
+    shop = {"site": "vinted", "at": iso(NOW), "complete": True, "total": 4, "source": "wardrobe", "listings": [
+        {"id": "900", "title": "Ours", "price": "20.0", "photos": 3, "is_closed": False, "is_hidden": False,
+         "is_draft": False, "is_reserved": False, "brand": "", "cover": "https://v/ours.jpg"},
+        {"id": "901", "title": "Zara blouse", "price": "35.0", "photos": 2, "is_closed": False, "is_hidden": False,
+         "is_draft": False, "is_reserved": False, "brand": "Zara", "cover": "https://v/901.jpg"},
+        {"id": "902", "title": "Levi's jeans", "price": "50.0", "photos": 2, "is_closed": False, "is_hidden": True,
+         "is_draft": False, "is_reserved": False, "brand": "Levi's", "cover": "https://v/902.jpg"},
+        {"id": "903", "title": "Ten dragon eggs", "price": "2.0", "photos": 3, "is_closed": False,
+         "is_hidden": False, "is_draft": True, "is_reserved": False, "brand": "", "cover": "https://v/903.jpg"}]}
+    folder = s.path("db").parent / "shops"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "vinted.json").write_text(json.dumps(shop), encoding="utf-8")
+    elsewhere = imports.her_listings_elsewhere(s, db)
+    assert [x["url"] for x in elsewhere["vinted"]] == ["https://www.vinted.com/items/901",
+                                                       "https://www.vinted.com/items/902"]
+    covers = {"https://v/901.jpg": fetcher()(f"https://cdn/{SHE}/l_1c.jpg"),
+              "https://v/902.jpg": fetcher()(f"https://cdn/{other}/l_5c.jpg")}
+    found = imports.find_duplicates(s, db, elsewhere, fetch=fetcher(covers))
+    assert found[SHE]["vinted"]["verdict"] == "sure"
+    assert found[other]["vinted"]["verdict"] == "doubt" and found[other]["vinted"]["hidden"]
+    assert "hidden there" in imports.left_out(imports.row_of_item(db, iid2), "vinted")
+    for i in (iid, iid2):
+        processed(s, db, i)
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    v = db.listing(iid, "vinted")
+    assert v["status"] == "posted" and v["url"] == "https://www.vinted.com/items/901" and v["listing_id"] == "901"
+    assert db.listing(iid2, "vinted") is None                       # her hidden one: nothing posted beside it
 
 
 def test_photos_that_differ_are_no_duplicate(s, db):

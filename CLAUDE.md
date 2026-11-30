@@ -1491,9 +1491,14 @@ backfill waits for its plan (`--not-before`).**
   a title alone = doubt). Sure on Vinted → her listing becomes the item's Vinted row (`ADOPT`); sure on Depop / eBay →
   not listed twice, left there and named (their SKU isn't ours: the take-downs couldn't end them); doubt → not posted
   on that site, named in the plan. Her listing that is one of OUR items (the pipeline's twin check) → `left`.
+  Vinted's wardrobe records carry an id and NO address (`shop_url` builds `vinted.com/items/<id>`; live 2026-11-30
+  12:56 AM all 207 were dropped before the comparison); her HIDDEN listing there is a doubt, never adopted.
 - **The item** (`make_item`): photos in her order in `work/import_<id>/item_01/photos`, batch `import:<id>` (split),
-  `items.import_of`; her price = `owner_price`, her brand (`owner_brand`, "none" when empty — a label that reads
-  otherwise is named in the plan, never changed), category, size, condition (`uf` → good) as her answers, her text the
+  `items.import_of`; her price = `owner_price`, her brand (`owner_brand` — a label that reads otherwise is named in
+  the plan, never changed; an EMPTY brand field sets none: the brand rule decides from the label and her title in the
+  seller note, named in the plan — live 2026-11-30 "Kendall + Kylie" had gone "no brand"), category, size, condition
+  (Poshmark's code → our Condition names: nwt → NWT — live 2026-11-30 "nwt" failed the price step, KeyError —, `uf`
+  → good; `imports.repair` at the worker's start puts the first install's items right) as her answers, her text the
   seller note; her Poshmark listing = the Poshmark row (`posted`, her id / address / listing date, fields `imported`,
   `adopted`, her photo names, her text); `items.hand_edits` seeded with her title / description / brand as `was`.
   Processed by the worker in a lane of its own (approve.queue: never in front of her cards, 2 a tick —

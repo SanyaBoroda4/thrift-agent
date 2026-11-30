@@ -363,6 +363,20 @@ def _fetch(url: str) -> bytes | None:
         return None
 
 
+def shop_url(site: str, rec: dict) -> str | None:
+    """A shop record's listing address: its own, else built from its id (Vinted's wardrobe JSON gives an id and no
+    address — live 2026-11-30 12:56 AM: all 207 of its records lacked one, so her 50-odd Vinted listings were never
+    compared and an import already on Vinted would have gone up there twice) or its slug (Depop) — the same form our
+    own rows hold (vinted.com/items/<id>, depop.com/products/<slug>/)."""
+    if rec.get("url"):
+        return rec["url"]
+    if site == "vinted" and str(rec.get("id") or "").isdigit():
+        return f"https://www.vinted.com/items/{rec['id']}"
+    if site == "depop" and rec.get("slug"):
+        return f"https://www.depop.com/products/{rec['slug']}/"
+    return None
+
+
 def her_listings_elsewhere(s: Settings, db: DB, ebay_listings: list[dict] | None = None) -> dict[str, list[dict]]:
     """Her own listings on Vinted, Depop and eBay — those no record of ours holds: {site: [{"url", "title", "text",
     "cover", "price"}]}. Vinted / Depop from the bulk reads' shop files (photocheck.save_shop), eBay as given (the
@@ -380,14 +394,15 @@ def her_listings_elsewhere(s: Settings, db: DB, ebay_listings: list[dict] | None
             shop = {}
         mine = []
         for x in shop.get("listings") or []:
-            url, lid = x.get("url"), str(x.get("id") or x.get("slug") or "")
+            url, lid = shop_url(site, x), str(x.get("id") or x.get("slug") or "")
             if not url or (site, url) in held or (site, lid) in held_ids or (site, x.get("slug")) in held_ids:
                 continue
             if x.get("sold") or x.get("is_closed") or x.get("is_draft"):
                 continue
             text = x.get("title") or str(x.get("description") or "").split("\n", 1)[0]
             mine.append({"url": url, "title": text, "text": f"{text} {x.get('brand') or ''}".strip(),
-                         "cover": x.get("cover"), "price": x.get("price"), "description": x.get("description")})
+                         "cover": x.get("cover"), "price": x.get("price"), "description": x.get("description"),
+                         **({"hidden": True} if x.get("is_hidden") else {})})
         out[site] = mine
     if ebay_listings is not None:
         out["ebay"] = [x for x in ebay_listings if x.get("url") and ("ebay", x["url"]) not in held]
@@ -443,11 +458,14 @@ def find_duplicates(s: Settings, db: DB, elsewhere: dict[str, list[dict]], fetch
                 verdict = judge(score, dist)
                 if verdict is None:
                     continue
+                if verdict == "sure" and x.get("hidden"):
+                    verdict = "doubt"         # her HIDDEN listing: not live, never adopted, nothing posted beside it
                 rank = (verdict == "sure", -(dist if dist is not None else 99), score)
                 if best is None or rank > best[0]:
                     best = (rank, {"url": x["url"], "title": x.get("title"), "score": score, "dist": dist,
                                    "verdict": verdict, "price": x.get("price"),
-                                   "description": x.get("description")})
+                                   "description": x.get("description"),
+                                   **({"hidden": True} if x.get("hidden") else {})})
             if best is not None:
                 found[site] = best[1]
         _set(db, row["listing_id"], dups=found)
@@ -483,13 +501,18 @@ def left_out(row, site: str) -> str | None:
             return None
         return (f"her own {crosslist.LABEL.get(site, site)} listing is this item (the same photo) — not listed twice; "
                 f"it isn't the agent's (its SKU isn't ours), so a sale elsewhere doesn't end it: {d.get('url')}")
+    if d.get("hidden"):
+        return (f"her own {crosslist.LABEL.get(site, site)} listing “{str(d.get('title'))[:60]}”, hidden there, "
+                f"is maybe this item — not posted there: {d.get('url')}")
     return (f"maybe her own {crosslist.LABEL.get(site, site)} listing “{str(d.get('title'))[:60]}” — not posted "
             f"there: {d.get('url')}")
 
 
 # ---------------------------------------------------------------- 3. each one becomes an item
 
-CONDITION = {"nwt": "nwt", "uln": "like_new", "ug": "good", "uf": "good"}     # never Fair (a fair reading is Good)
+# Poshmark's code → our Condition (schema.Condition, pricing.condition_multiplier's keys; never Fair: a fair reading is
+# Good). Live 2026-11-30 12:53 AM: "nwt" (Poshmark's own code) failed her NWT imports' price step — KeyError 'nwt'.
+CONDITION = {"nwt": "NWT", "uln": "like_new", "ug": "good", "uf": "good"}
 CONDITION_WORDS = {"nwt": "New With Tags", "uln": "Like New", "ug": "Good", "uf": "Fair"}
 
 
@@ -566,8 +589,11 @@ def make_item(s: Settings, db: DB, row, fetch=None) -> str | None:
             bid = b["id"]
         db.set_batch(bid, status="split", segmentation={"groups": [list(range(len(names)))], "import": lid})
         iid = db.add_item(bid, 1, str(base / "item_01"), note=note)
+        # her brand field is her brand; an EMPTY one is no "no brand" of hers (live 2026-11-30: "Kendall + Kylie
+        # Striped Swimsuit Set" — the brand in her title only — lost it everywhere): the brand rule decides, from the
+        # label and her title in the seller note, as for any share
         fields: dict = {"import_of": lid, "owner_price": int(round(float(rec.get("price") or 0))) or None,
-                        "owner_brand": rec.get("brand") or "none",
+                        **({"owner_brand": rec["brand"]} if rec.get("brand") else {}),
                         "hand_edits": json.dumps({k: {"was": [v]} for k, v in (
                             ("title", rec.get("title")), ("description", rec.get("description")),
                             ("brand", rec.get("brand"))) if v})}
@@ -598,6 +624,32 @@ def make_items(s: Settings, db: DB, fetch=None, limit: int | None = None) -> lis
         if (iid := make_item(s, db, row, fetch)) is not None:
             out.append(iid)
     return out
+
+
+def repair(db: DB) -> list[str]:
+    """The worker's start (idempotent), for imports made by the first install (2026-11-30 12:53 AM): a condition our
+    schema doesn't name — Poshmark's own code "nwt" — takes its name (`CONDITION`), the one whose processing failed on
+    it goes back to the worker; a "no brand" made from her EMPTY brand field is no answer of hers — taken back, and
+    the item written again (not let in yet) so her title's brand can be read. Returns the items put right."""
+    known = set(CONDITION.values()) | {"NWOT", "excellent"}
+    fixed = []
+    for it in db.conn.execute("SELECT i.id, i.status, i.owner_condition, i.owner_brand, m.data, m.state FROM items i "
+                              "JOIN imports m ON m.item_id = i.id WHERE i.import_of IS NOT NULL").fetchall():
+        values: dict = {}
+        if it["owner_condition"] and it["owner_condition"] not in known and (
+                cond := CONDITION.get(str(it["owner_condition"]).lower())) is not None:
+            values["owner_condition"] = cond
+        if it["owner_brand"] == "none" and not (loads(it["data"]) or {}).get("brand") and it["state"] in WAITING:
+            values["owner_brand"] = None
+        if not values:
+            continue
+        if it["status"] == "failed" or ("owner_brand" in values and it["status"] in (STATUS, "ready")):
+            values["status"] = "new"
+        db.set_item(it["id"], **values)
+        db.log(it["id"], "import_repaired", {**{k: v for k, v in values.items() if k != "status"},
+                                            "was": it["status"], "now": values.get("status", it["status"])})
+        fixed.append(it["id"])
+    return fixed
 
 
 # ---------------------------------------------------------------- after the worker's processing
@@ -715,10 +767,15 @@ def processed(s: Settings, db: DB, iid: str) -> dict:
     if read is not None and (got := loads(read["detail"]) or {}):
         from thrift_agent import brands
         theirs, mine = rec.get("brand"), got.get("brand")
-        if mine and float(got.get("confidence") or 0) >= 0.85 and got.get("seen") == "read" and (
-                not theirs or brands.key(theirs) != brands.key(mine)) and not (
-                theirs and (brands.extends(theirs, mine) or brands.extends(mine, theirs))):
-            notes.append(f"her brand is “{theirs or 'none'}”, the label reads “{mine}” — kept hers")
+        if theirs and mine and float(got.get("confidence") or 0) >= 0.85 and got.get("seen") == "read" and (
+                brands.key(theirs) != brands.key(mine)) and not (
+                brands.extends(theirs, mine) or brands.extends(mine, theirs)):
+            notes.append(f"her brand is “{theirs}”, the label reads “{mine}” — kept hers")
+    if not rec.get("brand"):                             # no brand field of hers: the brand rule's decision, named
+        final = ((loads(it["facts"]) or {}).get("brand") or {}) if it["facts"] else {}
+        value = final.get("value") if isinstance(final, dict) else None
+        notes.append(f"no brand on her listing — listed as “{value}” (read from {final.get('source') or 'the photos'})"
+                     if value else "no brand on her listing — none read, listed without one")
     gate = loads(it["gate"]) or {}
     twin = next((r for r in gate.get("reasons") or [] if "looks like item" in str(r)), None)
     values: dict = {"data": {**rec, "notes": notes}}
