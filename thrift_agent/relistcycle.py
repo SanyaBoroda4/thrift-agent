@@ -902,11 +902,22 @@ def _boost_cycles(s: Settings | None, db: DB, now: datetime) -> list:
 def boost_settled(s: Settings | None, db: DB, now: datetime | None = None) -> bool:
     """The speed-up's relisting is finished (the owner, 2026-11-30: her imports start "as soon as the relisting is
     finished"): none of its items is still in line for its delete (`due`) or deleted and waiting to go up again
-    (`deleted`). An item held by an open offer (2 days at most), reserved, or failed is no relisting under way."""
+    (`deleted`). An item held by an open offer (2 days at most), reserved, or failed is no relisting under way, nor
+    one in line on a site that can't delete today (`hold`: its pace done or its cap taken — live 2026-11-30: Vinted
+    slowed to 10 a day held two until midnight, and the imports would have waited all day for them)."""
     now = now or _now()
     keys = {(c["item_id"], c["cycle"]) for c in _boost_cycles(s, db, now)}
-    return not any((r["item_id"], r["cycle"]) in keys and r["state"] in (DUE, DELETED)
-                   for r in db.conn.execute("SELECT item_id, cycle, state FROM relist_sites").fetchall())
+    held: dict[str, bool] = {}
+
+    def moving(r) -> bool:
+        if r["state"] == DELETED:
+            return True
+        if r["marketplace"] not in held:
+            held[r["marketplace"]] = hold(s, db, r["marketplace"], now) is not None
+        return not held[r["marketplace"]]
+
+    return not any((r["item_id"], r["cycle"]) in keys and r["state"] in (DUE, DELETED) and moving(r)
+                   for r in db.conn.execute("SELECT item_id, marketplace, cycle, state FROM relist_sites").fetchall())
 
 
 def progress_text(s: Settings | None, db: DB, now: datetime | None = None) -> str | None:

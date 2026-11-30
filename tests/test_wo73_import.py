@@ -564,6 +564,11 @@ def test_nothing_is_let_in_before_go_or_while_the_relist_boost_runs(s, db, monke
     assert imports.let_in(s, db, NOW) == [] and "speed-up" in imports.started(s, db, NOW)
     db.conn.execute("UPDATE relist_sites SET state='skipped', why='an open offer' WHERE item_id='i_old'")
     assert imports.started(s, db, NOW) is None
+    # in line on a site that can't delete today (live: Vinted slowed to 10 a day, two held until midnight)
+    db.conn.execute("UPDATE relist_sites SET state='due', why=NULL WHERE item_id='i_old'")
+    monkeypatch.setattr(rc, "hold", lambda s_, db_, site, now=None: "Depop is back to its old pace" if site == "depop"
+                        else None)
+    assert imports.started(s, db, NOW) is None
     assert imports.let_in(s, db, NOW) == [iid]
 
 
