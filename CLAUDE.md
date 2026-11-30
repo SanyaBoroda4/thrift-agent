@@ -435,7 +435,8 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   a rule (an all-caps word of 4+ letters not an acronym; capitals over 35% — `caps_share_max`; codes: letters+digits
   mixed, "RN 54867", SKU, our ids, 5+ digit numbers — sizes like 34DD / W32 / 2-Piece fine; repeated words; "size
   size"; condition words but New; HTML artefacts; emoji / odd characters; a slash; over length); `fix` repairs it (brand
-  as a shop sign — `data/brand_display.json`: BCBGMAXAZRIA → BCBG Max Azria, FARM Rio → Farm Rio, MNG (Mango) → Mango;
+  as a shop sign — `data/brand_display.json`: BCBGMAXAZRIA → BCBG Max Azria, FARM Rio → Farm Rio, MNG (Mango) → Mango,
+  L*Space → LSpace; a character no title takes is left out of the sign, `display_brand` — live 2026-11-30 "l*space" lost;
   aims at ≤ 29% capitals, `caps_share_safe`). `titles.shop_window` ends every title; still failing → ONE model rewrite
   (`pipeline.shop_window_title`, `titles.rewrite`); checked again at mapping (`catalogs.vinted.vinted_title`,
   `map_depop`, `crosslist.strict_title`) and before Poshmark's form (`runner.shop_window_render`); a title that still
@@ -1499,7 +1500,8 @@ backfill waits for its plan (`--not-before`).**
   stray end period dropped, "Rhythm."; an EMPTY field sets none: the brand rule decides from the label and her title
   in the seller note — live 2026-11-30 "Kendall + Kylie" had gone "no brand"), the size (`her_size`: "OS" / "One
   Size" / "Various" and an EU number on adult shoes are none — live "size OS", "size Various", "size 37" for her
-  "size 7" in titles; the label, her note or WO58 decide, named), the condition (Poshmark's code → our Condition: nwt
+  "size 7" in titles; the label, her note or WO58 decide, named; the seller note names only a real size — "Size: OS"
+  there was read back as "size OS"), the condition (Poshmark's code → our Condition: nwt
   → NWT — live "nwt" failed the price step, KeyError —, but NWT with her own "worn twice" / "I wore" → Like New
   (`WORN`), `uf` → good); `imports.repair` at the worker's start, ONCE per version (kv `imports_repaired`), gives the
   first installs' items these answers and writes the changed ones again (never one let in, never a later

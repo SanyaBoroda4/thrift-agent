@@ -256,6 +256,9 @@ def test_her_fields_are_answers_only_when_real_ones():
     for still_new in ("New, just tried on", "New, never worn", "Can be worn with jeans or a skirt.", "New with tags"):
         assert a({"condition": "nwt", "description": still_new})["owner_condition"] == "NWT", still_new
     assert a({"condition": "uln", "description": "I wore it twice"})["owner_condition"] == "like_new"
+    # the seller note never tells the model a size that isn't one (live: "Size: OS" read back as "size OS")
+    assert "Size:" not in imports.note_of({"title": "Michael Kors purse NEW", "size": "OS"})
+    assert "Size: M" in imports.note_of({"title": "Zara top", "size": "M"})
 
 
 def test_the_plan_names_her_size_and_condition_fields_it_did_not_take(s, db, monkeypatch):
@@ -279,6 +282,12 @@ def test_the_first_installs_items_are_repaired_once_never_a_later_correction(s, 
     assert (it["owner_size"], it["owner_brand"], it["owner_condition"], it["status"]) == (None, "Rhythm", "NWT", "new")
     db.set_item(iid, owner_brand="Rhythm Label")                          # a later correction (thrift edit)
     assert imports.repair(db) == [] and db.item(iid)["owner_brand"] == "Rhythm Label"
+
+
+def test_an_import_whose_title_lost_its_brand_is_written_again(s, db):
+    [iid] = made(s, db, listing(SHE, "LSpace Blush Pink Textured Striped Top size Small", brand="l*space"))
+    db.set_item(iid, status=imports.STATUS, gate={"decision": "publish", "reasons": ["brand missing from title"]})
+    assert imports.repair(db) == [iid] and db.item(iid)["status"] == "new"
 
 
 def test_the_plan_fits_telegrams_limit_whatever_its_length():

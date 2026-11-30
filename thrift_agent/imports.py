@@ -522,7 +522,9 @@ WORN = re.compile(r"\b(?:worn|wore|used)\s+(?:it\s+|them\s+)?(?:once|twice|a\s+(
                   r"time|two\s+times|only\s+(?:once|twice)|briefly|lightly|gently)|\b(?:gently|lightly|barely)\s+(?:worn|"
                   r"used)\b|\bI\s+wore\b|\bpre-?(?:loved|owned)\b", re.IGNORECASE)
 NOT_A_SIZE = {"os", "one size", "onesize", "o/s", "various", "n/a", "na", "none", "other", "-"}
-REPAIR_KEY, REPAIR_VERSION = "imports_repaired", 2     # kv: the one-time repair of the first install's items
+REPAIR_KEY, REPAIR_VERSION = "imports_repaired", 3     # kv: the one-time repair of the first install's items
+GRADE_WORDS = {"NWT": "New With Tags", "NWOT": "New without tags", "like_new": "Like New", "excellent": "Like New "
+               "(excellent)", "good": "Good", "fair": "Good"}
 
 
 def her_brand(rec: dict) -> str | None:
@@ -568,7 +570,7 @@ def note_of(rec: dict) -> str:
     if rec.get("description"):
         parts.append(f"Description: {rec['description']}")
     facts = [f"Brand: {rec['brand']}" if rec.get("brand") else "Brand: none given",
-             f"Size: {rec['size']}" if rec.get("size") else None,
+             f"Size: {rec['size']}" if her_size(rec) else None,     # "OS" / "Various" / EU 37 read back as a size
              f"Condition: {CONDITION_WORDS.get(str(rec.get('condition')), rec.get('condition'))}"
              if rec.get("condition") else None,
              f"Colours: {', '.join(rec['colors'])}" if rec.get("colors") else None,
@@ -684,12 +686,16 @@ def repair(db: DB) -> list[str]:
                               "m.item_id = i.id WHERE i.import_of IS NOT NULL").fetchall():
         if it["import_state"] not in WAITING:
             continue                                     # let in already: its sites have it — never changed here
-        want = her_answers(loads(it["her"]) or {})
+        rec = loads(it["her"]) or {}
+        want = {**her_answers(rec), "note": note_of(rec)}  # v3: the note told the model "Size: OS" — read back
         values = {k: v for k, v in want.items() if it[k] != v}
-        if not values:
+        lost = any("brand missing from title" in str(r) for r in (loads(it["gate"]) or {}).get("reasons") or [])
+        if not values and not lost:                      # v3: "l*space" lost from its title (titles.display_brand)
             continue
         if it["status"] in ("failed", STATUS, "ready"):
             values["status"] = "new"
+        if not values:
+            continue
         db.set_item(it["id"], **values)
         db.log(it["id"], "import_repaired", {**{k: [it[k], v] for k, v in values.items() if k != "status"},
                                             "was": it["status"], "now": values.get("status", it["status"])})
@@ -813,7 +819,7 @@ def processed(s: Settings, db: DB, iid: str) -> dict:
                          f"{shown or 'one size'}" + (" (my pick)" if size else ""))
     if not rec.get("condition"):
         cond = ((loads(it["facts"]) or {}).get("condition") if it["facts"] else None) or "?"
-        notes.append(f"no condition on her listing — read from the photos as {cond}")
+        notes.append(f"no condition on her listing — read from the photos as {GRADE_WORDS.get(cond, cond)}")
     elif rec.get("condition") == "uf":
         notes.append("her listing says Fair — listed as Good (never Fair)")
     elif rec.get("condition") == "nwt" and her_condition(rec) != "NWT":

@@ -43,6 +43,15 @@ def test_all_caps_brands_soften_and_real_acronyms_stay():
     assert titles.display_brand("MNG (Mango)") == "Mango" and titles.display_brand("ASOS") == "ASOS"
 
 
+def test_a_brand_with_a_character_no_title_takes_keeps_its_place_in_the_title():
+    """Live 2026-11-30 (WO73): her brand "l*space" — the check said "odd characters" and the title lost the brand."""
+    assert titles.display_brand("l*space") == "LSpace" and titles.display_brand("L*Space") == "LSpace"
+    assert titles.display_brand("Brand*X") == "BrandX"
+    for same in ("Levi's", "H&M", "J.Crew", "Abercrombie & Fitch", "7 For All Mankind"):
+        assert titles.display_brand(same) == same, same
+    assert titles.check("LSpace Tiered Maxi Sundress Pink size S") == []
+
+
 def test_codes_duplicates_emoji_and_length_are_caught_and_fixed():
     bad = "New Balance 990v5 Grey Sneakers RN 54867 i_261024_abc123 size size 9 😍 &amp; Lace Lace Laces"
     problems = titles.check(bad)

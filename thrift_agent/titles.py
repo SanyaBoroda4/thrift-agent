@@ -102,6 +102,10 @@ def display_brand(brand: str | None) -> str:
         return ""
     if (shown := _display().get(_key(name))) is not None:
         return shown
+    # a character no title takes ("l*space": live 2026-11-30 the check said "odd characters" and the brand was lost
+    # from the title) is left out of the shop sign — the brand's own name in the brand fields stays as it is
+    if (plain := re.sub(r"\s+", " ", _ALLOWED.sub("", name.replace("’", "'"))).strip()) and plain != name:
+        name = plain
     if any(c.isalpha() for c in name) and not any(c.isupper() for c in name):
         # WO53 §0.6 (live 2026-11-08: "know one cares Floral Twist-Front Maxi Dress …"; Poshmark's own brand reads
         # "Know One Cares"): a brand is never all-lowercase in a title — each word capitalised, acronyms in capitals
