@@ -837,3 +837,14 @@ def test_per_the_sellers_note_never_stays_in_a_listing(s, db):
     assert iid in imports.repair(db)
     assert loads(db.item(iid)["renders"])["poshmark"]["description"] == \
         "Clear lenses with a blue-light coating. Original retail $250."
+
+
+def test_the_imports_wait_for_not_before(s, db, monkeypatch):
+    """Alex, 2026-11-30 evening: the owner's corrections land on the items before the first import goes up."""
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "Zara top"))
+    processed(s, db, iid)
+    db.kv_set(imports.GO_KEY, "{}")
+    s.data["imports"]["not_before"] = iso(NOW + timedelta(minutes=30))
+    assert imports.let_in(s, db, NOW) == [] and imports.started(s, db, NOW).startswith("held until 3:30 PM")
+    assert imports.let_in(s, db, NOW + timedelta(minutes=31)) == [iid]

@@ -906,6 +906,9 @@ def started(s: Settings | None, db: DB, now: datetime | None = None) -> str | No
         return "the relist speed-up is still under way (they start as soon as its relisting is finished)"
     if (first := s.get("imports.start")) and local_day(s, now) < str(first)[:10]:
         return f"starts {first}"
+    if (hold := s.get("imports.not_before")) and (t := _t(hold)) is not None and now < t:
+        # the owner's corrections land before the first import goes up (Alex, 2026-11-30 evening)
+        return f"held until {t.astimezone(_tz(s)).strftime('%I:%M %p').lstrip('0')} (the owner's corrections first)"
     return None
 
 
