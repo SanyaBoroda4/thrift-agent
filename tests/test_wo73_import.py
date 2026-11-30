@@ -238,6 +238,58 @@ def test_an_empty_brand_field_is_no_no_brand_of_hers(s, db):
     assert imports.repair(db) == []                                       # let in already: never changed
 
 
+def test_her_fields_are_answers_only_when_real_ones():
+    """Live 2026-11-30, her own fields as the first install took them: "size OS" on hats and a bag (the agent's own
+    titles never carry one), "size Various", "size 37" for sandals she titled "size 7" (titles are US only),
+    "Rhythm.. Plaid" from her brand "Rhythm.", and "New with Tags" for a tunic "worn twice"."""
+    a = imports.her_answers
+    assert a({"size": "OS"})["owner_size"] is None and a({"size": "One Size"})["owner_size"] is None
+    assert a({"size": "Various"})["owner_size"] is None and a({"size": "M/L"})["owner_size"] == "M/L"
+    assert a({"size": "37", "department": "Women", "category": "Shoes"})["owner_size"] is None
+    assert a({"size": "7.5", "department": "Women", "category": "Shoes"})["owner_size"] == "7.5"
+    assert a({"size": "28", "department": "Women", "category": "Jeans"})["owner_size"] == "28"
+    assert a({"brand": "Rhythm."})["owner_brand"] == "Rhythm" and a({"brand": "J.Crew"})["owner_brand"] == "J.Crew"
+    assert a({"brand": "Smith & Co."})["owner_brand"] == "Smith & Co." and a({"brand": ""})["owner_brand"] is None
+    worn = {"condition": "nwt", "title": "Like new tunic/dress Free people size XS-S",
+            "description": "Like new, worn twice\nI was wearing like dress but it’s a bit short"}
+    assert a(worn)["owner_condition"] == "like_new"
+    for still_new in ("New, just tried on", "New, never worn", "Can be worn with jeans or a skirt.", "New with tags"):
+        assert a({"condition": "nwt", "description": still_new})["owner_condition"] == "NWT", still_new
+    assert a({"condition": "uln", "description": "I wore it twice"})["owner_condition"] == "like_new"
+
+
+def test_the_plan_names_her_size_and_condition_fields_it_did_not_take(s, db, monkeypatch):
+    from thrift_agent import pipeline
+    monkeypatch.setattr(pipeline, "settle_size", lambda *a, **k: "7")
+    [iid] = made(s, db, listing(SHE, "Elegant Black Sandals Jcrew size 7", department="Women", category="Shoes",
+                                subcategory="Sandals", size="37", condition="nwt", description="Worn once, lovely."))
+    it = db.item(iid)
+    assert it["owner_size"] is None and it["owner_condition"] == "like_new"
+    processed(s, db, iid)
+    notes = imports.data_of(imports.row_of_item(db, iid))["notes"]
+    assert any("her size field says “37”" in n and "listed as 7" in n for n in notes), notes
+    assert any("New With Tags but her text says “Worn once”" in n for n in notes), notes
+
+
+def test_the_first_installs_items_are_repaired_once_never_a_later_correction(s, db):
+    [iid] = made(s, db, listing(SHE, "Gigi Pip hat", size="OS", brand="Rhythm.", condition="nwt"))
+    db.set_item(iid, owner_size="OS", owner_brand="Rhythm.", owner_condition="nwt", status=imports.STATUS)
+    assert imports.repair(db) == [iid]
+    it = db.item(iid)
+    assert (it["owner_size"], it["owner_brand"], it["owner_condition"], it["status"]) == (None, "Rhythm", "NWT", "new")
+    db.set_item(iid, owner_brand="Rhythm Label")                          # a later correction (thrift edit)
+    assert imports.repair(db) == [] and db.item(iid)["owner_brand"] == "Rhythm Label"
+
+
+def test_the_plan_fits_telegrams_limit_whatever_its_length():
+    blocks = ["head", "Duplicates:\n" + "\n".join(f"• item {n} — already on Vinted by her {'x' * 180}"
+                                                   for n in range(40)), "tail"]
+    msgs = imports.pack(blocks)
+    assert len(msgs) > 1 and all(len(m) <= imports.MESSAGE_MAX for m in msgs)
+    assert "\n".join(msgs).count("• item") == 40 and msgs[0].startswith("head")
+    assert imports.pack(["x" * 9000])[0] == "x" * imports.MESSAGE_MAX
+
+
 def test_an_import_made_with_poshmarks_code_is_repaired_and_processed_again(s, db):
     [iid] = made(s, db, listing(SHE, "Zara blouse", condition="nwt"))
     db.set_item(iid, owner_condition="nwt", status="failed")             # as the first install made it

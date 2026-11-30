@@ -515,6 +515,51 @@ def left_out(row, site: str) -> str | None:
 CONDITION = {"nwt": "NWT", "uln": "like_new", "ug": "good", "uf": "good"}
 CONDITION_WORDS = {"nwt": "New With Tags", "uln": "Like New", "ug": "Good", "uf": "Fair"}
 
+# Her own words that she wore it: NWT on her listing is then no NWT of ours (live 2026-11-30: "Like new tunic/dress
+# Free people" — New With Tags on Poshmark, "Like new, worn twice" in her text — would have gone up "New with Tags").
+# "Just tried on", "never worn", "can be worn with jeans" are none of these.
+WORN = re.compile(r"\b(?:worn|wore|used)\s+(?:it\s+|them\s+)?(?:once|twice|a\s+(?:few|couple)\b|\d+\s*(?:x|times)\b|one\s+"
+                  r"time|two\s+times|only\s+(?:once|twice)|briefly|lightly|gently)|\b(?:gently|lightly|barely)\s+(?:worn|"
+                  r"used)\b|\bI\s+wore\b|\bpre-?(?:loved|owned)\b", re.IGNORECASE)
+NOT_A_SIZE = {"os", "one size", "onesize", "o/s", "various", "n/a", "na", "none", "other", "-"}
+REPAIR_KEY, REPAIR_VERSION = "imports_repaired", 2     # kv: the one-time repair of the first install's items
+
+
+def her_brand(rec: dict) -> str | None:
+    """Her brand field as the item's brand: none when empty (the brand rule decides — her title is in the seller
+    note); a stray period at its end dropped ("Rhythm." → "Rhythm": live 2026-11-30 the title read "Rhythm.. Plaid")."""
+    b = str(rec.get("brand") or "").strip()
+    if b.endswith(".") and "." not in b[:-1] and not b.lower().endswith(("co.", "inc.", "ltd.")):
+        b = b[:-1].rstrip()
+    return b or None
+
+
+def her_size(rec: dict) -> str | None:
+    """Her size field as her answer — only when it IS a size the sites list: "OS" / "One Size" / "Various" are none
+    (live 2026-11-30: "size OS" on hats and a bag — the agent's own 134 titles never carry one — and "size Various"),
+    nor an EU number on adult shoes ("37" with "size 7" in her title: titles are US only). Then the label, her title in
+    the seller note, or WO58's decision gives the size, and the plan names it."""
+    v = str(rec.get("size") or "").strip()
+    if not v or v.lower() in NOT_A_SIZE:
+        return None
+    if rec.get("category") == "Shoes" and rec.get("department") in ("Women", "Men") and (
+            m := re.fullmatch(r"(\d{2})(?:[.,]5)?", v)) and int(m[1]) >= 30:
+        return None
+    return v
+
+
+def her_condition(rec: dict) -> str | None:
+    """Her condition field as our Condition (`CONDITION`); NWT with her own words that she wore it is Like New."""
+    cond = CONDITION.get(str(rec.get("condition") or ""))
+    if cond == "NWT" and WORN.search(f"{rec.get('title') or ''}\n{rec.get('description') or ''}"):
+        return "like_new"
+    return cond
+
+
+def her_answers(rec: dict) -> dict:
+    """Her listing's brand, size and condition as the item's answers (`owner_*`; None: not one of hers)."""
+    return {"owner_brand": her_brand(rec), "owner_size": her_size(rec), "owner_condition": her_condition(rec)}
+
 
 def note_of(rec: dict) -> str:
     """Her listing as the seller note the extraction and the copy read: her own words, every fact of hers."""
@@ -589,21 +634,17 @@ def make_item(s: Settings, db: DB, row, fetch=None) -> str | None:
             bid = b["id"]
         db.set_batch(bid, status="split", segmentation={"groups": [list(range(len(names)))], "import": lid})
         iid = db.add_item(bid, 1, str(base / "item_01"), note=note)
-        # her brand field is her brand; an EMPTY one is no "no brand" of hers (live 2026-11-30: "Kendall + Kylie
-        # Striped Swimsuit Set" — the brand in her title only — lost it everywhere): the brand rule decides, from the
-        # label and her title in the seller note, as for any share
+        # her brand / size / condition are her answers when they are real ones (`her_answers`); an EMPTY brand is no
+        # "no brand" of hers (live 2026-11-30: "Kendall + Kylie Striped Swimsuit Set" — the brand in her title only —
+        # lost it everywhere): the brand rule decides, from the label and her title in the seller note
         fields: dict = {"import_of": lid, "owner_price": int(round(float(rec.get("price") or 0))) or None,
-                        **({"owner_brand": rec["brand"]} if rec.get("brand") else {}),
+                        **{k: v for k, v in her_answers(rec).items() if v is not None},
                         "hand_edits": json.dumps({k: {"was": [v]} for k, v in (
                             ("title", rec.get("title")), ("description", rec.get("description")),
                             ("brand", rec.get("brand"))) if v})}
         if rec.get("department") and rec.get("category"):
             fields["owner_category"] = json.dumps({"department": rec["department"], "category": rec["category"],
                                                    "subcategory": rec.get("subcategory")})
-        if rec.get("size"):
-            fields["owner_size"] = rec["size"]
-        if (cond := CONDITION.get(str(rec.get("condition") or ""))):
-            fields["owner_condition"] = cond
         if row["keep_text"]:
             fields["owner_title"] = rec.get("title")
         db.set_item(iid, **fields)
@@ -627,28 +668,33 @@ def make_items(s: Settings, db: DB, fetch=None, limit: int | None = None) -> lis
 
 
 def repair(db: DB) -> list[str]:
-    """The worker's start (idempotent), for imports made by the first install (2026-11-30 12:53 AM): a condition our
-    schema doesn't name — Poshmark's own code "nwt" — takes its name (`CONDITION`), the one whose processing failed on
-    it goes back to the worker; a "no brand" made from her EMPTY brand field is no answer of hers — taken back, and
-    the item written again (not let in yet) so her title's brand can be read. Returns the items put right."""
-    known = set(CONDITION.values()) | {"NWOT", "excellent"}
+    """The worker's start, ONCE per REPAIR_VERSION (kv): the items the first installs made (2026-11-30 12:53 AM) get
+    the answers `her_answers` gives now — Poshmark's own code "nwt" renamed (it failed the price step), a "no brand"
+    made from her EMPTY brand field taken back, "OS" / "Various" / an EU shoe number no size of hers, "worn twice" no
+    NWT, a stray period off her brand — and each changed item not let in yet goes back to the worker to be written
+    again. Once only: a correction made afterwards (`thrift edit`) is never undone. Returns the items put right."""
+    try:
+        done = int(db.kv_get(REPAIR_KEY) or 0)
+    except ValueError:
+        done = 0
+    if done >= REPAIR_VERSION:
+        return []
     fixed = []
-    for it in db.conn.execute("SELECT i.id, i.status, i.owner_condition, i.owner_brand, m.data, m.state FROM items i "
-                              "JOIN imports m ON m.item_id = i.id WHERE i.import_of IS NOT NULL").fetchall():
-        values: dict = {}
-        if it["owner_condition"] and it["owner_condition"] not in known and (
-                cond := CONDITION.get(str(it["owner_condition"]).lower())) is not None:
-            values["owner_condition"] = cond
-        if it["owner_brand"] == "none" and not (loads(it["data"]) or {}).get("brand") and it["state"] in WAITING:
-            values["owner_brand"] = None
+    for it in db.conn.execute("SELECT i.*, m.data AS her, m.state AS import_state FROM items i JOIN imports m ON "
+                              "m.item_id = i.id WHERE i.import_of IS NOT NULL").fetchall():
+        if it["import_state"] not in WAITING:
+            continue                                     # let in already: its sites have it — never changed here
+        want = her_answers(loads(it["her"]) or {})
+        values = {k: v for k, v in want.items() if it[k] != v}
         if not values:
             continue
-        if it["status"] == "failed" or ("owner_brand" in values and it["status"] in (STATUS, "ready")):
+        if it["status"] in ("failed", STATUS, "ready"):
             values["status"] = "new"
         db.set_item(it["id"], **values)
-        db.log(it["id"], "import_repaired", {**{k: v for k, v in values.items() if k != "status"},
+        db.log(it["id"], "import_repaired", {**{k: [it[k], v] for k, v in values.items() if k != "status"},
                                             "was": it["status"], "now": values.get("status", it["status"])})
         fixed.append(it["id"])
+    db.kv_set(REPAIR_KEY, str(REPAIR_VERSION))
     return fixed
 
 
@@ -751,17 +797,29 @@ def processed(s: Settings, db: DB, iid: str) -> dict:
                     r["description"] = keep_her_facts(str(r["description"]), her_lines(rec.get("description")))[0]
             db.set_item(iid, renders=renders)
             db.log(iid, "import_facts_kept", {"lines": added})
-    if not rec.get("size"):
+    if not her_size(rec):
+        size = None
         try:
-            if size := pipeline.settle_size(s, db, iid):
-                notes.append(f"no size on her listing — listed as {size} (my pick)")
+            size = pipeline.settle_size(s, db, iid)
         except Exception as e:  # noqa: BLE001 — a size the agent can't settle is the mapping's (WO58)
             db.log(iid, "error", f"import size: {type(e).__name__}: {e}"[:200])
+        shown = size or (loads(db.item(iid)["renders"]) or {}).get("poshmark", {}).get("size")
+        if not rec.get("size"):
+            if size:
+                notes.append(f"no size on her listing — listed as {size} (my pick)")
+        elif str(rec["size"]).strip().lower() not in ("os", "one size", "onesize", "o/s") or (
+                shown and str(shown).lower() not in ("os", "one size")):
+            notes.append(f"her size field says “{rec['size']}” — not a size the sites list as it is; listed as "
+                         f"{shown or 'one size'}" + (" (my pick)" if size else ""))
     if not rec.get("condition"):
         cond = ((loads(it["facts"]) or {}).get("condition") if it["facts"] else None) or "?"
         notes.append(f"no condition on her listing — read from the photos as {cond}")
     elif rec.get("condition") == "uf":
         notes.append("her listing says Fair — listed as Good (never Fair)")
+    elif rec.get("condition") == "nwt" and her_condition(rec) != "NWT":
+        said_ = WORN.search(f"{rec.get('title') or ''}\n{rec.get('description') or ''}")
+        notes.append(f"her listing says New With Tags but her text says “{said_[0] if said_ else 'worn'}” — listed "
+                     "as Like New")
     read = db.conn.execute("SELECT detail FROM events WHERE ref=? AND kind='import_brand_read' ORDER BY rowid DESC "
                            "LIMIT 1", (iid,)).fetchone()
     if read is not None and (got := loads(read["detail"]) or {}):
@@ -1300,8 +1358,9 @@ def plan_messages(s: Settings | None, db: DB, now: datetime | None = None) -> li
                              f"her listing becomes the item's there, nothing posted twice {d['url']}")
     for r, mp, why in p["doubts"]:
         dup_lines.append(f"• {_short(r['title'], 50)} — {why}")
-    lines.append("Duplicates of her own listings elsewhere (compared by title and photo):\n" + "\n".join(dup_lines)
-                 if dup_lines else "Duplicates of her own listings elsewhere (title and photo): none.")
+    dups = ("Duplicates of her own listings elsewhere (compared by title and photo):\n" + "\n".join(dup_lines)
+            if dup_lines else "Duplicates of her own listings elsewhere (title and photo): none.")
+    head, lines = lines, []
     e = p["ebay"]
     lines.append(f"eBay: {e['free']} free listings in {e['month']} — about {e['relists']} relists and {e['shares']} new "
                  f"shares expected, so {e['room']} left for imports: " + (
@@ -1312,11 +1371,8 @@ def plan_messages(s: Settings | None, db: DB, now: datetime | None = None) -> li
                  f"day's relists), the oldest listings first, outside the quiet hours — from {_day(p['first'])} "
                  f"(after the relist speed-up), done {_day(p['last'])} ({p['days']} day{'s' if p['days'] != 1 else ''}"
                  ").")
-    if p["needs"]:
-        lines.append("Decided by me (nothing waits): " + "; ".join(
-            f"{_short(r['title'], 40)}: {note}" for r, note in p["needs"][:12]))
-    else:
-        lines.append("Needs her: nothing.")
+    decided = (f"Decided by me ({len(p['needs'])}; nothing waits for her):\n" + "\n".join(
+        f"• {_short(r['title'], 45)}: {note}" for r, note in p["needs"]) if p["needs"] else "Needs her: nothing.")
     first = [f"Day 1 ({_day(p['first'])}):"]
     for n, r in enumerate(p["batch"], 1):
         price = r["price"]
@@ -1335,12 +1391,38 @@ def plan_messages(s: Settings | None, db: DB, now: datetime | None = None) -> li
                         f"   MINE: “{_short(posh.get('title'), 80)}” — {_short(posh.get('description'), 420)}")
     words = ("Reply “go” to start · “skip <words of a title>” keeps an item out · “keep her text” keeps her wording on "
              "every item, “keep her text <words>” on one.")
+    return pack(["\n".join(head), dups, "\n".join(lines), decided, "\n".join(first), "\n".join(examples), words])
+
+
+MESSAGE_MAX = 3900          # under Telegram's 4,096 (a send is cut there: telegram.MAX_TEXT)
+
+
+def pack(blocks: list[str], limit: int = MESSAGE_MAX) -> list[str]:
+    """Blocks into messages under the limit, a blank line between two; a block longer than one message is split at
+    its line breaks (live 2026-11-30: the plan's first block — 17 duplicates and the decisions — came to ~5,000
+    characters, and Telegram would have cut it), a single line longer still at the limit."""
+    pieces: list[str] = []
+    for block in blocks:
+        if len(block) <= limit:
+            pieces.append(block)
+            continue
+        cur = ""
+        for line in block.split("\n"):
+            while len(line) > limit:
+                pieces.append(line[:limit])
+                line = line[limit:]
+            if cur and len(cur) + 1 + len(line) > limit:
+                pieces.append(cur)
+                cur = ""
+            cur = f"{cur}\n{line}" if cur else line
+        if cur:
+            pieces.append(cur)
     out, cur = [], ""
-    for block in ["\n".join(lines), "\n".join(first), "\n".join(examples), words]:
-        if cur and len(cur) + len(block) + 2 > 3900:
+    for piece in pieces:
+        if cur and len(cur) + 2 + len(piece) > limit:
             out.append(cur)
             cur = ""
-        cur = f"{cur}\n\n{block}" if cur else block
+        cur = f"{cur}\n\n{piece}" if cur else piece
     if cur:
         out.append(cur)
     return out

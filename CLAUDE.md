@@ -1494,11 +1494,16 @@ backfill waits for its plan (`--not-before`).**
   Vinted's wardrobe records carry an id and NO address (`shop_url` builds `vinted.com/items/<id>`; live 2026-11-30
   12:56 AM all 207 were dropped before the comparison); her HIDDEN listing there is a doubt, never adopted.
 - **The item** (`make_item`): photos in her order in `work/import_<id>/item_01/photos`, batch `import:<id>` (split),
-  `items.import_of`; her price = `owner_price`, her brand (`owner_brand` — a label that reads otherwise is named in
-  the plan, never changed; an EMPTY brand field sets none: the brand rule decides from the label and her title in the
-  seller note, named in the plan — live 2026-11-30 "Kendall + Kylie" had gone "no brand"), category, size, condition
-  (Poshmark's code → our Condition names: nwt → NWT — live 2026-11-30 "nwt" failed the price step, KeyError —, `uf`
-  → good; `imports.repair` at the worker's start puts the first install's items right) as her answers, her text the
+  `items.import_of`; her price = `owner_price`; her brand, size, condition as her answers only when they are real ones
+  (`her_answers`): the brand (`owner_brand` — a label that reads otherwise is named in the plan, never changed; a
+  stray end period dropped, "Rhythm."; an EMPTY field sets none: the brand rule decides from the label and her title
+  in the seller note — live 2026-11-30 "Kendall + Kylie" had gone "no brand"), the size (`her_size`: "OS" / "One
+  Size" / "Various" and an EU number on adult shoes are none — live "size OS", "size Various", "size 37" for her
+  "size 7" in titles; the label, her note or WO58 decide, named), the condition (Poshmark's code → our Condition: nwt
+  → NWT — live "nwt" failed the price step, KeyError —, but NWT with her own "worn twice" / "I wore" → Like New
+  (`WORN`), `uf` → good); `imports.repair` at the worker's start, ONCE per version (kv `imports_repaired`), gives the
+  first installs' items these answers and writes the changed ones again (never one let in, never a later
+  correction); the plan in messages under Telegram's limit (`pack`), every decision listed; category as hers, her text the
   seller note; her Poshmark listing = the Poshmark row (`posted`, her id / address / listing date, fields `imported`,
   `adopted`, her photo names, her text); `items.hand_edits` seeded with her title / description / brand as `was`.
   Processed by the worker in a lane of its own (approve.queue: never in front of her cards, 2 a tick —
