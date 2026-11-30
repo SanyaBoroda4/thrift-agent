@@ -2388,7 +2388,19 @@ def import_cmd(inventory: bool = typer.Option(False, "--inventory", help="READ h
                                        "speed-up)"),
                skip: str = typer.Option(None, "--skip", help="the twin of “skip <words>”: those items never imported"),
                keep_text: str = typer.Option(None, "--keep-text", help="the twin of “keep her text [<words>]” ('all': "
-                                             "every item)")) -> None:
+                                             "every item)"),
+               ask_doubts: bool = typer.Option(False, "--ask-doubts", help="ONE private message asking her about the "
+                                               "doubtful duplicates (each stays off that site until she answers)"),
+               listed: str = typer.Option(None, "--listed", help="the twin of “listed <words>”: her own listing there "
+                                          "is that item — nothing posted twice"),
+               not_listed: str = typer.Option(None, "--not-listed", help="the twin of “not listed <words>”: it goes "
+                                              "up on that site too"),
+               fix: str = typer.Option(None, "--fix", help="words naming ONE import not let in yet, to correct with "
+                                       "--brand and/or --replace"),
+               brand: str = typer.Option(None, "--brand", help="with --fix: the item's brand (from its label); her "
+                                         "Poshmark listing's brand field too, at its let-in"),
+               replace: str = typer.Option(None, "--replace", help="with --fix: 'old=>new' in every site's title and "
+                                           "description (the title kept so)")) -> None:
     """WO73: her own Poshmark listings (made by hand before the agent) go up on Depop, Vinted and eBay and are the
     agent's from then on (thrift_agent/imports.py). Nothing here posts: the running poster lets the items in, a day's
     share at a time, after “go” and after the relist speed-up."""
@@ -2431,11 +2443,25 @@ def import_cmd(inventory: bool = typer.Option(False, "--inventory", help="READ h
         print(imports.answer(s, db, "skip", skip, by="cli"))
     if keep_text:
         print(imports.answer(s, db, "keep", "" if keep_text.lower() == "all" else keep_text, by="cli"))
+    if listed:
+        print(escape(imports.answer(s, db, "listed", listed, by="cli")))
+    if not_listed:
+        print(escape(imports.answer(s, db, "not_listed", not_listed, by="cli")))
+    if fix:
+        if not (brand or replace):
+            raise typer.BadParameter("--fix <words> needs --brand and/or --replace 'old=>new'")
+        print(escape(imports.fix(s, db, fix, brand=brand, replace=replace)))
+    if ask_doubts:
+        if quiet.is_quiet(None, db):
+            print("[yellow]refused: the quiet hours[/]")
+            raise typer.Exit(1)
+        print(escape(imports.ask_doubts(s, db) or "no doubtful duplicate open"))
     if plan:
         msgs = imports.send_plan(s, db) if send else imports.plan_messages(s, db)
         for m in msgs:
             print(m, "\n")
-    if status or not (inventory or dups or plan or go or skip or keep_text):
+    if status or not (inventory or dups or plan or go or skip or keep_text or listed or not_listed or fix
+                      or ask_doubts):
         for line in imports.status_lines(db):
             print(escape(line))
         print(imports.counts(db), "·", imports.started(s, db) or "running")

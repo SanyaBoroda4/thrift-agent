@@ -494,7 +494,7 @@ def left_out(row, site: str) -> str | None:
     """Why this import goes to no new listing on `site` (None: it does, or it adopts hers): a doubtful duplicate there,
     or a sure one the agent can't take over (its SKU isn't ours)."""
     d = dups_of(row).get(site)
-    if not d:
+    if not d or d.get("verdict") == "cleared":           # "cleared": her word — not listed by her there
         return None
     if d.get("verdict") == "sure":
         if site in ADOPT:
@@ -522,7 +522,7 @@ WORN = re.compile(r"\b(?:worn|wore|used)\s+(?:it\s+|them\s+)?(?:once|twice|a\s+(
                   r"time|two\s+times|only\s+(?:once|twice)|briefly|lightly|gently)|\b(?:gently|lightly|barely)\s+(?:worn|"
                   r"used)\b|\bI\s+wore\b|\bpre-?(?:loved|owned)\b", re.IGNORECASE)
 NOT_A_SIZE = {"os", "one size", "onesize", "o/s", "various", "n/a", "na", "none", "other", "-"}
-REPAIR_KEY, REPAIR_VERSION = "imports_repaired", 3     # kv: the one-time repair of the first install's items
+REPAIR_KEY, REPAIR_VERSION = "imports_repaired", 4     # kv: the one-time repair of the first install's items
 GRADE_WORDS = {"NWT": "New With Tags", "NWOT": "New without tags", "like_new": "Like New", "excellent": "Like New "
                "(excellent)", "good": "Good", "fair": "Good"}
 
@@ -669,6 +669,20 @@ def make_items(s: Settings, db: DB, fetch=None, limit: int | None = None) -> lis
     return out
 
 
+def _plain_renders(renders: dict) -> dict | None:
+    """Every site's title and description with "per the seller's note" and the like taken out (copy.no_attribution);
+    None when nothing said it."""
+    from thrift_agent.brain.copy import no_attribution
+    changed = False
+    for rd in renders.values():
+        if not isinstance(rd, dict):
+            continue
+        for k in ("title", "description"):
+            if isinstance(rd.get(k), str) and (plain := no_attribution(rd[k])) != rd[k]:
+                rd[k], changed = plain, True
+    return renders if changed else None
+
+
 def repair(db: DB) -> list[str]:
     """The worker's start, ONCE per REPAIR_VERSION (kv): the items the first installs made (2026-11-30 12:53 AM) get
     the answers `her_answers` gives now — Poshmark's own code "nwt" renamed (it failed the price step), a "no brand"
@@ -686,10 +700,15 @@ def repair(db: DB) -> list[str]:
                               "m.item_id = i.id WHERE i.import_of IS NOT NULL").fetchall():
         if it["import_state"] not in WAITING:
             continue                                     # let in already: its sites have it — never changed here
+        if (said := _plain_renders(loads(it["renders"]) or {})) is not None:     # v4: "per the seller's note"
+            db.set_item(it["id"], renders=said)
+            db.log(it["id"], "import_repaired", {"text": "attribution taken out"})
+            fixed.append(it["id"])
         rec = loads(it["her"]) or {}
         want = {**her_answers(rec), "note": note_of(rec)}  # v3: the note told the model "Size: OS" — read back
         values = {k: v for k, v in want.items() if it[k] != v}
-        lost = any("brand missing from title" in str(r) for r in (loads(it["gate"]) or {}).get("reasons") or [])
+        lost = done < 3 and any("brand missing from title" in str(r)
+                                for r in (loads(it["gate"]) or {}).get("reasons") or [])
         if not values and not lost:                      # v3: "l*space" lost from its title (titles.display_brand)
             continue
         if it["status"] in ("failed", STATUS, "ready"):
@@ -701,7 +720,7 @@ def repair(db: DB) -> list[str]:
                                             "was": it["status"], "now": values.get("status", it["status"])})
         fixed.append(it["id"])
     db.kv_set(REPAIR_KEY, str(REPAIR_VERSION))
-    return fixed
+    return list(dict.fromkeys(fixed))
 
 
 # ---------------------------------------------------------------- after the worker's processing
@@ -828,7 +847,9 @@ def processed(s: Settings, db: DB, iid: str) -> dict:
                      "as Like New")
     read = db.conn.execute("SELECT detail FROM events WHERE ref=? AND kind='import_brand_read' ORDER BY rowid DESC "
                            "LIMIT 1", (iid,)).fetchone()
-    if read is not None and (got := loads(read["detail"]) or {}):
+    if rec.get("brand_fixed"):
+        notes.append(f"her brand “{rec.get('brand')}” → “{rec['brand_fixed']}” (the label; the owner's word)")
+    elif read is not None and (got := loads(read["detail"]) or {}):
         from thrift_agent import brands
         theirs, mine = rec.get("brand"), got.get("brand")
         if theirs and mine and float(got.get("confidence") or 0) >= 0.85 and got.get("seen") == "read" and (
@@ -881,8 +902,8 @@ def started(s: Settings | None, db: DB, now: datetime | None = None) -> str | No
         return "switched off (imports.enabled)"
     if not db.kv_get(GO_KEY):
         return "waiting for “go”"
-    if relistcycle.boost(s, now) is not None:
-        return "the relist speed-up is still on (it ends tonight)"
+    if relistcycle.boost(s, now) is not None and not relistcycle.boost_settled(s, db, now):
+        return "the relist speed-up is still under way (they start as soon as its relisting is finished)"
     if (first := s.get("imports.start")) and local_day(s, now) < str(first)[:10]:
         return f"starts {first}"
     return None
@@ -1017,6 +1038,9 @@ def _let_in_one(s: Settings, db: DB, row, sites: list[str], late: list[str], now
         db.log(iid, "import_let_in", {"listing": lid, "sites": sites, "adopted": list(adopted), "late": late})
     if not row["keep_text"]:
         queue_text(db, iid, row, adopted)
+    if rec.get("brand_fixed"):                       # the owner's brand correction: her Poshmark listing's field too
+        from thrift_agent import edits
+        edits.queue_brand(s, db, iid, ["poshmark"], brand=rec["brand_fixed"])
 
 
 def queue_text(db: DB, iid: str, row, adopted: dict) -> list[str]:
@@ -1292,13 +1316,15 @@ def ebay_plan(s: Settings | None, db: DB, n: int, now: datetime | None = None) -
 
 
 def _start_day(s: Settings | None, now: datetime) -> datetime:
-    """The first day the imports may run: the day after the relist speed-up's last one, or the settings' start."""
+    """The first day the imports may run: the relist speed-up's last day (they start once its relisting is finished —
+    the owner, 2026-11-30: "start the import as soon as the relisting is finished, today with whatever room is left"),
+    or the settings' start."""
     from thrift_agent import relistcycle
     b = s.get("relist_cycle.boost") if s is not None else None
     day = now.astimezone(_tz(s)).date()
     if isinstance(b, dict) and b.get("until"):
         try:
-            day = max(day, datetime.fromisoformat(str(b["until"])).date() + timedelta(days=1))
+            day = max(day, datetime.fromisoformat(str(b["until"])).date())
         except ValueError:
             pass
     if s is not None and (first := s.get("imports.start")):
@@ -1449,9 +1475,12 @@ def send_plan(s: Settings, db: DB, now: datetime | None = None) -> list[str]:
 # ---------------------------------------------------------------- her / his words
 
 def command(text: str) -> tuple[str, str] | None:
-    """("go", "") | ("skip", words) | ("keep", words) for the private chat, else None."""
+    """("go", "") | ("skip", words) | ("keep", words) | ("listed" / "not_listed", words) for the private chat, else
+    None."""
     if GO.match(text or ""):
         return "go", ""
+    if (m := LISTED.match(text or "")) is not None:
+        return ("not_listed" if m[1] else "listed"), m[2].strip()
     if (m := KEEP.match(text or "")) is not None:
         return "keep", m[1].strip()
     if (m := SKIP.match(text or "")) is not None:
@@ -1460,8 +1489,9 @@ def command(text: str) -> tuple[str, str] | None:
 
 
 def pending(db: DB) -> bool:
-    """A plan was sent and imports still wait: the words above are the imports'."""
-    return bool(db.kv_get(PLAN_KEY)) and bool(rows(db, WAITING))
+    """A plan was sent and imports still wait (or a doubt she was asked about is open): the words above are the
+    imports'."""
+    return bool(db.kv_get(PLAN_KEY)) and (bool(rows(db, WAITING)) or bool(db.kv_get(DOUBTS_ASKED) and open_doubts(db)))
 
 
 def answer(s: Settings, db: DB, word: str, words: str, by: str = "chat", now: datetime | None = None) -> str:
@@ -1473,8 +1503,10 @@ def answer(s: Settings, db: DB, word: str, words: str, by: str = "chat", now: da
         db.kv_set(GO_KEY, json.dumps({"at": _iso(now), "by": by}))
         db.log(None, "import_go", {"by": by})
         why = started(s, db, now)
-        return (f"✓ Go — the imports start {('now' if why is None else 'on ' + _day(_start_day(s, now)))}: "
-                f"{per_day(s, db)} a day on each site, the oldest first; one line here each evening.")
+        when = ("now" if why is None else "as soon as the relist speed-up's relisting is finished"
+                if "speed-up" in why else "on " + _day(_start_day(s, now)))
+        return (f"✓ Go — the imports start {when}: up to {per_day(s, db)} a day on each site (today what room is "
+                "left under each site's daily limit), the oldest first; one line here each evening.")
     if word == "skip":
         got = match(db, words)
         if not got:
@@ -1497,7 +1529,133 @@ def answer(s: Settings, db: DB, word: str, words: str, by: str = "chat", now: da
                 db.set_item(r["item_id"], owner_title=rec.get("title"), renders=renders)
         return (f"✓ Her own wording stays on every site for {len(got)} item{'s' if len(got) != 1 else ''}"
                 + ("" if len(got) > 3 else ": " + "; ".join(_short(r["title"], 60) for r in got)))
+    if word in ("listed", "not_listed"):
+        return resolve_doubt(s, db, words, listed=word == "listed", by=by, now=now)
     return "?"
+
+
+# ---------------------------------------------------------------- the doubtful duplicates: her word
+# (the owner, 2026-11-30: "Ask her in the private chat about the 3 Madewell items and the Billabong hat (already listed
+# by her or not). Until she answers, keep them off those sites." — a doubt stays off its site, nothing else waits)
+
+DOUBTS_ASKED = "import_doubts_asked"                   # kv {"at", "doubts": [[listing id, site], …]}
+LISTED = re.compile(r"^\s*(not\s+)?listed\s+(.+?)\s*[.!]?\s*$", re.IGNORECASE | re.DOTALL)
+OPEN_STATES = (FOUND, MADE, READY, QUEUED, LIVE, DONE)
+
+
+def open_doubts(db: DB) -> list[tuple]:
+    """(row, site, dup) for every doubtful duplicate not settled by her word."""
+    return [(r, site, d) for r in rows(db, OPEN_STATES) for site, d in dups_of(r).items()
+            if d.get("verdict") == "doubt"]
+
+
+def doubts_question(db: DB) -> str | None:
+    got = open_doubts(db)
+    if not got:
+        return None
+    lines = ["❓ Already listed by her? Each of these stays off that site until she says — everything else goes ahead:"]
+    for r, site, d in got:
+        lines.append(f"• {_short(r['title'], 55)} — on {crosslist.LABEL.get(site, site)}: her “"
+                     f"{_short(d.get('title'), 50)}” {d.get('url')}")
+    lines.append("Reply “listed <words of the title>” (it's the same item: nothing posted twice there) or “not listed "
+                 "<words>” (it goes up there too).")
+    return "\n".join(lines)
+
+
+def ask_doubts(s: Settings, db: DB, now: datetime | None = None) -> str | None:
+    """ONE private message asking her about the doubtful duplicates (`thrift import --ask-doubts`)."""
+    text = doubts_question(db)
+    if text is None:
+        return None
+    notify.say(text)
+    got = [[r["listing_id"], site] for r, site, _ in open_doubts(db)]
+    db.kv_set(DOUBTS_ASKED, json.dumps({"at": _iso(now or _now()), "doubts": got}))
+    db.log(None, "import_doubts_asked", {"doubts": got})
+    return text
+
+
+def resolve_doubt(s: Settings, db: DB, words: str, listed: bool, by: str = "chat",
+                  now: datetime | None = None) -> str:
+    """Her word on a doubtful duplicate: "listed" → it is the same item (Vinted: her listing becomes the item's;
+    elsewhere it stays hers and the item stays off that site); "not listed" → it goes up there too. An item let in
+    already is acted on at once (her Vinted listing adopted / that site queued)."""
+    now = now or _now()
+    got = [r for r in match(db, words, OPEN_STATES) if any(d.get("verdict") == "doubt" for d in dups_of(r).values())]
+    if not got:
+        return ("No doubtful import matches those words — reply “listed <words>” or “not listed <words>” with words "
+                "from its title.")
+    said = []
+    for r in got:
+        dups = dups_of(r)
+        for site, d in dups.items():
+            if d.get("verdict") != "doubt":
+                continue
+            d.update(verdict="sure" if listed else "cleared", by=by, at=_iso(now))
+            said.append(f"{_short(r['title'], 50)} on {crosslist.LABEL.get(site, site)}")
+            if r["state"] not in WAITING and r["item_id"]:            # let in already: now
+                if listed and site in ADOPT and db.listing(r["item_id"], site) is None:
+                    _adopt(s, db, r, site, d, now)
+                elif not listed and site in crosslist.enabled(s):
+                    crosslist.queue(s, db, r["item_id"], [site], why="import (WO73): not listed by her there")
+        _set(db, r["listing_id"], dups=dups)
+        db.log(r["item_id"], "import_doubt_settled", {"listed": listed, "by": by, "words": words})
+    return (("✓ Hers already — nothing posted twice: " if listed else "✓ Not listed by her — it goes up there too: ")
+            + "; ".join(said))
+
+
+def _adopt(s: Settings, db: DB, row, site: str, d: dict, now: datetime) -> None:
+    rec = data_of(row)
+    db.upsert_listing(row["item_id"], site, status="posted", url=d["url"], listing_id=listing_id_from(site, d["url"]),
+                      price=int(round(float(_money(d.get("price")) or rec.get("price") or 0))) or None,
+                      posted_at=_iso(now), fields_json={"imported": row["listing_id"], "adopted": True,
+                                                        "title": d.get("title"), "description": d.get("description")})
+    if not row["keep_text"]:
+        queue_text(db, row["item_id"], row, {site: d})
+
+
+# ---------------------------------------------------------------- the owner's corrections before an import goes up
+
+def fix(s: Settings, db: DB, words: str, brand: str | None = None, replace: str | None = None,
+        now: datetime | None = None) -> str:
+    """The owner's correction of ONE import not let in yet (`thrift import --fix <words> --brand B | --replace
+    "old=>new"`; the owner, 2026-11-30: "Barley Mischka" → Badgley Mischka, "Turf" → MG): a brand → the item's brand
+    (her Poshmark listing's brand field too, by ONE brand edit at its let-in), the item written again; a replacement →
+    made in every site's title and description at once, and the title kept so (`owner_title`)."""
+    got = match(db, words, WAITING)
+    if len(got) != 1:
+        return f"{len(got)} imports match “{words}” — give words that name exactly one."
+    r = got[0]
+    iid = r["item_id"]
+    it = db.item(iid) if iid else None
+    if it is None:
+        return f"{_short(r['title'], 60)} has no item yet."
+    rec = data_of(r)
+    out = []
+    if brand:
+        db.set_item(iid, owner_brand=brand, **({"status": "new"} if it["status"] in (STATUS, "ready", "failed") else {}))
+        rec["brand_fixed"] = brand
+        _set(db, r["listing_id"], data=rec)
+        db.log(iid, "import_fixed", {"brand": [it["owner_brand"], brand]})
+        out.append(f"brand {brand} (written again; her Poshmark listing's brand too, at its turn)")
+    if replace:
+        old, _, new = replace.partition("=>")
+        old, new = old.strip(), new.strip()
+        renders = loads(db.item(iid)["renders"]) or {}
+        n = 0
+        for mp, rd in renders.items():
+            if not isinstance(rd, dict):
+                continue
+            for k in ("title", "description"):
+                if isinstance(rd.get(k), str) and re.search(re.escape(old), rd[k], re.IGNORECASE):
+                    rd[k] = re.sub(re.escape(old), new, rd[k], flags=re.IGNORECASE)
+                    n += 1
+        if not old or not n:
+            return f"“{old}” isn't in {_short(r['title'], 60)}'s text."
+        title = (renders.get("poshmark") or {}).get("title")
+        db.set_item(iid, renders=renders, **({"owner_title": title} if title else {}))
+        db.log(iid, "import_fixed", {"replace": [old, new], "fields": n})
+        out.append(f"“{old}” → “{new}” in {n} field{'s' if n != 1 else ''}")
+    return f"✓ {_short(r['title'], 60)}: " + "; ".join(out) if out else "Nothing to change."
 
 
 def status_lines(db: DB) -> list[str]:

@@ -555,8 +555,15 @@ def test_nothing_is_let_in_before_go_or_while_the_relist_boost_runs(s, db, monke
     assert imports.let_in(s, db, NOW) == [] and imports.started(s, db, NOW) == "waiting for “go”"
     db.kv_set(imports.GO_KEY, "{}")
     s.data["relist_cycle"] = {"boost": {"per_day": "all", "from": "2026-11-29", "until": "2026-12-01"}}
+    # the owner, 2026-11-30: "start the import as soon as the relisting is finished" — a boost item still in line
+    # holds them; none left (an open offer is no relisting under way) → they run on the boost's own day
+    db.conn.execute("INSERT INTO relist_cycles (item_id, cycle, state, started_at, updated_at) VALUES ('i_old', 1, "
+                    "'running', ?, ?)", (iso(NOW - timedelta(hours=3)), iso(NOW)))
+    db.conn.execute("INSERT INTO relist_sites (item_id, marketplace, cycle, state, updated_at) VALUES ('i_old', "
+                    "'depop', 1, 'due', ?)", (iso(NOW),))
     assert imports.let_in(s, db, NOW) == [] and "speed-up" in imports.started(s, db, NOW)
-    s.data["relist_cycle"] = {"boost": {"per_day": "all", "from": "2026-11-29", "until": "2026-11-30"}}
+    db.conn.execute("UPDATE relist_sites SET state='skipped', why='an open offer' WHERE item_id='i_old'")
+    assert imports.started(s, db, NOW) is None
     assert imports.let_in(s, db, NOW) == [iid]
 
 
@@ -716,3 +723,112 @@ def test_the_plan_lists_counts_pace_batch_and_examples(s, db, monkeypatch):
     assert text.count("HERS:") == 5 and text.count("MINE:") == 5
     assert "Reply “go” to start" in text
     assert all(len(m) <= 4096 for m in msgs)
+
+
+# ---------------------------------------------------------------- the owner's word on 2026-11-30 (after "go")
+
+def _doubt(s, db, title, site="vinted", url="https://www.vinted.com/items/222", seed=1, lid=SHE):
+    made(s, db, listing(lid, title, seed=seed, brand=title.split()[0], size="M", price=35))
+    imports.find_duplicates(s, db, {site: [{"url": url, "title": f"{title} size M", "text": f"{title} size M",
+                                            "cover": None, "price": "35.00"}]}, fetch=fetcher())
+    row = next(r for r in imports.rows(db) if r["listing_id"] == lid)
+    assert imports.dups_of(row)[site]["verdict"] == "doubt"
+    return row["item_id"]
+
+
+def test_her_word_on_a_doubt_listed_adopts_not_listed_posts(s, db, said, monkeypatch):
+    """The owner, 2026-11-30: "Ask her … (already listed by her or not). Until she answers, keep them off those sites."
+    One question privately; "listed <words>" → her Vinted listing is the item's; "not listed <words>" → it goes up."""
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    iid = _doubt(s, db, "Madewell Alexa Chung size 28 Blue Denim Maxi Skirt")
+    processed(s, db, iid)
+    db.kv_set(imports.PLAN_KEY, json.dumps({"sent": True}))
+    text = imports.ask_doubts(s, db, NOW)
+    assert said.ops == [text] and "Madewell Alexa Chung" in text and "items/222" in text and "“listed" in text
+    assert imports.command("listed madewell alexa") == ("listed", "madewell alexa")
+    assert imports.command("Not listed madewell alexa") == ("not_listed", "madewell alexa")
+    assert imports.pending(db)
+    out = imports.answer(s, db, "listed", "madewell alexa chung")
+    assert out.startswith("✓ Hers already") and "Vinted" in out
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    v = db.listing(iid, "vinted")
+    assert v["status"] == "posted" and v["url"] == "https://www.vinted.com/items/222"      # hers: adopted
+
+
+def test_not_listed_after_its_let_in_goes_up_there_at_once(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    iid = _doubt(s, db, "Southern Tide Haisley Stripe Crew Neck Sweater")
+    processed(s, db, iid)
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    assert db.listing(iid, "vinted") is None and db.listing(iid, "depop")["status"] == "queued"
+    assert imports.answer(s, db, "not_listed", "southern tide haisley").startswith("✓ Not listed by her")
+    assert db.listing(iid, "vinted")["status"] == "queued"
+    assert imports.left_out(imports.row_of_item(db, iid), "vinted") is None
+    assert "No doubtful import" in imports.answer(s, db, "listed", "southern tide haisley")    # settled already
+
+
+def test_a_depop_doubt_listed_by_her_stays_off_depop(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    iid = _doubt(s, db, "Billabong Natural Straw Wide Brim Sun Hat", site="depop",
+                 url="https://www.depop.com/products/her-billabong-straw-hat/")
+    processed(s, db, iid)
+    imports.answer(s, db, "listed", "billabong straw")
+    row = imports.row_of_item(db, iid)
+    assert "isn't the agent's" in imports.left_out(row, "depop") and "depop" not in imports.targets(s, db, row)
+
+
+def test_the_owners_brand_fix_writes_it_again_and_reaches_her_poshmark_listing(s, db, monkeypatch):
+    """The owner, 2026-11-30: "Barley Mischka" → Badgley Mischka (the label)."""
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    [iid] = made(s, db, listing(SHE, "Barley Mischka heels pump ivory satin 7,5 size bride shoes",
+                                brand="barley mischka", department="Women", category="Shoes", size="7.5"))
+    processed(s, db, iid)
+    assert imports.fix(s, db, "barley mischka", brand="Badgley Mischka").startswith("✓")
+    it = db.item(iid)
+    assert it["owner_brand"] == "Badgley Mischka" and it["status"] == "new"
+    processed(s, db, iid, title="Badgley Mischka Cher Crystal Satin Pumps Ivory size 7.5")
+    notes = imports.data_of(imports.row_of_item(db, iid))["notes"]
+    assert any("“barley mischka” → “Badgley Mischka”" in n for n in notes)
+    db.kv_set(imports.GO_KEY, "{}")
+    imports.let_in(s, db, NOW)
+    kinds = {(r["marketplace"], r["kind"]) for r in db.conn.execute("SELECT * FROM listing_edits")}
+    assert ("poshmark", "brand") in kinds and ("poshmark", "text") in kinds
+
+
+def test_the_owners_text_fix_is_made_everywhere_and_kept(s, db):
+    """The owner, 2026-11-30: the Nike cleats are MG, as her title says — not Turf."""
+    [iid] = made(s, db, listing(SHE, "Nike MERCURIAL SUPERFLY 8 ACADEMY MG 'BRIGHT CRIMSON INDIGO", brand="Nike"))
+    db.set_item(iid, renders={"poshmark": {"title": "Nike Mercurial Superfly 8 Academy Turf Cleats Red size 11",
+                                           "description": "Turf cleats with a firm grip."},
+                              "depop": {"description": "Nike Mercurial Turf Cleats\n\nTurf cleats."}},
+                status=imports.STATUS)
+    out = imports.fix(s, db, "mercurial superfly", replace="Turf=>MG")
+    assert out.startswith("✓") and "3 fields" in out
+    it = db.item(iid)
+    r = loads(it["renders"])
+    assert "Turf" not in json.dumps(r) and r["poshmark"]["title"] == "Nike Mercurial Superfly 8 Academy MG Cleats Red size 11"
+    assert it["owner_title"] == r["poshmark"]["title"]
+    assert "isn't in" in imports.fix(s, db, "mercurial superfly", replace="Firm Ground=>FG")
+
+
+def test_per_the_sellers_note_never_stays_in_a_listing(s, db):
+    """The owner, 2026-11-30: "Remove 'per the seller's note' phrasing from every listing text; state the fact
+    plainly." — in the copy's own cleaning (every item) and, once, in the imports written before."""
+    from thrift_agent.brain.copy import no_attribution
+    assert no_attribution("Clear lenses with a blue-light coating per the seller's note. Gently pre-loved.") == \
+        "Clear lenses with a blue-light coating. Gently pre-loved."
+    assert no_attribution("The seller notes that it was worn twice.") == "It was worn twice."
+    assert no_attribution("Per the seller, never worn.") == "Never worn."
+    assert no_attribution("Soft knit (per seller) with a crew neck.") == "Soft knit with a crew neck."
+    assert no_attribution("Perfect for any occasion. Original retail $200.") == \
+        "Perfect for any occasion. Original retail $200."
+    [iid] = made(s, db, listing(SHE, "Vogue glasses", brand="Vogue"))
+    db.set_item(iid, status=imports.STATUS, renders={"poshmark": {
+        "title": "Vogue Cat-Eye Eyeglasses Frames Black",
+        "description": "Clear lenses with a blue-light coating per the seller's note. Original retail $250."}})
+    db.kv_set(imports.REPAIR_KEY, "3")
+    assert iid in imports.repair(db)
+    assert loads(db.item(iid)["renders"])["poshmark"]["description"] == \
+        "Clear lenses with a blue-light coating. Original retail $250."

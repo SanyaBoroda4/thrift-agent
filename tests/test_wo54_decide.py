@@ -417,6 +417,12 @@ ALLOWED = [
     ("imports.py", "Reply “go” to start · “skip <words of a title>” keeps an item out", "her request"),
     ("imports.py", "No import matches those words — reply “skip” with words from its title.", "answer"),
     ("imports.py", "No import matches those words — reply “keep her text” with words from its title", "answer"),
+    # … and the owner's own request (2026-11-30): "Ask her in the private chat about the 3 Madewell items and the
+    # Billabong hat (already listed by her or not). Until she answers, keep them off those sites." — a doubtful
+    # duplicate stays off THAT site only; the item goes up everywhere else, nothing else waits
+    ("imports.py", "❓ Already listed by her? Each of these stays off that site until she says", "her request"),
+    ("imports.py", "Reply “listed <words of the title>” (it's the same item: nothing posted twice there)", "her request"),
+    ("imports.py", "No doubtful import matches those words — reply “listed <words>”", "answer"),
     ("approve.py", "Poshmark has no {…} under {…} — reply 'category {…} › …' with its name", "answer"),
     ("approve.py", "The sales tracker didn't answer — reply again in a minute", "answer"),
     ("approve.py", "Condition: reply 'condition nwt'", "answer"),

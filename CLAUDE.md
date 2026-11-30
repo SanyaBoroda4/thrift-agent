@@ -1519,12 +1519,24 @@ backfill waits for its plan (`--not-before`).**
   private chat (also `thrift import --go | --skip <words> | --keep-text <words|all>`): "go", "skip <words>", "keep her
   text [<words>]" (`imports.command`, routed in `approve._route_ops` only while a plan is out).
 - **The pace** (`imports.tick` in the poster's housekeeping, never in the quiet hours): nothing before "go", before
-  `imports.start` (2026-12-01) or while `relist_cycle.boost` runs; `imports.per_day` (12) items a New York day, oldest
+  `imports.start` (2026-11-30) or while the relist speed-up's relisting is under way (`relistcycle.boost_settled`: no
+  boost item in line or deleted and waiting — an open offer / reserved / failed one doesn't hold them; the owner,
+  2026-11-30: "start the import as soon as the relisting is finished, today with whatever room is left under each
+  site's daily limit, the rest from tomorrow"); `imports.per_day` (12) items a New York day, oldest
   listing first, only while every new site has room (`room`: its cap less today's listings, what waits there, the
   relist rows still to post, 3 for her shares); half pace once a site pushes back (`pushback`, ONE 🐢 line);
   eBay over the month's room → that item without eBay (`late`, queued next month by `let_in_late`). Let in: rows
   queued on its new sites (behind her new shares in `crosslist.pending`), adopted rows recorded, ONE text edit on her
   Poshmark listing (title + description, `expect_*` hers; never a brand edit) and on an adopted Vinted one.
+- **The owner's word after the plan (2026-11-30):** a doubtful duplicate is asked about ONCE privately
+  (`ask_doubts`: "❓ Already listed by her? …"; it stays off THAT site meanwhile, nothing else waits); "listed <words>"
+  → the same item (Vinted: her listing adopted; elsewhere left hers, the item off that site), "not listed <words>" →
+  verdict `cleared`, it goes up there too (`resolve_doubt`; an item let in already is acted on at once). His
+  corrections before an import goes up (`fix`): `--brand` (from its label: the item written again, her Poshmark
+  listing's brand field by ONE brand edit at its let-in, `brand_fixed`), `--replace 'Turf=>MG'` (every site's title
+  and description, the title kept: `owner_title`). "per the seller's note" / "according to the seller" / "the
+  seller notes that" never stay in a listing (`copy.no_attribution` in `copy.clean`, every item; repair v4 for the
+  imports written before).
 - **What she sees:** ONE silent ✅ card per item at its first NEW site (`crosslist.announce` / `cards_due` hold it
   while only her own listings are live; `_card(silent=True)`), with every site's link, Poshmark's (hers) too; ONE
   private line a day "📥 Imported 36 of 44 · Depop 36 · Vinted 30 · eBay 25 · waiting: …" (`progress`, kv
@@ -1891,7 +1903,9 @@ backfill waits for its plan (`--not-before`).**
   cleanup`.
 - WO57: `ebay status | price [bases…] [--items N] | plan <item> | validate <item> | first <item> [--yes] | backfill
   [--since D] [--dry-run | --status] | record | spike <item>` (the section "eBay — the fourth site").
-- WO73: `import --inventory | --dups | --plan [--send] | --status | --go | --skip <words> | --keep-text <words|all>` (her own Poshmark listings → Depop, Vinted, eBay).
+- WO73: `import --inventory | --dups | --plan [--send] | --status | --go | --skip <words> | --keep-text <words|all> |
+  --ask-doubts | --listed <words> | --not-listed <words> | --fix <words> [--brand B] [--replace 'old=>new']` (her own
+  Poshmark listings → Depop, Vinted, eBay).
 - WO54: `cards --backfill [--dry-run]` (the ✅ cards never sent, oldest first; refused in the quiet hours) · `quiet
   [--status | --tick | --post-now | --quiet-now]` · `text <item> --title … | --add-line …` (WO53).
 - **The every-site check** (the owner, 2026-11-27; `thrift_agent/everysite.py`, `thrift everysite [--ask] [--apply]

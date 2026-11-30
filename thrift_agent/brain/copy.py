@@ -281,15 +281,42 @@ def changed_fields(draft: CopyOut, audit: VerifyOut) -> list[str]:
             if rewrote(words(name, getattr(draft, name)), words(name, getattr(audit, name)))]
 
 
+# "… per the seller's note", "according to the seller", "the seller notes that …" — a listing states its facts plainly
+# (the owner, 2026-11-30: live, an import's text read "… protective coating per the seller's note.").
+_SOURCE = r"(?:the\s+)?(?:seller|owner|original\s+listing|seller['’]s\s+(?:note|notes|description|listing))"
+_ATTRIBUTION = re.compile(
+    r"\s*[,(—–]?\s*\b(?:as\s+)?(?:per|according\s+to|as\s+(?:noted|stated|described|mentioned|listed)\s+by)\s+"
+    r"(?:the\s+)?(?:seller|owner|original\s+listing)(?:['’]s)?(?:\s+(?:note|notes|description|listing|words))?\b\)?"
+    r"(?:\s*,)?", re.IGNORECASE)
+_ATTRIBUTION_LEAD = re.compile(rf"\b{_SOURCE}\s+(?:notes|says|mentions|states|reports|confirms|describes)\s+"
+                               r"(?:that\s+)?", re.IGNORECASE)
+
+
+def no_attribution(text: str | None) -> str:
+    """The text with every "per the seller's note" / "according to the seller" / "the seller notes that" taken out —
+    the fact stays, stated plainly ("… coating per the seller's note." → "… coating."; "The seller notes that it was
+    worn twice." → "It was worn twice.")."""
+    if not text:
+        return text or ""
+    out, n1 = _ATTRIBUTION.subn("", text)
+    out, n2 = _ATTRIBUTION_LEAD.subn("", out)
+    if not (n1 or n2):
+        return text
+    out = re.sub(r"[ \t]+([.,;:!?])", r"\1", out)
+    out = re.sub(r",\s*([.;:!?])", r"\1", out)
+    out = re.sub(r"[ \t]{2,}", " ", out).strip()
+    return re.sub(r"(^|[.!?]\s+|\n[ \t]*)([a-z])", lambda m: m[1] + m[2].upper(), out)   # a sentence now starting low
+
+
 def clean(out: CopyOut) -> CopyOut:
     out.poshmark_title = clamp_title(unescape_breaks(out.poshmark_title))
-    out.poshmark_description = fix_decimal_commas(unescape_breaks(out.poshmark_description)).strip()
+    out.poshmark_description = no_attribution(fix_decimal_commas(unescape_breaks(out.poshmark_description))).strip()
     out.poshmark_style_tags = []                           # no style tags on Poshmark (the owner, 2026-10-12)
     out.brand = re.sub(r"\s+", " ", out.brand or "").strip()
     out.brand_label = re.sub(r"\s+", " ", out.brand_label or "").strip()
     tags = [re.sub(r"[^\w]", "", t.lower()) for t in out.depop_hashtags]
     out.depop_hashtags = [t for t in tags if t][:5]
-    body = strip_tag_lines(fix_decimal_commas(unescape_breaks(out.depop_description)))   # its hashtags, wherever
+    body = no_attribution(strip_tag_lines(fix_decimal_commas(unescape_breaks(out.depop_description))))   # its tags
     tag_line = " ".join(f"#{t}" for t in out.depop_hashtags)
     limit = DEPOP_MAX - len(tag_line) - 2                    # body + blank line + tag line <= DEPOP_MAX
     if len(body) > limit:

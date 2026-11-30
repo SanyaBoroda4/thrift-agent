@@ -899,6 +899,16 @@ def _boost_cycles(s: Settings | None, db: DB, now: datetime) -> list:
             if (t := _t(c["started_at"])) is not None and first <= local_day(s, t) <= last]
 
 
+def boost_settled(s: Settings | None, db: DB, now: datetime | None = None) -> bool:
+    """The speed-up's relisting is finished (the owner, 2026-11-30: her imports start "as soon as the relisting is
+    finished"): none of its items is still in line for its delete (`due`) or deleted and waiting to go up again
+    (`deleted`). An item held by an open offer (2 days at most), reserved, or failed is no relisting under way."""
+    now = now or _now()
+    keys = {(c["item_id"], c["cycle"]) for c in _boost_cycles(s, db, now)}
+    return not any((r["item_id"], r["cycle"]) in keys and r["state"] in (DUE, DELETED)
+                   for r in db.conn.execute("SELECT item_id, cycle, state FROM relist_sites").fetchall())
+
+
 def progress_text(s: Settings | None, db: DB, now: datetime | None = None) -> str | None:
     """"♻️ Relisted 23 of 41 · Poshmark 15 · Depop 12 · Vinted 10 · waiting: 12 in line · 1 on its way · 3 on open
     offers (until Mon Nov 30) · Poshmark: today's new listings are taken — the rest after midnight" — the boost's items
