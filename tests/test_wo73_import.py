@@ -848,3 +848,113 @@ def test_the_imports_wait_for_not_before(s, db, monkeypatch):
     s.data["imports"]["not_before"] = iso(NOW + timedelta(minutes=30))
     assert imports.let_in(s, db, NOW) == [] and imports.started(s, db, NOW).startswith("held until 3:30 PM")
     assert imports.let_in(s, db, NOW + timedelta(minutes=31)) == [iid]
+
+
+# ---------------------------------------------------------------- the rush (the owner, 2026-11-30 ~7 PM)
+
+NOV_EVE = datetime(2026, 12, 1, 1, 0, tzinfo=UTC)          # Mon Nov 30, 8:00 PM in New York
+AFTER_MIDNIGHT = datetime(2026, 12, 1, 5, 5, tzinfo=UTC)   # Tue Dec 1, 12:05 AM
+
+
+def _rush(s, db, n=6):
+    s.data["imports"].update(per_day="all", rush={"until": "2026-12-02T00:00:00-05:00",
+                                                  "caps": {"depop": 60, "vinted": 60, "ebay": 60}})
+    ids = made(s, db, *[listing(f"{k:024x}", f"Zara top number {k}", seed=k) for k in range(1, n + 1)])
+    for iid in ids:
+        processed(s, db, iid)
+    db.kv_set(imports.PLAN_KEY, json.dumps({"sent": True, "ebay": {"2026-12": 139}}))
+    db.kv_set(imports.GO_KEY, "{}")
+    return ids
+
+
+def test_the_rush_lets_every_import_in_at_once_and_ebay_from_december(s, db, monkeypatch):
+    """"all 44 up tonight, not 12 a day" — each item queued on every site it goes to (one site never holds the
+    others); eBay "all 44 right after midnight, on December's free listings. Never a paid listing"."""
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted", "ebay"])
+    ids = _rush(s, db)
+    for k in range(30):                                   # Depop's 25 of today already taken: no room check in the rush
+        db.upsert_listing(f"i_other{k}", "depop", status="posted", url=f"https://www.depop.com/products/o{k}/",
+                          posted_at=iso(NOV_EVE - timedelta(hours=1)))
+    assert imports.per_day(s, db) == imports.ALL
+    assert sorted(imports.let_in(s, db, NOV_EVE)) == sorted(ids)
+    for iid in ids:
+        assert db.listing(iid, "depop")["status"] == "queued" and db.listing(iid, "vinted")["status"] == "queued"
+        assert db.listing(iid, "ebay") is None and imports.late_sites(db, iid) == ["ebay"]    # November: none
+    assert imports.let_in_late(s, db, NOV_EVE) == []
+    assert sorted(imports.let_in_late(s, db, AFTER_MIDNIGHT)) == sorted(ids)                   # December's
+    assert all(db.listing(iid, "ebay")["status"] == "queued" for iid in ids)
+
+
+def test_the_rush_raises_the_caps_until_all_are_up_and_stops_new_relists(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    ids = _rush(s, db, n=2)
+    assert crosslist.daily_cap(s, "depop", db, NOV_EVE) == 60 and crosslist.daily_cap(s, "depop") == 25
+    monkeypatch.setattr(rc, "on", lambda *a, **k: True)
+    monkeypatch.setattr(rc, "guard", lambda *a, **k: None)
+    monkeypatch.setattr(rc, "due", lambda *a, **k: ["i_due"])
+    assert rc.plan(s, db, NOV_EVE) == []                  # "until all 44 are up, imports go before new relists"
+    imports.let_in(s, db, NOV_EVE)
+    for iid in ids:
+        for mp in ("depop", "vinted"):
+            db.upsert_listing(iid, mp, status="posted", url=f"https://x/{iid}/{mp}", posted_at=iso(NOV_EVE))
+    imports._UP.clear()
+    assert imports.rush(s, db, NOV_EVE) is None and crosslist.daily_cap(s, "depop", db, NOV_EVE) == 25
+    s.data["imports"]["rush"]["until"] = iso(NOV_EVE - timedelta(minutes=1))
+    assert imports.rush(s, db, NOV_EVE) is None                                  # Wed Dec 2 at the latest
+
+
+def test_the_imports_wait_for_the_release_of_the_corrections(s, db, monkeypatch):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
+    ids = _rush(s, db, n=1)
+    s.data["imports"]["hold_for_release"] = True
+    assert imports.let_in(s, db, NOV_EVE) == [] and "--release" in imports.started(s, db, NOV_EVE)
+    db.kv_set(imports.RELEASE_KEY, "{}")
+    assert imports.let_in(s, db, NOV_EVE) == ids
+
+
+def _refused(db, iid, n):
+    for _ in range(n):
+        db.log(iid, "post_failed", {"mp": "vinted", "error": "Vinted refused the form: $9.00: Price must be greater "
+                                                             "than or equal to 1.0"})
+
+
+def test_a_refusal_its_own_retry_clears_never_slows_a_site(s, db, monkeypatch, said):
+    """The owner, 2026-11-30: live, ONE refusal of the $105 listing (it went up on its retry 38 minutes later) slowed
+    Vinted to 10 relists a day. Only a second refusal of the same listing counts; the slowdown made of one cleared
+    refusal is lifted."""
+    s.data["relist_cycle"] = {"boost": {"per_day": "all", "from": "2026-11-29", "until": "2026-12-01"}}
+    db.conn.execute("INSERT INTO relist_cycles (item_id, cycle, state, started_at, updated_at) VALUES ('i_9df', 1, "
+                    "'running', ?, ?)", (iso(NOW), iso(NOW)))
+    db.conn.execute("INSERT INTO relist_sites (item_id, marketplace, cycle, state, updated_at) VALUES ('i_9df', "
+                    "'vinted', 1, 'deleted', ?)", (iso(NOW),))
+    db.upsert_listing("i_9df", "vinted", status="failed", error="Vinted refused the form: $9.00: Price must be "
+                                                                "greater than or equal to 1.0")
+    _refused(db, "i_9df", 1)
+    assert rc.pushback(s, db, NOW) == [] and "vinted" not in rc.slowed(db)
+    _refused(db, "i_9df", 1)
+    assert rc.pushback(s, db, NOW) == ["vinted"]                                 # refused twice: a pushback
+    # the live case: slowed by ONE refusal, the listing went up on its retry → lifted, said once
+    db.kv_set(rc.SLOW, json.dumps({"vinted": {"since": iso(NOW), "why": "it refused a fresh listing: Vinted refused "
+                                                                        "the form: $9.00 …"}}))
+    db.conn.execute("DELETE FROM events WHERE kind='post_failed'")
+    _refused(db, "i_9df", 1)
+    db.kv_set(rc.FAILS, json.dumps([{"key": "i_9df:vinted:1", "item": "i_9df", "site": "vinted", "cycle": 1,
+                                     "why": "its new listing failed: Vinted refused the form: $9.00", "at": iso(NOW)}]))
+    assert rc.unslow_cleared(s, db, NOW) == []                                   # not up yet: still slowed
+    db.upsert_listing("i_9df", "vinted", status="posted", url="https://www.vinted.com/items/11028803700")
+    assert rc.unslow_cleared(s, db, NOW) == ["vinted"] and "vinted" not in rc.slowed(db)
+    assert any("back to its full pace" in x for x in said.ops)
+    assert rc.unslow_cleared(s, db, NOW) == []
+
+
+def test_the_rush_line_every_hour(s, db, monkeypatch, said):
+    monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted", "ebay"])
+    ids = _rush(s, db, n=3)
+    imports.let_in(s, db, NOV_EVE)
+    db.upsert_listing(ids[0], "depop", status="posted", url="https://www.depop.com/products/a/", posted_at=iso(NOV_EVE))
+    imports.follow(s, db, NOV_EVE)
+    text = imports.rush_progress(s, db, NOV_EVE)
+    assert text.startswith("📥 Imported 1 of 3 · Depop 1/3 · Vinted 0/3 · eBay 0/3 (from midnight)")
+    assert "Poshmark text 0/3" in text and "waiting:" in text and "Depop 2 in line" in text
+    assert imports.rush_progress(s, db, NOV_EVE + timedelta(minutes=30)) is None
+    assert imports.rush_progress(s, db, NOV_EVE + timedelta(minutes=61)) is not None

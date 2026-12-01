@@ -110,8 +110,15 @@ def live(s: Settings, mp: str) -> bool:
                 and s.get(f"marketplaces.{mp}.autopublish", False))
 
 
-def daily_cap(s: Settings, mp: str) -> int:
-    return int(s.get(f"marketplaces.{mp}.daily_cap") or s["schedule"]["daily_cap"])
+def daily_cap(s: Settings, mp: str, db: DB | None = None, now=None) -> int:
+    """New listings a day on `mp`: its setting — raised while the imports' rush runs (`imports.rush.caps`, the
+    owner, 2026-11-30: "Depop's and Vinted's daily cap 25 -> 60" until all 44 are up, Wed Dec 2 at the latest)."""
+    base = int(s.get(f"marketplaces.{mp}.daily_cap") or s["schedule"]["daily_cap"])
+    if db is not None:
+        from thrift_agent import imports
+        if (raised := imports.rush_cap(s, db, mp, now)) is not None:
+            return max(base, raised)
+    return base
 
 
 def gap(s: Settings) -> float:
@@ -343,7 +350,7 @@ def failure(db: DB, mp: str, failed: bool, limit: int = 3) -> None:
 def capped(s: Settings, db: DB, mp: str) -> bool:
     from thrift_agent.scheduler import windows
     _, midnight = windows(tz=s["schedule"]["timezone"])
-    cap = daily_cap(s, mp)
+    cap = daily_cap(s, mp, db)
     if mp == "ebay":                                   # WO64: tonight's boost raises today's eBay cap, to midnight
         from thrift_agent.ebay import backfill
         cap = backfill.cap_today(s, db) or cap
@@ -1095,7 +1102,7 @@ def wait_line(db: DB, iid: str, mp: str, row, s: Settings | None = None) -> str:
     if quiet.closing(None, db) and (back := quiet.resume_at()) is not None:
         return f"⏳ {site} — after the quiet hours, from {quiet.clock(back)}"      # WO54 §3: nothing goes up till then
     if s is not None and _capped(s, db, mp):
-        return f"⏳ {site} — today's {daily_cap(s, mp)} are up; it goes up after midnight"   # WO54 §3: the daily cap
+        return f"⏳ {site} — today's {daily_cap(s, mp, db)} are up; it goes up after midnight"   # WO54 §3: the daily cap
     return f"⏳ {site} — later"
 
 

@@ -2400,7 +2400,9 @@ def import_cmd(inventory: bool = typer.Option(False, "--inventory", help="READ h
                brand: str = typer.Option(None, "--brand", help="with --fix: the item's brand (from its label); her "
                                          "Poshmark listing's brand field too, at its let-in"),
                replace: str = typer.Option(None, "--replace", help="with --fix: 'old=>new' in every site's title and "
-                                           "description (the title kept so)")) -> None:
+                                           "description (the title kept so)"),
+               release: bool = typer.Option(False, "--release", help="open imports.hold_for_release: the corrections "
+                                            "are in, the imports may go")) -> None:
     """WO73: her own Poshmark listings (made by hand before the agent) go up on Depop, Vinted and eBay and are the
     agent's from then on (thrift_agent/imports.py). Nothing here posts: the running poster lets the items in, a day's
     share at a time, after “go” and after the relist speed-up."""
@@ -2451,6 +2453,11 @@ def import_cmd(inventory: bool = typer.Option(False, "--inventory", help="READ h
         if not (brand or replace):
             raise typer.BadParameter("--fix <words> needs --brand and/or --replace 'old=>new'")
         print(escape(imports.fix(s, db, fix, brand=brand, replace=replace)))
+    if release:
+        db.kv_set(imports.RELEASE_KEY, json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                                   "by": "cli"}))
+        db.log(None, "import_released", {"by": "cli"})
+        print("released:", imports.started(s, db) or "the imports go now")
     if ask_doubts:
         if quiet.is_quiet(None, db):
             print("[yellow]refused: the quiet hours[/]")
@@ -2461,7 +2468,7 @@ def import_cmd(inventory: bool = typer.Option(False, "--inventory", help="READ h
         for m in msgs:
             print(m, "\n")
     if status or not (inventory or dups or plan or go or skip or keep_text or listed or not_listed or fix
-                      or ask_doubts):
+                      or ask_doubts or release):
         for line in imports.status_lines(db):
             print(escape(line))
         print(imports.counts(db), "·", imports.started(s, db) or "running")

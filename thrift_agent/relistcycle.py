@@ -426,6 +426,9 @@ def plan(s: Settings | None, db: DB, now: datetime | None = None) -> list[str]:
     now = now or _now()
     if not on(s, now) or guard(s, db, now) is not None:     # the brake: nothing new is started while it holds
         return []
+    from thrift_agent import imports
+    if imports.rush(s, db, now) is not None:               # the owner, 2026-11-30: "until all 44 are up, imports go
+        return []                                          # before new relists" — the cycles under way go on
     waiting = due(s, db, now)
     if not waiting:
         return []
@@ -787,7 +790,7 @@ def cap_room(s: Settings | None, db: DB, site: str, now: datetime | None = None)
     if s is None or site == "ebay":
         return None
     try:
-        cap = crosslist.daily_cap(s, site)
+        cap = crosslist.daily_cap(s, site, db, now)
     except Exception:  # noqa: BLE001 — no schedule in the settings: no cap known
         return None
     return cap - db.listed_since(_midnight(s, now or _now()), site) - RESERVE
@@ -812,7 +815,7 @@ def hold(s: Settings | None, db: DB, site: str, now: datetime | None = None) -> 
     now = now or _now()
     room = cap_room(s, db, site, now)
     if room is not None and room <= 0:
-        return (f"today's new listings on {crosslist.LABEL.get(site, site)} are taken ({crosslist.daily_cap(s, site)} a "
+        return (f"today's new listings on {crosslist.LABEL.get(site, site)} are taken ({crosslist.daily_cap(s, site, db)} a "
                 f"day, {RESERVE} kept for her new items) — the rest after midnight")
     if site in slowed(db) and deleted_today(s, db, site, now) >= PER_DAY:
         return f"{crosslist.LABEL.get(site, site)} is back to its old pace ({PER_DAY} a day) — today's are done"
@@ -837,6 +840,7 @@ def pushback(s: Settings | None, db: DB, now: datetime | None = None) -> list[st
     stopped by a sign-in / CAPTCHA / check / block page or paused for failures, goes back to its old pace — PER_DAY
     deletes a New York day — and ONE private line says so. Returns the sites slowed now."""
     now = now or _now()
+    unslow_cleared(s, db, now)
     if boost(s, now) is None:
         return []
     out = []
@@ -851,7 +855,10 @@ def pushback(s: Settings | None, db: DB, now: datetime | None = None) -> list[st
             listing = db.listing(r["item_id"], site)
             err = str(listing["error"] or "") if listing is not None else ""
             if listing is not None and listing["status"] in ("failed", "skipped") and \
-                    not err.startswith((crosslist.UNCONFIRMED, MARK)) and PUSHBACK.search(err):
+                    not err.startswith((crosslist.UNCONFIRMED, MARK)) and PUSHBACK.search(err) and \
+                    (volume(err) or _refusals(db, r["item_id"], site) >= 2):
+                # the owner, 2026-11-30: a form refusal that its own retry clears is no pushback — only the second
+                # refusal of the same listing counts; one naming a limit, a 429, a CAPTCHA … counts at once
                 why = f"it refused a fresh listing: {err[:160]}"
                 break
         if why is None and _open_rows(db, site):
@@ -871,6 +878,47 @@ def pushback(s: Settings | None, db: DB, now: datetime | None = None) -> list[st
         others = [crosslist.LABEL[mp] for mp in ("poshmark", "depop", "vinted") if mp != site and mp not in slowed(db)]
         notify.say(f"🐢 {crosslist.LABEL[site]} pushed back on the fresh listings ({why}) — its relists are back to "
                    f"{PER_DAY} a day" + (f"; {' and '.join(others)} go on with all of theirs." if others else "."))
+        out.append(site)
+    return out
+
+
+REFUSAL = re.compile(r"\brefused the form\b", re.IGNORECASE)
+
+
+def volume(err: str) -> bool:
+    """The site's words of a pushback on volume (a limit, too many, 429, a CAPTCHA …) — "refused the form" alone,
+    a field the site didn't take, is none."""
+    return bool(PUSHBACK.search(REFUSAL.sub("", err or "")))
+
+
+def _refusals(db: DB, iid: str, site: str) -> int:
+    """How many times this item's new listing on `site` was refused (its post_failed events naming a refusal)."""
+    return sum(1 for e in db.conn.execute("SELECT detail FROM events WHERE ref=? AND kind='post_failed'", (iid,))
+               if isinstance(d := loads(e["detail"]), dict) and d.get("mp") == site
+               and REFUSAL.search(str(d.get("error") or "")))
+
+
+def unslow_cleared(s: Settings | None, db: DB, now: datetime | None = None) -> list[str]:
+    """A site slowed by ONE form refusal whose listing has since gone up on its own retry is back to its full pace
+    (the owner, 2026-11-30 — live: Vinted slowed at 12:13 AM by "Price must be greater than or equal to 1.0" on a $105
+    listing that went up 38 minutes later), said ONCE privately. Returns the sites set back."""
+    out = []
+    for site, entry in list(slowed(db).items()):
+        why = str((entry or {}).get("why") or "")
+        if not REFUSAL.search(why) or volume(why.replace("it refused a fresh listing:", "")):
+            continue
+        fails = [f for f in _failures(db) if f.get("site") == site and REFUSAL.search(str(f.get("why") or ""))]
+        if not fails or any(_refusals(db, f["item"], site) >= 2 for f in fails):
+            continue
+        if not all((x := db.listing(f["item"], site)) is not None and x["status"] == "posted" for f in fails):
+            continue
+        with db.tx():
+            data = slowed(db)
+            data.pop(site, None)
+            db.kv_set(SLOW, json.dumps(data))
+        db.log(None, "relist_unslowed", {"site": site, "why": why[:300]})
+        notify.say(f"🐇 {crosslist.LABEL.get(site, site)} is back to its full pace: its one refusal ({why[:120]}) "
+                   "cleared on its own retry — no pushback.")
         out.append(site)
     return out
 

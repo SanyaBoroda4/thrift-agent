@@ -170,7 +170,7 @@ def boost(s: Settings | None, db: DB, n: int, now: datetime | None = None) -> di
     from thrift_agent.scheduler import windows
     _, midnight = windows(now, tz=str((s.get("schedule.timezone") if s is not None else None) or "America/New_York"))
     listed = db.listed_since(midnight, SITE)
-    base_cap = crosslist.daily_cap(s, SITE) if s is not None else 50
+    base_cap = crosslist.daily_cap(s, SITE, db) if s is not None else 50
     then = datetime.combine(today + timedelta(days=1), RESUME_AT, tzinfo=_tz(s)).astimezone(timezone.utc)
     record = {"day": today.isoformat(), "n": int(n), "limit": let_in + int(n),
               "cap": max(base_cap, listed + int(n) + BOOST_ROOM), "then": then.isoformat(timespec="seconds"),

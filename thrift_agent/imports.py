@@ -77,6 +77,7 @@ MAX_PAGES = 40
 LINE_LATEST = (21, 30)                              # the day's progress line waits until 9:30 PM at the latest
 SURE_DIST, SAME_DIST, NEAR_DIST = 6, 12, 18          # phash distances: the same photo / the same with a title / close
 GO_KEY = "import_go"                                 # kv {"at", "by"} — "go" given
+RELEASE_KEY = "import_released"                       # kv {"at", "by"} — imports.hold_for_release opened
 PLAN_KEY = "import_plan"                             # kv {"at", "sent", "day", "batch", "ebay"} — the plan as sent
 PROGRESS_KEY = "import_progress_said"                # kv: the New York day the progress line went
 SLOW_KEY = "import_slowed"                           # kv {site: {"since", "why"}} — a site that pushed back
@@ -902,10 +903,13 @@ def started(s: Settings | None, db: DB, now: datetime | None = None) -> str | No
         return "switched off (imports.enabled)"
     if not db.kv_get(GO_KEY):
         return "waiting for “go”"
-    if relistcycle.boost(s, now) is not None and not relistcycle.boost_settled(s, db, now):
+    if rush(s, db, now) is None and relistcycle.boost(s, now) is not None and \
+            not relistcycle.boost_settled(s, db, now):
         return "the relist speed-up is still under way (they start as soon as its relisting is finished)"
     if (first := s.get("imports.start")) and local_day(s, now) < str(first)[:10]:
         return f"starts {first}"
+    if s.get("imports.hold_for_release") and not db.kv_get(RELEASE_KEY):
+        return "held until the owner's corrections are in (thrift import --release)"
     if (hold := s.get("imports.not_before")) and (t := _t(hold)) is not None and now < t:
         # the owner's corrections land before the first import goes up (Alex, 2026-11-30 evening)
         return f"held until {t.astimezone(_tz(s)).strftime('%I:%M %p').lstrip('0')} (the owner's corrections first)"
@@ -913,13 +917,75 @@ def started(s: Settings | None, db: DB, now: datetime | None = None) -> str | No
 
 
 def per_day(s: Settings | None, db: DB) -> int:
+    raw = (s.get("imports.per_day") if s is not None else None) or PER_DAY
+    if str(raw).strip().lower() == "all":                  # the owner, 2026-11-30: "all 44 up tonight"
+        return ALL
     try:
-        n = int((s.get("imports.per_day") if s is not None else None) or PER_DAY)
+        n = int(raw)
     except (TypeError, ValueError):
         n = PER_DAY
     if slowed(db):
         n = max(1, n // 2)                                 # a site pushed back: half the pace, every site
     return n
+
+
+# ---------------------------------------------------------------- the rush (the owner, 2026-11-30 ~7 PM)
+# "all 44 up tonight, not 12 a day … for tonight and Tue Dec 1": `imports.rush` {until, caps} — while it runs and
+# until every import is up: no daily limit, Depop's / Vinted's (and eBay's) daily cap raised, every item queued on
+# each of its sites at once (each site posts in its own time; one that is paused or at its cap holds only itself),
+# eBay from December's free listings (never a paid one), no new relist started (the ones under way go on), one
+# private line an hour. It ends by itself when all are up, or at `until` (Wed Dec 2): caps back, relists 10 a day.
+
+ALL = 10_000                                               # imports.per_day "all"
+RUSH_SAID = "import_rush_said"                             # kv {"at", "done"} — the hourly line, the last one
+_UP: dict = {}                                             # all_up's answer, kept 30 s (it is asked each turn)
+
+
+def all_up(db: DB) -> bool:
+    """Every import is up on each of its sites (eBay's late row included) or settled for good: none waits, none is
+    queued / posting / failed (set aside: still to go up)."""
+    for r in rows(db):
+        if r["state"] in (SKIPPED, LEFT):
+            continue
+        if r["state"] in WAITING or not r["item_id"]:
+            return False
+        mine = db.listings_for(r["item_id"])
+        if any(x["status"] in ("queued", "posting", "failed") for x in mine):
+            return False
+        if "ebay" in late_sites(db, r["item_id"]) and not any(x["marketplace"] == "ebay" for x in mine):
+            return False
+    return bool(rows(db))
+
+
+def _all_up(db: DB) -> bool:
+    key = str(getattr(db, "path", id(db)))
+    hit = _UP.get(key)
+    if hit is not None and time.monotonic() - hit[0] < 30:
+        return hit[1]
+    got = all_up(db)
+    _UP[key] = (time.monotonic(), got)
+    return got
+
+
+def rush(s: Settings | None, db: DB | None, now: datetime | None = None) -> dict | None:
+    """The rush in force now (None: off — not set, past `until`, or every import up)."""
+    r = s.get("imports.rush") if s is not None else None
+    if not isinstance(r, dict):
+        return None
+    now = now or _now()
+    if (until := _t(r.get("until"))) is not None and now >= until:
+        return None
+    if db is not None and rows(db) and _all_up(db):
+        return None
+    return r
+
+
+def rush_cap(s: Settings | None, db: DB | None, mp: str, now: datetime | None = None) -> int | None:
+    caps = ((rush(s, db, now) or {}).get("caps") or {})
+    try:
+        return int(caps[mp]) if mp in caps else None
+    except (TypeError, ValueError):
+        return None
 
 
 def slowed(db: DB) -> dict:
@@ -949,7 +1015,7 @@ def room(s: Settings, db: DB, site: str, now: datetime | None = None) -> int:
     """How many more new listings this site can take today for imports: its daily cap, less today's listings, the
     listings already waiting there, the relist rows still to post, and RESERVE for her new shares."""
     now = now or _now()
-    cap = crosslist.daily_cap(s, site)
+    cap = crosslist.daily_cap(s, site, db, now)
     waiting = int(db.conn.execute("SELECT COUNT(*) FROM listings l JOIN items i ON i.id=l.item_id WHERE l.marketplace=? "
                                   "AND l.status IN ('queued', 'posting') AND COALESCE(i.test, 0)=0",
                                   (site,)).fetchone()[0])
@@ -972,6 +1038,8 @@ def ebay_room(s: Settings | None, db: DB, now: datetime | None = None) -> int | 
     now = now or _now()
     month = _month(s, now)
     budget = ebay_budget(db)
+    if budget and month < min(budget):
+        return 0                    # before the plan's month (the owner: "eBay … on December's free listings")
     if month not in budget:
         return None
     used = sum(1 for r in db.conn.execute("SELECT data FROM imports WHERE let_in_at IS NOT NULL")
@@ -994,6 +1062,7 @@ def let_in(s: Settings, db: DB, now: datetime | None = None) -> list[str]:
     if started(s, db, now) is not None:
         return []
     left = per_day(s, db) - let_in_today(s, db, now)
+    rushing = rush(s, db, now) is not None         # the owner, 2026-11-30: each site that has room now, the rest follow
     out: list[str] = []
     for row in rows(db, (READY,)):
         if left <= 0:
@@ -1006,13 +1075,14 @@ def let_in(s: Settings, db: DB, now: datetime | None = None) -> list[str]:
             _set(db, row["listing_id"], state=LEFT, why=f"her Poshmark listing is {posh['status'] if posh else 'gone'}")
             continue
         sites = targets(s, db, row)
-        rooms = {mp: room(s, db, mp, now) for mp in sites if mp != "ebay"}
-        if any(n <= 0 for n in rooms.values()):
-            break                                          # a site has no room today: tomorrow, in the same order
+        if not rushing:
+            rooms = {mp: room(s, db, mp, now) for mp in sites if mp != "ebay"}
+            if any(n <= 0 for n in rooms.values()):
+                break                                      # a site has no room today: tomorrow, in the same order
         late: list[str] = []
         if "ebay" in sites:
             er = ebay_room(s, db, now)
-            if (er is not None and er <= 0) or room(s, db, "ebay", now) <= 0:
+            if (er is not None and er <= 0) or (not rushing and room(s, db, "ebay", now) <= 0):
                 sites = [mp for mp in sites if mp != "ebay"]
                 late = ["ebay"]
         _let_in_one(s, db, row, sites, late, now)
@@ -1084,7 +1154,7 @@ def let_in_late(s: Settings, db: DB, now: datetime | None = None) -> list[str]:
         if "ebay" not in late_sites(db, row["item_id"]) or db.listing(row["item_id"], "ebay") is not None:
             continue
         er = ebay_room(s, db, now)
-        if (er is not None and er <= 0) or room(s, db, "ebay", now) <= 0:
+        if (er is not None and er <= 0) or (rush(s, db, now) is None and room(s, db, "ebay", now) <= 0):
             break
         it = db.item(row["item_id"])
         if it is None or it["status"] != "posted":
@@ -1167,8 +1237,12 @@ def pushback(s: Settings, db: DB, now: datetime | None = None) -> list[str]:
         slow[site] = {"since": _iso(now), "why": why}
         db.kv_set(SLOW_KEY, json.dumps(slow))
         n = per_day(s, db)
-        notify.say(f"🐢 {crosslist.LABEL.get(site, site)} pushed back on the imports ({why}) — they go at half their "
-                   f"pace now: {n} a day.")
+        if n >= ALL:                                       # the rush: a site holds only itself (its own pause)
+            notify.say(f"🐢 {crosslist.LABEL.get(site, site)} pushed back on the imports ({why}) — only "
+                       f"{crosslist.LABEL.get(site, site)} waits; the other sites go on.")
+        else:
+            notify.say(f"🐢 {crosslist.LABEL.get(site, site)} pushed back on the imports ({why}) — they go at half "
+                       f"their pace now: {n} a day.")
         out.append(site)
     return out
 
@@ -1179,7 +1253,7 @@ def tick(s: Settings, db: DB, now: datetime | None = None) -> dict:
     now = now or _now()
     got: dict = {}
     for name, job in (("pushback", pushback), ("let_in", let_in), ("late", let_in_late), ("follow", follow),
-                      ("progress", progress)):
+                      ("progress", progress), ("rush", rush_progress)):
         try:
             got[name] = job(s, db, now)
         except Exception as e:  # noqa: BLE001 — one job never stops the others (nor the housekeeping)
@@ -1669,3 +1743,78 @@ def status_lines(db: DB) -> list[str]:
         out.append(f"{r['listing_id'][:10]} {r['state']:<8} ${r['price'] or 0:<5g} {str(r['listed_at'] or '')[:10]} "
                    f"{_short(r['title'], 50)}" + (f" · dup {dup}" if dup else "") + (f" · {r['why']}" if r["why"] else ""))
     return out
+
+
+# ---------------------------------------------------------------- the rush's hourly line (the owner, 2026-11-30)
+
+RUSH_EVERY = timedelta(hours=1)
+
+
+def rush_text(s: Settings, db: DB, now: datetime | None = None) -> str:
+    """"📥 Imported N of 44 · Depop n/43 · Vinted n/28 · eBay n/44 (from midnight) · Poshmark text n/44 · waiting: …"
+    — N: imports up on at least one new site; each site's count of its own new listings up / the imports it takes
+    (Vinted's adopted ones aside); Poshmark: her listings whose text edit is saved."""
+    now = now or _now()
+    open_ = [r for r in rows(db) if r["state"] not in (SKIPPED, LEFT)]
+    up = sum(1 for r in open_ if r["state"] in (LIVE, DONE))
+    parts, waits = [], []
+    for mp in SITES:
+        if mp not in crosslist.enabled(s):
+            continue
+        want = [r for r in open_ if mp in targets(s, db, r) or mp in late_sites(db, r["item_id"] or "")]
+        got = [r for r in want if r["item_id"] and (x := db.listing(r["item_id"], mp)) is not None
+               and x["status"] == "posted"]
+        early = mp == "ebay" and (er := ebay_room(s, db, now)) is not None and er <= 0 and any(
+            r["state"] in (QUEUED, LIVE, DONE) for r in open_)
+        parts.append(f"{crosslist.LABEL[mp]} {len(got)}/{len(want)}" + (" (from midnight)" if early else ""))
+        queued = sum(1 for r in want if r["item_id"] and (x := db.listing(r["item_id"], mp)) is not None
+                     and x["status"] in ("queued", "posting"))
+        failed = sum(1 for r in want if r["item_id"] and (x := db.listing(r["item_id"], mp)) is not None
+                     and x["status"] == "failed")
+        bits = []
+        if queued:
+            bits.append(f"{queued} in line")
+        if failed:
+            bits.append(f"{failed} to try again")
+        if crosslist.blocked(db, mp):
+            bits.append("paused")
+        elif crosslist.capped(s, db, mp) and queued:
+            bits.append("today's cap reached — after midnight")
+        if bits:
+            waits.append(f"{crosslist.LABEL[mp]} " + ", ".join(bits))
+    texts = [r for r in open_ if not r["keep_text"]]
+    done = 0
+    for r in texts:
+        if r["item_id"] and db.conn.execute("SELECT 1 FROM listing_edits WHERE item_id=? AND marketplace='poshmark' AND "
+                                            "kind='text' AND status='done'", (r["item_id"],)).fetchone():
+            done += 1
+    parts.append(f"Poshmark text {done}/{len(texts)}")
+    if (n := sum(1 for r in open_ if r["state"] in WAITING)):
+        waits.append(f"{n} not let in yet" + (f" ({why})" if (why := started(s, db, now)) else ""))
+    if (doubts := open_doubts(db)):
+        waits.append(f"{len(doubts)} doubtful duplicate{'s' if len(doubts) != 1 else ''} until her answer")
+    return f"📥 Imported {up} of {len(open_)} · " + " · ".join(parts) + (
+        " · waiting: " + " · ".join(waits) if waits else " · all up ✓")
+
+
+def rush_progress(s: Settings, db: DB, now: datetime | None = None) -> str | None:
+    """While the rush runs and the imports have started: the line at once, then every hour, and ONE last line when
+    every import is up (or the rush's end)."""
+    now = now or _now()
+    r = s.get("imports.rush") if s is not None else None
+    if not isinstance(r, dict) or not db.kv_get(GO_KEY) or not any(
+            x["state"] in (QUEUED, LIVE, DONE) for x in rows(db)):
+        return None
+    st = loads(db.kv_get(RUSH_SAID)) or {}
+    st = st if isinstance(st, dict) else {}
+    if st.get("done"):
+        return None
+    on = rush(s, db, now) is not None
+    last = _t(st.get("at"))
+    if on and last is not None and now - last < RUSH_EVERY:
+        return None
+    text = rush_text(s, db, now)
+    db.kv_set(RUSH_SAID, json.dumps({"at": _iso(now), "done": _iso(now) if not on else None}))
+    db.log(None, "import_rush_progress", {"text": text[:500]})
+    notify.say(text)
+    return text

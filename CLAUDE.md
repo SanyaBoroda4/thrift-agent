@@ -1537,6 +1537,20 @@ backfill waits for its plan (`--not-before`).**
   and description, the title kept: `owner_title`). "per the seller's note" / "according to the seller" / "the
   seller notes that" never stay in a listing (`copy.no_attribution` in `copy.clean`, every item; repair v4 for the
   imports written before).
+- **The rush (the owner, 2026-11-30 ~7 PM: "all 44 up tonight, not 12 a day", tonight and Tue Dec 1;
+  `imports.rush` {until, caps}, `imports.per_day: all`):** while it runs and until every import is up (`all_up`): every
+  item queued on each of its sites at once — no room check, one site never holds the others (each site's own cap,
+  pause or set-aside holds only itself); Depop / Vinted / eBay caps 60 (`crosslist.daily_cap(s, mp, db)` →
+  `rush_cap`); eBay only on December's free listings (`ebay_room`: a month before the plan's is 0 → late, queued after
+  midnight by `let_in_late`) — never a paid listing; no NEW relist cycle (`relistcycle.plan`; the cycles under way go
+  on, their reposts ahead of imports in the queue); ONE private line an hour (`rush_progress`: "📥 Imported N of 44 ·
+  Depop n/43 · Vinted n/28 · eBay n/44 (from midnight) · Poshmark text n/44 · waiting: …") and a last one when all are
+  up. It ends by itself when all are up or at `until` (Wed Dec 2): caps 25, relists 10 a day. `imports.hold_for_release`
+  holds them until `thrift import --release` (the owner's corrections first).
+- **WO71's pushback rule (2026-11-30):** a form refusal that its own retry clears is no pushback — only the second
+  refusal of the same listing counts (`relistcycle.REFUSAL`, `_refusals`); a site slowed by ONE refusal whose listing has
+  since gone up is set back to its full pace, said once ("🐇 …", `unslow_cleared`; live: Vinted slowed 12:13 AM by a
+  "$9.00 … must be ≥ 1.0" refusal of a $105 listing that went up 38 min later).
 - **What she sees:** ONE silent ✅ card per item at its first NEW site (`crosslist.announce` / `cards_due` hold it
   while only her own listings are live; `_card(silent=True)`), with every site's link, Poshmark's (hers) too; ONE
   private line a day "📥 Imported 36 of 44 · Depop 36 · Vinted 30 · eBay 25 · waiting: …" (`progress`, kv

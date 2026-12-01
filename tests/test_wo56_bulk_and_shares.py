@@ -494,7 +494,8 @@ def test_a_held_share_known_to_the_photo_memory_is_replaced_or_a_repeat(env):
     assert row["outcome"] == "replaced" and uploads.held_copy(s, SID) is None
     other = "2026-11-09_203000_5555"
     api.upload(other, PHOTOS[:4], 12, ended=True, started=now - timedelta(minutes=3), last=now - timedelta(minutes=2))
-    db.conn.execute("UPDATE photos SET seen_at='2026-11-01T00:00:00+00:00'")              # known since Nov 1
+    # known 10 days before (the photo memory keeps 30 — a fixed date here failed from 2026-12-01 00:00 UTC on)
+    db.conn.execute("UPDATE photos SET seen_at=?", ((now - timedelta(days=10)).isoformat(timespec="seconds"),))
     uploads.fetch_new(s, db, api, now)
     assert uploads.held_copy(s, other) is not None
     assert uploads.held_tick(s, db, now=now + timedelta(minutes=20), force=True) == []
