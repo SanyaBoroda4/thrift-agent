@@ -78,7 +78,7 @@ def quiet_hold(s: Settings, db: DB, what: str = "new", site: str | None = None) 
         if not quiet.closing(None, db):
             return False
         allow = quiet.cfg().allow_takedowns
-        sites = quiet.takedown_sites()
+        sites = quietctl.quiet_takedown_sites(db)      # WO74: never Poshmark while restricted
         inside = quiet.is_quiet(None, db)
         if inside and not allow and not sites and not quiet.signin(None, db):    # WO69: "signin now" keeps the poster
             quietctl.ask_stop(s, db, "poster")
@@ -1212,8 +1212,8 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
     while not stop.is_set():
         if quiet_hold(s, db, "any"):                         # WO54 §3: 8:30 – 2:00 PM nothing at all (its stop asked)
             try:                                             # WO74 §8 1b: Poshmark's take-downs run: thrift-api told
-                from thrift_agent import quiet
-                if (sites := quiet.takedown_sites()) and quiet.is_quiet(None, db):
+                from thrift_agent import quiet, quietctl
+                if (sites := quietctl.quiet_takedown_sites(db)) and quiet.is_quiet(None, db):
                     sales.quiet_beat(db, sites, power.lid_closed())      # this thread's connection: no to_thread
             except Exception as e:  # noqa: BLE001
                 db.log(None, "error", f"quiet beat: {type(e).__name__}: {e}")

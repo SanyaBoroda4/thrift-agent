@@ -123,6 +123,21 @@ class ReadKV:
 
 # ---------------------------------------------------------------- the calendar job's decision
 
+def quiet_takedown_sites(db, s=None, now: datetime | None = None) -> list[str]:
+    """WO74 §8 1b: the sites whose take-downs run inside the quiet hours (quiet.takedown_sites) — never Poshmark while
+    its restriction is recorded (§8 6: no take-down can run there then, so the poster has nothing to stay up for on her
+    laptop). Never raises."""
+    sites = quiet.takedown_sites(s, now)
+    if "poshmark" in sites and db is not None:
+        try:
+            from thrift_agent import poshpace
+            if poshpace.restricted(db):
+                sites = [x for x in sites if x != "poshmark"]
+        except Exception:  # noqa: BLE001 — unreadable: as configured
+            pass
+    return sites
+
+
 def decide(now: datetime | None = None, db=None, s=None, stopped: bool = False) -> str:
     """stop | stop-takedowns | stop-posh | start | none — see the module. WO74 §8 1b: "stop-posh" inside the quiet
     hours while `quiet.takedown_sites` holds (Poshmark, until March): everything stops but the poster, which stays (or
@@ -132,7 +147,7 @@ def decide(now: datetime | None = None, db=None, s=None, stopped: bool = False) 
     if st == "quiet":
         if quiet.cfg(s).allow_takedowns:
             return "stop-takedowns"
-        return "stop-posh" if quiet.takedown_sites(s, now) else "stop"
+        return "stop-posh" if quiet_takedown_sites(db, s, now) else "stop"
     if st == "signin":                             # WO69: the owner's "signin now" — the poster alone, for them
         return "signin"
     if stopped and st in ("open", "lifted", "off"):

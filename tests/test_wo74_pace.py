@@ -425,3 +425,14 @@ def test_poshmark_s_sold_orders_are_read_once_a_day_before_the_9_pm_list(db, mon
     assert orders.due(db, "depop", ny(11, 8, 5))                             # the other sites as before
     poshpace.note_restricted(db, "test")
     assert not orders.due(db, "poshmark", ny(12, 20, 31))                   # never while restricted
+
+
+@pytest.mark.posh_quiet
+@pytest.mark.quiet_on
+def test_while_restricted_the_quiet_hours_stop_everything_as_before(db, said):
+    """Nothing can be taken down on a restricted Poshmark: the poster has nothing to stay up for in her quiet hours."""
+    poshpace.note_restricted(db, "test")
+    assert quietctl.quiet_takedown_sites(db, now=ny(11, 10)) == []
+    assert quietctl.decide(ny(11, 10), db) == "stop"
+    poshpace.end(db)
+    assert quietctl.decide(ny(11, 10), db) == "stop-posh"
