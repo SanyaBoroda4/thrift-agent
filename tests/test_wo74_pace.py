@@ -408,3 +408,20 @@ def test_poshread_never_blocks_a_running_loop(tmp_path):
     finally:
         stop.set()
         t.join(5)
+
+
+@pytest.mark.posh_pace
+def test_poshmark_s_sold_orders_are_read_once_a_day_before_the_9_pm_list(db, monkeypatch):
+    from thrift_agent import orders, power
+    monkeypatch.setattr(power, "lid_closed", lambda: False)
+    assert not orders.due(db, "poshmark", ny(11, 8, 5))                     # the 8 AM first: not on Poshmark any more
+    assert not orders.due(db, "poshmark", ny(11, 16))
+    assert orders.due(db, "poshmark", ny(11, 20, 31))                        # 8:30 PM, for the 9 PM list
+    db.kv_set(orders.KV_SWEPT, json.dumps({"poshmark": ny(11, 20, 31).isoformat()}))
+    db.kv_set(orders.KV_TRIED, json.dumps({"poshmark": ny(11, 20, 31).isoformat()}))
+    assert not orders.due(db, "poshmark", ny(11, 20, 52))                   # no parcel waiting: no 8:50 look
+    db.kv_set(orders.KV_OPEN, json.dumps({"poshmark": 1}))
+    assert orders.due(db, "poshmark", ny(11, 20, 52))                        # WO66: a parcel still waiting
+    assert orders.due(db, "depop", ny(11, 8, 5))                             # the other sites as before
+    poshpace.note_restricted(db, "test")
+    assert not orders.due(db, "poshmark", ny(12, 20, 31))                   # never while restricted

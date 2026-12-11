@@ -982,9 +982,11 @@ shown to be the reason, but it was machine-like; a third restriction may be perm
   2–6 minutes after the last; edits (price, text, brand, photos, category, size, cover, availability) at most 10 a New
   York day; the closet (reconcile) at most every 2 h in the daytime (≤ 6 a day); the photo check reads on Poshmark only
   the listings WE changed since their last read (posted, an edit or a price cut done), once a day, daytime
-  (`photocheck.changed_since_read`); the Poshmark form check weekly, daytime, never at every start
-  (`poshpace.formcheck_due`); a Poshmark brand-field edit ONE try, then the field is hers (`edits._failed`: "It's hers
-  to set in the Poshmark app"). Settings `poshmark.pace.enabled`; off in the tests unless `@pytest.mark.posh_pace`.
+  (`photocheck.changed_since_read`); Poshmark's sold orders once a day, at 8:30 PM for the 9 PM list (+ WO66's
+  8:50 PM look while a parcel waits; `orders.due`) — its sales come from its emails; the Poshmark form check weekly,
+  daytime, never at every start (`poshpace.formcheck_due`); a Poshmark brand-field edit ONE try, then the field is hers
+  (`edits._failed`: "It's hers to set in the Poshmark app"). Settings `poshmark.pace.enabled`; off in the tests unless
+  `@pytest.mark.posh_pace`.
 - **No delete-and-relist on Poshmark** (`relistcycle.stays`, settings `relist_cycle.poshmark: false`): its listing
   stays; Depop, Vinted, eBay go on; its day-14 cut stays (paced).
 - **A restriction is one event** (`poshpace.note_restricted`, kv `posh_restricted`): the closet's own account status

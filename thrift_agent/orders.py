@@ -498,6 +498,17 @@ def due(db, site: str, now: datetime | None = None, tz: str = "America/New_York"
     evening = local.replace(hour=EVENING[0], minute=EVENING[1], second=0, microsecond=0)
     last_look = local.replace(hour=LAST_LOOK[0], minute=LAST_LOOK[1], second=0, microsecond=0)
     last = _when(_kv(db, KV_SWEPT).get(site))
+    if site == "poshmark":
+        # WO74 §8 4 (the owner, 2026-12-11): Poshmark's sold orders read only when the 9 PM list needs them — once a
+        # day at 8:30 PM, and WO66's 8:50 PM look while a parcel waits (its sales come from its emails); never while
+        # Poshmark restricts the account (§8 6)
+        from thrift_agent import poshpace
+        if poshpace.restricted(db):
+            return False
+        if poshpace.on():
+            if local >= last_look and (last is None or last < last_look) and _kv(db, KV_OPEN).get(site):
+                return True
+            return local >= evening and (last is None or last < evening)
     if last is None:
         return local >= first
     if local >= last_look and last < last_look and _kv(db, KV_OPEN).get(site):
