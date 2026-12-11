@@ -286,7 +286,8 @@ def test_browser_closed_is_recognised():
 def test_disney_never_reaches_a_relibeauty_costume():
     own = brands.own_names("Relibeauty", "Relibeauty")
     text, gone = brands.guard("Relibeauty Disney Belle Princess Costume Dress with Tiara", own)
-    assert gone == ["Disney"] and text == "Relibeauty Belle Princess Costume Dress with Tiara"
+    # WO74 7c (the owner, 2026-12-11): the Disney princess names too — Belle goes with Disney (it stayed before)
+    assert gone == ["Disney", "Belle"] and text == "Relibeauty Princess Costume Dress with Tiara"
     text, gone = brands.guard("A Disney-style princess dress.\n#disney #costume", own)
     assert gone == ["Disney"] and "isney" not in text
 

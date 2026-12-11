@@ -2041,7 +2041,8 @@ def guard_marks(copy: CopyOut, facts, shop: str | None, it, s: Settings | None =
     removed += gone
     copy.depop_description, gone = brands.guard(copy.depop_description, own, ok)
     removed += gone
-    tags = [h for h in copy.depop_hashtags if not brands.foreign_marks(h, own, ok)]
+    # WO74 7c: a hashtag has no words around it — a character name in one ("#belle") is read in the title's context
+    tags = [h for h in copy.depop_hashtags if not brands.foreign_marks(h, own, ok, context=copy.poshmark_title or "")]
     removed += [h for h in copy.depop_hashtags if h not in tags]
     copy.depop_hashtags = tags
     return copy, sorted(set(removed), key=str.lower)

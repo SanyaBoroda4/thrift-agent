@@ -1160,10 +1160,16 @@ async def _sale_reads(s, db, site: str, sale_read, gap: float | None, poster=Non
 
 
 def _posh_waiting(s, db, dry) -> bool:
-    """A Poshmark take-down or listing that could start now: the sweep steps aside for it."""
+    """A Poshmark take-down or listing that could start now: the sweep steps aside for it. WO74 7e (live 2026-11-09
+    8:03–9:47 AM: the order list loaded and left every 20 s, 154 times): a listing the turn wouldn't start — Poshmark
+    paused (`crosslist.blocked`), or HOLD_UNSHIPPED holding a publish — is no reason to step aside."""
+    if sales.pending(db, "poshmark"):
+        return True
+    if crosslist.blocked(db, "poshmark"):
+        return False
     hour_ago, midnight = windows(tz=s["schedule"]["timezone"])
     ok, _ = can_post(s, db.listed_since(hour_ago, "poshmark"), db.listed_since(midnight, "poshmark"))
-    return bool(sales.pending(db, "poshmark")) or (ok and runner.next_job(s, db, ["poshmark"], dry) is not None)
+    return ok and runner.next_job(s, db, ["poshmark"], dry, allow_publish=not s.flag_set("HOLD_UNSHIPPED")) is not None
 
 
 # ---------------------------------------------------------------- shared duties

@@ -287,7 +287,8 @@ def test_a_login_page_stops_that_sites_sweep_for_the_day_with_one_private_line(d
     async def read():
         raise orders.Stopped("login")
     assert run_sweep(db, "depop", read)["status"] == "stopped"
-    assert run_sweep(db, "depop", read)["status"] == "stopped"
+    later = datetime.now(UTC) + orders.FLOOR                         # WO74 7e: the next sweep past the floor
+    assert asyncio.run(orders.sweep(SimpleNamespace(), db, "depop", read, now=later))["status"] == "stopped"
     # WO56: the sign-in is a human step — ONE private message ("reply show"), not the old "Can't read" line
     assert len(quiet.said) == 1 and quiet.said[0].startswith("🔐 Depop wants you to sign in") and "reply show" in quiet.said[0]
     assert not orders.due(db, "depop") and quiet.posted == []
@@ -339,7 +340,8 @@ def test_maybe_sweep_only_between_listings_with_room_and_never_with_pause(db, qu
     assert asyncio.run(orders.maybe_sweep(s, db, "vinted", read, gap=None,
                                           poster=SimpleNamespace(available=lambda: False))) is None   # extension away
     assert asyncio.run(orders.maybe_sweep(s, db, "vinted", read, gap=90.0))["status"] == "swept"
-    assert asyncio.run(orders.maybe_sweep(s, db, "vinted", read, gap=None))["status"] == "swept"   # an idle turn
+    # an idle turn (another site: WO74 7e — two sweeps of one site never start closer than orders.FLOOR)
+    assert asyncio.run(orders.maybe_sweep(s, db, "depop", read, gap=None))["status"] == "swept"
     monkeypatch.setattr(runner, "_paused", lambda db: "PAUSE")
     assert asyncio.run(orders.maybe_sweep(s, db, "vinted", read, gap=None)) is None
     assert len(calls) == 2

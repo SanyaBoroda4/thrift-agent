@@ -462,7 +462,18 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
 - **The trademark guard** (`data/trademarks.json`, `brands.guard`; `pipeline.guard_marks`, `runner._guard_render`,
   `crosslist.strict_title`): a licensed character or much-counterfeited mark (Disney, Nike, Barbie, Gucci…) that isn't
   the item's own brand, label text, style name or a collab its label shows never reaches a title, description or
-  hashtag.
+  hashtag. **WO74 7c** (the owner, 2026-12-11; live: an unlicensed Relibeauty costume up as "Relibeauty Belle Princess
+  Costume Dress…", "Belle-inspired princess costume dress" — "<mark>-inspired" is a counterfeit red flag on Poshmark):
+  the Disney princesses and their films too (`characters`: Belle, Ariel, Jasmine, Aurora, Cinderella, Snow White,
+  Rapunzel, Moana, Elsa, Anna, Tiana, Mulan, Pocahontas, Merida, Raya; Frozen, Tangled, Sleeping Beauty…) — ordinary
+  words and names, so each only AS the character (`brands.character_hits`): a cue in the same text (princess, costume,
+  cosplay, "dress-up" with its hyphen, a film, Disney; a hashtag: the title's), never inside a "not" phrase (Anna Sui,
+  Elsa Peretti, Aurora Borealis, costume jewelry, princess seams…) or the item's own names, never on a licensed Disney
+  item (its brand / label / collab). "Jasmine green tea", "Snow White sneakers", "Anna Sui dress" stay. A mark goes
+  whole: "-inspired / -style / -themed", "inspired by", a possessive, any dash; a sentence it began starts with a
+  capital. Live listings from before: `thrift marks --scan | --apply [--item] [--dry-run]` (`markfix.py`) — ONE text
+  edit per live site where the guard changes its text, never her own title / description; run it again after `thrift
+  posh-restore --apply` (Poshmark's rows are 'delisted' while the restriction lasts).
 - `copy.short_name` (brand + item, ≤ 6 words, no size / colour) names the item in the group's lines.
 
 ### Premium details (`premium.py`, `config/premium.yaml`, `private/premium.yaml` replaces it)
@@ -1862,7 +1873,13 @@ backfill waits for its plan (`--not-before`).**
   with the Bearer token, no cookies (`orders.DEPOP_CODES`), else the drawn list; Depop's emails carry no order id → the
   one open Depop sale within 3 days. Sweep: each site worker on an idle turn or inside a pause with ≥ 60 s left
   (`orders.BUDGET`), one site at a time (`SWEEP_LOCK`), from 08:00 then every 6 h; a login / CAPTCHA page → "⏸ Can't read
-  <Site>'s orders today — …"; failure retried after 30 min. `POST /orders` → `api/thrift_api/orders.py`: SHIPPED /
+  <Site>'s orders today — …"; failure retried after 30 min. **WO74 7e** (live Mon Nov 9, 8:03–9:47 AM: Poshmark's order
+  list loaded every 20 s, 154 times — Poshmark paused for item failures, the sweep stepped aside for a listing the
+  paused worker never started, and a sweep that stepped aside recorded nothing, so it was due at the next idle turn):
+  two sweeps of a site never START closer than 20 minutes, whatever asks — read, failed, stepped aside (event
+  `orders_yielded`) or stopped alike, `thrift orders --sweep` too ("too_soon"; `orders.FLOOR`, kv `orders_tried`; the
+  schedule's shortest gap, 8:30 → 8:50 PM, kept); a paused Poshmark, or HOLD_UNSHIPPED holding a publish, is no
+  listing to step aside for (`parallel._posh_waiting`). `POST /orders` → `api/thrift_api/orders.py`: SHIPPED /
   DELIVERED / COMPLETED quietly, CANCELLED said; an order our records lack (sold ≤ 45 days, not cancelled) is recorded
   as a sale. kv `orders_swept` / `orders_stopped` / `orders_failed`. `thrift orders --sweep [--marketplace m] |
   --probe`. **WO72, thrift-api's side** (the owner, 2026-11-29: "agent needs to see each platform sold orders and open
@@ -1895,7 +1912,11 @@ backfill waits for its plan (`--not-before`).**
   (`salestatus.due`): after each sweep of the site (worked or not, kv `sale_reads_asked`), at 8:30 PM and 8:50 PM, every
   2 h from 2:00 PM for a ship-by today / tomorrow, `thrift orders --read-sales` (every open sale, next idle turns);
   one sale at a time (`PER_TURN` 2, `PACE` 4 s), on idle turns, the sweeps' lock, never in the quiet hours / with PAUSE
-  / the lid closed / a sign-in page; a failed read again 10 min later, twice a run. Sent as `POST /orders
+  / the lid closed / a sign-in page. **WO74 2d** (the owner, 2026-12-11 — live Nov 29 → Dec 7 her overdue Poshmark
+  order's page was read 56 times, 37 after its ship-by, every run kind reading it again): "ship-by today or tomorrow"
+  never once the ship-by has passed (`salestatus.soon`); ONE read of a sale every 6 hours at most, whatever the run —
+  a sweep's, the evening's, "soon" or her ask (`salestatus.GAP`, `free`); a failed read once more 10 min later, then
+  the 6 hours too (its failures in a row, whatever run). Sent as `POST /orders
   {"per_sale": true}` entries tied by `sale_id`, with `via` (transaction | chat | order page) and `read_at`; thrift-api's
   open list `GET /sales?state=unsettled` (an older API: `open`). **Never silent** (`orders.failing`): from the second
   failure in a row ONE private line a New York day while it lasts — "⚠️ Vinted's sold orders haven't been read since
@@ -2001,7 +2022,9 @@ backfill waits for its plan (`--not-before`).**
   --ask-doubts | --listed <words> | --not-listed <words> | --fix <words> [--brand B] [--replace 'old=>new']` (her own
   Poshmark listings → Depop, Vinted, eBay).
 - WO54: `cards --backfill [--dry-run]` (the ✅ cards never sent, oldest first; refused in the quiet hours) · `quiet
-  [--status | --tick | --post-now | --quiet-now]` · `text <item> --title … | --add-line …` (WO53).
+  [--status | --tick | --post-now | --quiet-now]` · `text <item> --title … | --add-line …` (WO53) · `marks --scan |
+  --apply [--item <id>] [--dry-run]` (WO74 7c: the trademark guard's newer names off live listings, one text edit a
+  site).
 - **The every-site check** (the owner, 2026-11-27; `thrift_agent/everysite.py`, `thrift everysite [--ask] [--apply]
   [--say] [--reuse]`): every active item that isn't sold — the sites it should be on (Poshmark, Depop, Vinted; eBay by
   the backfill's rules) against where it is REALLY live by each site's own data: Poshmark's public page of each

@@ -12,5 +12,20 @@
     "Tory Burch", "Ralph Lauren", "Polo Ralph Lauren", "Tommy Hilfiger", "Calvin Klein", "Levi's", "Converse",
     "New Balance", "Reebok", "Under Armour", "Carhartt", "Stussy", "Bape", "Golden Goose", "Birkenstock",
     "Dr. Martens", "Doc Martens", "Crocs", "Hoka", "Skims", "Alo Yoga"
+  ],
+  "characters": [
+    {
+      "_about": "WO74 7c (the owner, 2026-12-11: 'add the Disney princess names to the trademark guard'; live: an unlicensed Relibeauty costume up as 'Relibeauty Belle Princess Costume Dress…' with 'Belle-inspired princess costume dress' in its description — Poshmark's counterfeit rules treat '<mark>-inspired' as a red flag). Names that are also ordinary words or people's names (belle, jasmine, aurora, anna, snow white…), so each is the character only in a character's context: a cue in the same text — a cue word, one of the films (a film: a cue word, a name or another film), the owner's mark — or, for a hashtag, in the listing's title. Never inside a phrase of 'not' (a brand, a designer, a colour effect, a garment term), never in the item's own brand names, and never when the item's own brand, label or a collab its label shows is the owner's ('of': a licensed Disney costume keeps its Belle). Cue words are matched as written ('dress-up' with its hyphen: never 'dress up or down').",
+      "of": "Disney",
+      "names": ["Snow White", "Cinderella", "Aurora", "Ariel", "Belle", "Jasmine", "Pocahontas", "Mulan", "Tiana",
+                "Rapunzel", "Merida", "Moana", "Raya", "Elsa", "Anna"],
+      "films": ["Frozen", "Tangled", "Beauty and the Beast", "The Little Mermaid", "Little Mermaid", "Sleeping Beauty",
+                "Aladdin", "Princess and the Frog"],
+      "cues": ["princess", "princesses", "costume", "costumes", "cosplay", "dress-up"],
+      "not": ["Anna Sui", "Elsa Peretti", "Elsa Schiaparelli", "Aurora Borealis", "Belle Epoque", "Princess Polly",
+              "Princess Vera Wang", "Princess Highway", "costume jewelry", "costume jewellery", "costume party",
+              "costume parties", "princess seam", "princess seams", "princess seamed", "princess cut", "princess line",
+              "princess neckline", "princess coat", "princess sleeve", "princess sleeves"]
+    }
   ]
 }

@@ -220,6 +220,7 @@ def big(name: str | None, extra: list[str] | None = None) -> bool:
 
 TRADEMARKS = ROOT / "data" / "trademarks.json"
 _MARKS: list[str] | None = None
+_CHARACTERS: list[dict] | None = None
 
 
 def marks() -> list[str]:
@@ -232,6 +233,22 @@ def marks() -> list[str]:
         except (OSError, ValueError):
             _MARKS = []
     return _MARKS
+
+
+def characters() -> list[dict]:
+    """WO74 7c: the guarded character and film names that are also ordinary words or people's names (data/trademarks.json
+    "characters": Belle, Jasmine, Aurora, Anna, Snow White…) — each group with its owner ("of": Disney), its names and
+    films (longest first), its cue words, and the phrases where neither a name nor a cue counts ("not")."""
+    global _CHARACTERS
+    if _CHARACTERS is None:
+        try:
+            groups = json.loads(TRADEMARKS.read_text(encoding="utf-8")).get("characters") or []
+        except (OSError, ValueError):
+            groups = []
+        clean = lambda xs: sorted({str(x) for x in xs or [] if x and str(x).strip()}, key=len, reverse=True)  # noqa: E731
+        _CHARACTERS = [{"of": str(g.get("of") or ""), "names": clean(g.get("names")), "films": clean(g.get("films")),
+                        "cues": clean(g.get("cues")), "not": clean(g.get("not"))} for g in groups if isinstance(g, dict)]
+    return _CHARACTERS
 
 
 def _mark_re(mark: str) -> re.Pattern:
@@ -251,9 +268,17 @@ def _mark_re(mark: str) -> re.Pattern:
     return re.compile(r"(?<![a-z0-9])" + "".join(out) + r"(?![a-z0-9])", re.I)
 
 
+# WO74 7c: a hyphen and an apostrophe however typed (an en dash in "Belle-inspired", a curly "Belle's") - they folded
+# to "?" before, and neither a "-inspired" after one nor a curly "Levi's" was found
+SAME = {**dict.fromkeys(map(chr, (0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212)), "-"),
+        **dict.fromkeys(map(chr, (0x2018, 0x2019, 0x02BC)), "'")}
+
+
 def _fold(text: str) -> str:
-    """Accents off, one character for one — positions in the folded text are the original's (é → e)."""
-    return "".join((unicodedata.normalize("NFKD", c).encode("ascii", "ignore").decode() or "?")[:1] for c in text)
+    """Accents off, one character for one — positions in the folded text are the original's (é → e); every dash a
+    hyphen, every apostrophe a straight one."""
+    return "".join(SAME.get(c) or (unicodedata.normalize("NFKD", c).encode("ascii", "ignore").decode() or "?")[:1]
+                   for c in text)
 
 
 def own_mark(mark: str, own: list[str], ok_text: str = "") -> bool:
@@ -270,46 +295,148 @@ def own_mark(mark: str, own: list[str], ok_text: str = "") -> bool:
     return bool(ok_text) and bool(_mark_re(mark).search(_fold(ok_text)))
 
 
-def foreign_marks(text: str | None, own: list[str], ok_text: str = "") -> list[str]:
-    """The guarded marks in `text` that aren't the item's own (WO51 §3: "Disney" on a Relibeauty costume)."""
+def _blank(folded: str, phrases: list[str]) -> str:
+    """`folded` with every occurrence of these phrases turned to spaces — positions kept."""
+    out = folded
+    for phrase in phrases:
+        for a, b in [m.span() for m in _mark_re(phrase).finditer(out)]:
+            out = out[:a] + " " * (b - a) + out[b:]
+    return out
+
+
+def _cue_re(cue: str) -> re.Pattern:
+    """A cue word as written — its hyphen kept ("dress-up": never the verb of "easy to dress up or down"), case aside."""
+    words = [re.escape(w) for w in _fold(cue).lower().split()]
+    return re.compile(r"(?<![a-z0-9])" + r"\s+".join(words) + r"(?![a-z0-9])", re.I)
+
+
+def _spans(folded: str, names: list[str]) -> list[tuple[int, int, str]]:
+    """Each name's whole-phrase occurrences, a longer name first ("The Little Mermaid" before "Little Mermaid")."""
+    out: list[tuple[int, int, str]] = []
+    for name in names:
+        for m in _mark_re(name).finditer(folded):
+            a, b = m.span()
+            if not any(x <= a and b <= y for x, y, _ in out):
+                out.append((a, b, name))
+    return out
+
+
+def _cues(folded: str, group: dict) -> list[tuple[int, int]]:
+    out = [m.span() for cue in group["cues"] for m in _cue_re(cue).finditer(folded)]
+    if group["of"]:
+        out += [m.span() for m in _mark_re(group["of"]).finditer(folded)]
+    return out
+
+
+def character_hits(text: str | None, own: list[str] | None = None, context: str = "") -> list[tuple[int, int, str, str]]:
+    """WO74 7c: the names of data/trademarks.json "characters" that ARE the character in `text` — (start, end, name,
+    owner). A name counts with a cue in the same text outside its own words: a cue word, one of the films, the
+    owner's mark ("Belle Princess Costume", "Princess Jasmine", "Belle-inspired princess costume dress", "Frozen
+    Elsa"); a film with a cue word, a name, another film or the owner's mark; either with one in `context` (a
+    hashtag's: the listing's title). Never inside a phrase of the group's "not" ("Anna Sui", "Aurora Borealis",
+    "costume jewelry", "princess seams") nor of the item's own names (`own`: on her Princess Polly listing "Princess"
+    is no cue). "Jasmine green tea scent", "Snow White sneakers", "Anna Sui dress": no cue, nothing."""
+    out = []
+    for g in characters():
+        skip = [p for p in (*g["not"], *(own or [])) if p and str(p).strip()]
+        t, c = _blank(_fold(text or ""), skip), _blank(_fold(context or ""), skip)
+        names, films, cues = _spans(t, g["names"]), _spans(t, g["films"]), _cues(t, g)
+        ctx_cues, ctx_names, ctx_films = bool(_cues(c, g)), bool(_spans(c, g["names"])), bool(_spans(c, g["films"]))
+
+        def apart(a: int, b: int, spans) -> bool:          # one of `spans` outside the words a..b
+            return any(y <= a or x >= b for x, y, *_ in spans)
+
+        for a, b, name in names:
+            if ctx_cues or ctx_films or apart(a, b, cues) or apart(a, b, films):
+                out.append((a, b, name, g["of"]))
+        for a, b, film in films:
+            if ctx_cues or ctx_names or ctx_films or apart(a, b, cues) or apart(a, b, names) \
+                    or apart(a, b, [f for f in films if f[:2] != (a, b)]):
+                out.append((a, b, film, g["of"]))
+    return out
+
+
+def _character_keys() -> set[str]:
+    return {key(n) for g in characters() for n in (*g["names"], *g["films"])}
+
+
+def foreign_marks(text: str | None, own: list[str], ok_text: str = "", context: str = "") -> list[str]:
+    """The guarded marks in `text` that aren't the item's own (WO51 §3: "Disney" on a Relibeauty costume), then the
+    character names that are the character there (WO74 7c, `character_hits`: "Belle" on the same costume) — neither
+    when the item's own brand, label or a collab its label shows is the mark, the name or the name's owner (a licensed
+    Disney costume keeps its Belle). `context`: the text a hashtag's character context is read from."""
     t = _fold(text or "")
     found = []
     for mark in marks():
         if _mark_re(mark).search(t) and not own_mark(mark, own, ok_text):
             if not any(key(mark) in key(f) for f in found):      # "Disney" inside "Disney Princess" counted once
                 found.append(mark)
+    for _a, _b, name, owner in character_hits(text, own, context):
+        if name not in found and not own_mark(name, own, ok_text) and not (owner and own_mark(owner, own, ok_text)):
+            found.append(name)
     return found
 
 
-STYLE_SUFFIX = r"(?:[\s\-]*(?:style|inspired|like|look|type|dupe))?"
+STYLE_SUFFIX = r"(?:['’]s)?(?:[\s\-]*(?:style|inspired|like|look|type|dupe|themed|esque))?"   # "Belle's", "-inspired"
+STYLE_PREFIX = re.compile(r"(?<![a-z0-9])(?:inspired\s+by|in\s+the\s+style\s+of|a\s+la)\s+$", re.I)  # "inspired by …"
 
 
-def strip_marks(text: str | None, found: list[str]) -> str:
-    """`text` without the marks found (and a "-style" / "inspired" that leaned on one): "Disney Belle Princess Costume"
-    → "Belle Princess Costume". Spacing and punctuation tidied; line breaks kept."""
+def _cut(text: str, spans: list[tuple[int, int]]) -> str:
+    """`text` without these spans of its folded form (the same positions), each widened to the "-inspired" / "-style"
+    / possessive after it and the "inspired by" before it; a cut that began a sentence leaves its next word
+    capitalised ("Belle-inspired princess costume…" → "Princess costume…")."""
+    folded = _fold(text)
+    tail = re.compile(STYLE_SUFFIX + r"(?![a-z0-9])", re.I)
+    wide = []
+    for a, b in spans:
+        m = tail.match(folded, b)
+        b = m.end() if m else b
+        p = STYLE_PREFIX.search(folded[:a])
+        wide.append((p.start() if p else a, b))
+    merged: list[list[int]] = []
+    for a, b in sorted(wide):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    out = text
+    for a, b in reversed(merged):
+        before, after = out[:a], out[b:]
+        if re.search(r"(?:\A|\n|[.!?]\s)\s*\Z", before):
+            after = after.lstrip(" \t-,;:")
+            after = after[:1].upper() + after[1:]
+        out = before + after
+    return out
+
+
+def strip_marks(text: str | None, found: list[str], own: list[str] | None = None, context: str = "") -> str:
+    """`text` without the marks found (and a "-style" / "-inspired" / "inspired by" that leaned on one, a possessive):
+    "Disney Belle Princess Costume" → "Princess Costume" (WO74 7c: Belle in a costume's context too, only where it is
+    the character — `own` and `context` as for foreign_marks). Spacing and punctuation tidied; line breaks kept; a
+    sentence the cut began starts with a capital."""
     out = text or ""
-    for mark in found:
-        rx = re.compile(_mark_re(mark).pattern + STYLE_SUFFIX, re.I)
-        folded = _fold(out)
-        spans = [m.span() for m in rx.finditer(folded)]
-        for a, b in reversed(spans):
-            out = out[:a] + out[b:]
+    chars = _character_keys()
+    named = {key(n) for n in found if key(n) in chars}
+    if named:                    # first, while the marks that make their context ("Disney") are still in the text
+        out = _cut(out, [(a, b) for a, b, name, _ in character_hits(out, own, context) if key(name) in named])
+    for mark in [m for m in found if key(m) not in named]:
+        out = _cut(out, [m.span() for m in _mark_re(mark).finditer(_fold(out))])
     lines = []
     for line in out.split("\n"):
-        line = re.sub(r"[ \t]{2,}", " ", line)
+        line = re.sub(r"#(?=\s|$)", "", line)                            # a hashtag left empty (before the spacing:
+        line = re.sub(r"[ \t]{2,}", " ", line)                           # "#relibeauty #yellow", not two spaces)
         line = re.sub(r"\s+([,.;:!?])", r"\1", line)
         line = re.sub(r"^[\s,;:\-–—]+|[\s,;:\-–—]+$", "", line)
         line = re.sub(r"\(\s*\)", "", line)
         line = re.sub(r"(?<=\w)\s+x\s*$|^\s*x\s+(?=\w)", "", line)      # a collab's "x" left hanging
-        line = re.sub(r"#(?=\s|$)", "", line)                            # a hashtag left empty
         lines.append(line.strip())
     return "\n".join(lines)
 
 
-def guard(text: str | None, own: list[str], ok_text: str = "") -> tuple[str, list[str]]:
+def guard(text: str | None, own: list[str], ok_text: str = "", context: str = "") -> tuple[str, list[str]]:
     """(the text without the marks that aren't the item's own, those marks)."""
-    found = foreign_marks(text, own, ok_text)
-    return (strip_marks(text, found) if found else (text or "")), found
+    found = foreign_marks(text, own, ok_text, context)
+    return (strip_marks(text, found, own, context) if found else (text or "")), found
 
 
 def own_names(brand: str | None, label: str | None = None, owner: str | None = None,

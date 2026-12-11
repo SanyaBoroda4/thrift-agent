@@ -367,11 +367,18 @@ EVENING = (20, 30)                      # WO65: one more at 8:30 PM, so the 9 PM
 LAST_LOOK = (20, 50)                    # WO66: and at 8:50 PM for a site whose last sweep still had a parcel to ship or
                                         # waiting for its scan — a USPS scan between 8:30 and 9 still counts
 RETRY = timedelta(minutes=30)           # a sweep that failed is tried again after this
+# WO74 7e (live Mon 2026-11-09 8:03–9:47 AM: Poshmark's order list loaded every 20 s, 154 times — Poshmark paused for
+# item failures, the sweep stepped aside for a waiting listing the paused worker never started, and a sweep that
+# stepped aside recorded nothing, so it was due again at the next idle turn): two sweeps of one site never START
+# closer than this, whatever asks — a sweep that read, failed, stepped aside or met a sign-in page alike (kv
+# KV_TRIED). 20 minutes: the schedule's own shortest gap (8:30 PM → the 8:50 PM last look, WO66).
+FLOOR = timedelta(minutes=20)
 BUDGET = 60.0                           # inside the pause after a listing only when this much of it is left
 RECENT = timedelta(days=60)             # older orders are not sent
 DETAILS = 10                            # Poshmark: the open orders' own pages read, at most (WO66: 4 → 10 — the to-ship
                                         # ones AND the ones Poshmark calls "Shipped": scanned, or only her label?)
 KV_SWEPT, KV_STOPPED, KV_FAILED = "orders_swept", "orders_stopped", "orders_failed"
+KV_TRIED = "orders_tried"               # WO74 7e: {site: when its last sweep started reading} — the FLOOR's clock
 KV_OPEN = "orders_open"                 # WO66: {site: its last sweep's orders to ship or waiting for their scan}
 # WO72 (live 2026-11-22 → 29: Vinted's orders read failed for a week, said once): the failures in a row, since when,
 # the NY day the daily line was said, and what the last good read saw ({site: {order id: via}}, its sales' ids)
@@ -461,10 +468,21 @@ def enabled(s: Settings) -> bool:
     return s.is_prod and bool(s.get("orders.sweep", True)) and sales.api() is not None
 
 
+def too_soon(db, site: str, now: datetime | None = None) -> datetime | None:
+    """WO74 7e: when the site's next sweep may start, while its last one started less than FLOOR ago (else None). A
+    start stamped in the future (a clock set back) holds nothing."""
+    now = now or datetime.now(timezone.utc)
+    tried = _when(_kv(db, KV_TRIED).get(site))
+    if tried is None or tried > now or now - tried >= FLOOR:
+        return None
+    return tried + FLOOR
+
+
 def due(db, site: str, now: datetime | None = None, tz: str = "America/New_York") -> bool:
-    """The lid open, the site not stopped today (a login / CAPTCHA page), no failure in the last RETRY, and: never
-    read yet (from 8 AM), or the last sweep 6 hours old, or the day's first from 8 AM (WO54 §3: never inside the
-    owner's quiet hours — post/parallel._sweep holds it from 8:20 to 2:00 PM)."""
+    """The lid open, the site not stopped today (a login / CAPTCHA page), no failure in the last RETRY, no sweep of it
+    started in the last FLOOR (WO74 7e), and: never read yet (from 8 AM), or the last sweep 6 hours old, or the day's
+    first from 8 AM (WO54 §3: never inside the owner's quiet hours — post/parallel._sweep holds it from 8:20 to
+    2:00 PM)."""
     now = now or datetime.now(timezone.utc)
     if power.lid_closed():
         return False
@@ -473,6 +491,8 @@ def due(db, site: str, now: datetime | None = None, tz: str = "America/New_York"
         return False
     failed = _when(_kv(db, KV_FAILED).get(site))
     if failed is not None and now - failed < RETRY:
+        return False
+    if too_soon(db, site, now) is not None:
         return False
     first = local.replace(hour=FIRST_HOUR, minute=0, second=0, microsecond=0)
     evening = local.replace(hour=EVENING[0], minute=EVENING[1], second=0, microsecond=0)
@@ -488,19 +508,29 @@ def due(db, site: str, now: datetime | None = None, tz: str = "America/New_York"
 async def sweep(s: Settings, db, site: str, read, now: datetime | None = None) -> dict:
     """One site's sweep, one site at a time (SWEEP_LOCK): `read()` gives its orders; their statuses are put in our
     words and the orders sent to the API (POST /orders; kept in the outbox when it doesn't answer). A login / CAPTCHA
-    page stops this site's sweep for the day with ONE private line; a failure is tried again after RETRY. Returns
-    {"site", "status": swept | stopped | failed | busy | yielded, …}."""
+    page stops this site's sweep for the day with ONE private line; a failure is tried again after RETRY. WO74 7e: two
+    sweeps of a site never start closer than FLOOR, whatever asks (the poster's turns, `thrift orders --sweep`) — each
+    start is recorded before the site is read, and one that stepped aside for a posting job is logged. Returns
+    {"site", "status": swept | stopped | failed | busy | yielded | too_soon, …}."""
     from thrift_agent import sales, salestatus
     if not SWEEP_LOCK.acquire(blocking=False):
         return {"site": site, "status": "busy"}
     t0 = time.monotonic()
     try:
+        start = now or datetime.now(timezone.utc)
+        if (next_at := too_soon(db, site, start)) is not None:
+            return {"site": site, "status": "too_soon", "next": _iso(next_at),
+                    "last": _kv(db, KV_TRIED).get(site)}
+        _put(db, KV_TRIED, site, _iso(start))
         try:
             found = await read()
         except Stopped as e:
             stop_today(db, site, e.page)
             return {"site": site, "status": "stopped", "page": e.page}
         except Yielded:
+            # a posting job of the site came first: the sweep comes back after FLOOR, not at the next idle turn
+            db.log(None, "orders_yielded", {"site": site, "seconds": round(time.monotonic() - t0, 1),
+                                            "next": _iso(start + FLOOR)})
             return {"site": site, "status": "yielded"}
         except Exception as e:  # noqa: BLE001 — tried again after RETRY; never the poster's end
             error = f"{type(e).__name__}: {e}"[:300]
@@ -950,7 +980,8 @@ def ago(text: str, now: datetime | None = None) -> str | None:
     return _iso(now - timedelta(days=days))
 
 
-async def maybe_sweep(s: Settings, db, site: str, read, gap: float | None = None, poster=None) -> dict | None:
+async def maybe_sweep(s: Settings, db, site: str, read, gap: float | None = None, poster=None,
+                      now: datetime | None = None) -> dict | None:
     """The site's sweep when it is due, between that site's own listings — on an idle turn (`gap` None) or inside the
     pause after a listing when at least BUDGET seconds of it are left, so a posting or take-down job of the same site
     always goes first and no listing waits for it. Never with PAUSE, or while the site's extension is away."""
@@ -959,9 +990,9 @@ async def maybe_sweep(s: Settings, db, site: str, read, gap: float | None = None
         return None
     if poster is not None and not getattr(poster, "available", lambda: True)():
         return None
-    if not due(db, site):
+    if not due(db, site, now):
         return None
-    return await sweep(s, db, site, read)
+    return await sweep(s, db, site, read, now=now)
 
 
 async def sweep_now(s: Settings, db, sites: list[str]) -> list[dict]:
@@ -990,6 +1021,10 @@ def sweep_line(r: dict) -> str:
                 f"{'sent to the API' if r.get('sent') else 'kept to send when the API answers'}")
     if r.get("status") == "stopped":
         return f"{site}: stopped for today — it shows a {r.get('page')} page"
+    if r.get("status") == "too_soon":                  # WO74 7e
+        nxt = _when(r.get("next"))
+        return (f"{site}: not read — its last sweep started under {int(FLOOR.total_seconds() // 60)} minutes ago; "
+                f"the next from {_said_time(nxt) if nxt else 'later'}")
     return f"{site}: {r.get('status')}{(' — ' + r['error']) if r.get('error') else ''}"
 
 

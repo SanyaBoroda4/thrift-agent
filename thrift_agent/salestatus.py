@@ -23,7 +23,11 @@ didn't settle it —
 the 9 PM list), and every 2 hours from 2:00 PM for a sale whose ship-by is today or tomorrow; `thrift orders
 --read-sales` asks for every open sale at the next idle turn. **Which** (`reasons`): an open sale (thrift-api's
 `GET /sales?state=unsettled`) whose site's orders read failed, that isn't in it, whose status is still "to ship" 24
-hours after the sale, or whose ship-by is today or tomorrow. **How**: one sale at a time, paced, on the site worker's
+hours after the sale, or whose ship-by is today or tomorrow — never once it is past (`soon`). **How often** (WO74 2d,
+the owner 2026-12-11 — live Nov 29 → Dec 7 one overdue Poshmark order's page was read 56 times, each run of every
+kind reading it again, "its ship-by is today or tomorrow" firing a week after its ship-by): ONE read of a sale every
+6 hours at most, whatever the run (`GAP`, `free`); a read that failed once more 10 minutes later, then the 6 hours
+too. **How**: one sale at a time, paced, on the site worker's
 idle turns (never in the quiet hours, with PAUSE, the lid closed or a sign-in page); nothing typed, pressed, sent,
 accepted, declined or marked; only status words and their dates leave the page (no buyer, message, address or
 tracking number). The reads go to thrift-api as `POST /orders {"per_sale": true}` entries tied to the sale
@@ -46,12 +50,13 @@ AFTER = timedelta(hours=24)             # still "to ship" this long after the sa
 SOON_FROM = 14                          # a ship-by today / tomorrow: from 2:00 PM …
 SOON_EVERY = timedelta(hours=2)         # … every 2 hours
 EVENING = ((20, 30), (20, 50))          # every open sale checked before the 9 PM list
-AGAIN = timedelta(hours=2)              # a sale read this recently isn't read again for a sweep's run (the evening
-#                                         runs, a ship-by soon and her ask read it whatever)
+GAP = timedelta(hours=6)                # WO74 2d: one read of a sale every 6 hours at most, whatever the run's kind
+#                                         (a sweep's, the evening's, a ship-by soon, her ask) — before, only a sweep's
+#                                         run waited (2 h) and the others read it again each time
 PER_TURN = 2                            # sales read on one idle turn …
 PACE = 4.0                              # … this many seconds apart
 RETRY_FAILED = timedelta(minutes=10)    # a read that failed (the extension busy, a page that didn't load) …
-TRIES = 2                               # … tried again this long after, this many times a run
+TRIES = 2                               # … tried again this long after, while its failures in a row are fewer (then GAP)
 CACHE_FOR = 120.0                       # GET /sales?state=unsettled kept this long (seconds)
 OPEN_STATES = ("to_ship", "awaiting_scan")
 FINAL = ("shipped", "delivered", "completed", "cancelled", "returned")
@@ -179,10 +184,24 @@ def _own_page_seen(sale: dict, state: dict) -> bool:
 
 
 def soon(sale: dict, now: datetime | None = None, tz: str = TZ) -> bool:
-    """The ship-by day is today or tomorrow (or past) in New York."""
+    """The ship-by day is today or tomorrow in New York — never once it has passed (WO74 2d: "past" was soon too, and an
+    overdue Poshmark order was read on every run for a week)."""
     by = _day(sale.get("ship_by"))
     today = (now or _now()).astimezone(ZoneInfo(tz)).date()
-    return by is not None and by <= today + timedelta(days=1)
+    return by is not None and today <= by <= today + timedelta(days=1)
+
+
+def free(read: dict, now: datetime | None = None) -> bool:
+    """WO74 2d: may this sale's own page be read now? Never read, or its last read GAP (6 h) ago — whatever the run
+    asking. A read that failed is tried once more RETRY_FAILED later while its failures in a row are fewer than TRIES;
+    after that it waits GAP too. A last read stamped in the future (a clock set back) blocks nothing."""
+    now = now or _now()
+    at = _when(read.get("at"))
+    if at is None or at > now:
+        return True
+    if read.get("error") and int(read.get("tries") or 0) < TRIES:
+        return now - at >= RETRY_FAILED
+    return now - at >= GAP
 
 
 def ask(db: DB, site: str, now: datetime | None = None) -> None:
@@ -224,29 +243,22 @@ def due(db: DB, site: str, now: datetime | None = None, tz: str = TZ) -> str | N
 
 def wanted(db: DB, site: str, kind: str, sales_: list[dict], state: dict, started: datetime,
            now: datetime | None = None) -> list[tuple[dict, list[str]]]:
-    """The sales this run reads, with why, soonest ship-by first — each once a run (a read since the run started is
-    done)."""
+    """The sales this run reads, with why, soonest ship-by first. WO74 2d: a sale read in the last GAP (6 h) isn't
+    read again by any run — a sweep's, the evening's, a ship-by soon or her ask (`free`); a read since the run started
+    is one of them."""
     now = now or _now()
     last = _kv(db, KV_READ)
     out = []
     for sale in sales_:
         if is_settled(sale):
             continue
-        read = last.get(sale.get("id")) or {}
-        at = _when(read.get("at"))
-        failed = bool(read.get("error"))
-        if at is not None and failed:
-            if now - at < RETRY_FAILED or (read.get("run") == _iso(started) and int(read.get("tries") or 0) >= TRIES):
-                continue                                       # a failed read: again 10 min later, twice a run
-        elif at is not None and at >= started:
-            continue                                           # read in this run
+        if not free(last.get(sale.get("id")) or {}, now):
+            continue                                           # read in the last 6 h (a failed one: 10 min, twice)
         why = reasons(sale, state, now)
         if kind == "now":
             why = why or ["asked for every open sale"]
         elif kind == "soon":
             why = [w for w in why if "ship-by" in w]
-        elif kind == "sweep" and at is not None and not failed and now - at < AGAIN and not soon(sale, now):
-            continue                                           # a sweep every 30 min isn't a read every 30 min
         if why:
             out.append((sale, why))
     out.sort(key=lambda p: (str(p[0].get("ship_by") or "9999"), str(p[0].get("sold_at") or "")))
@@ -308,8 +320,9 @@ async def turn(s, db: DB, site: str, read, now: datetime | None = None, per_turn
 async def read_one(s, db: DB, site: str, sale: dict, why: list[str], read, run: str | None = None,
                    now: datetime | None = None) -> dict:
     """ONE sale's own page read, recorded and sent (see the module). Never raises for the site's answer: a failure is
-    recorded as this sale's read ("error": tried again RETRY_FAILED later, TRIES times a run), the run goes on. A
-    reader's `found: False` without an error is an answer (nothing of this sale on that page), not a failure."""
+    recorded as this sale's read ("error": tried again RETRY_FAILED later while its failures in a row are fewer than
+    TRIES, then GAP), the run goes on. A reader's `found: False` without an error is an answer (nothing of this sale
+    on that page), not a failure."""
     from thrift_agent import orders, sales
     t0 = time.monotonic()
     before = _kv(db, KV_READ).get(sale["id"]) or {}
@@ -320,8 +333,9 @@ async def read_one(s, db: DB, site: str, sale: dict, why: list[str], read, run: 
     except Exception as e:  # noqa: BLE001 — one sale's read failing is that sale's: the next one is read
         got = {"error": f"{type(e).__name__}: {e}"[:300]}
     status = got.get("status") or orders.status_of(site, got.get("status_text"))
-    tries = (int(before.get("tries") or 0) + 1) if got.get("error") and before.get("run") == run else \
-        (1 if got.get("error") else 0)
+    # the failures in a row, whatever run made them (WO74 2d: a new run no longer starts them over — after TRIES the
+    # sale waits GAP like any read)
+    tries = int(before.get("tries") or 0) + 1 if got.get("error") else 0
     record = {"at": _iso(now or _now()), "site": site, "status": status, "via": got.get("via"), "why": why,
               "unread": got.get("unread"), "title": sale.get("title") or sale.get("title_seen"),
               "sold_at": sale.get("sold_at"), "ship_by": sale.get("ship_by"), "error": got.get("error"),

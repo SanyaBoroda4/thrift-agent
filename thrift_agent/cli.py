@@ -1064,6 +1064,33 @@ def text_cmd(item_id: str,
           + (" — dry runs: filled, never saved" if dry_run else " — the running poster saves each once"))
 
 
+@app.command("marks")
+def marks_cmd(scan: bool = typer.Option(False, "--scan", help="every live listing whose title / description the "
+                                        "trademark guard changes now (nothing changed)"),
+              apply: bool = typer.Option(False, "--apply", help="ONE text edit queued per such site (the running "
+                                         "poster makes it)"),
+              item: str = typer.Option(None, "--item", help="only this item"),
+              dry_run: bool = typer.Option(False, "--dry-run", help="with --apply: each edit page filled, never saved")
+              ) -> None:
+    """WO74 7c: the trademark guard's newer names (the Disney princesses: "Belle" on an unlicensed costume, a
+    "Belle-inspired" description) taken off listings that went up before them — one text edit per live site where the
+    guard changes its text, never her own title or description, a listing she changed by hand left as it is. New
+    listings and relists pass the guard by themselves. Run --apply again after `thrift posh-restore --apply` (Poshmark's
+    rows are 'delisted' while the restriction lasts)."""
+    from thrift_agent import markfix
+    if scan == apply:
+        raise typer.BadParameter("one of --scan, --apply")
+    s, db = settings(), _db()
+    found = markfix.apply(s, db, item, dry=dry_run) if apply else markfix.plan(s, db, item)
+    for entry in found:
+        print(escape(markfix.line(entry)))
+        if apply:
+            print(f"  → {'queued' if entry['rows'] else 'not queued (a text edit is in flight there)'}")
+    made = sum(len(e.get("rows") or []) for e in found)
+    print(f"{len(found)} listing{'s' if len(found) != 1 else ''} to put right"
+          + (f" — {made} edit(s) queued{' (dry runs)' if dry_run else ''}" if apply else " (nothing changed)"))
+
+
 @app.command("vinted-repost")
 def vinted_repost_cmd(item_id: str,
                       check: bool = typer.Option(False, "--check", help="likes, views, conversations — read only"),
@@ -1994,7 +2021,8 @@ def orders_cmd(probe: bool = typer.Option(False, "--probe", help="WO38 §1: each
         if read_sales:
             asked = salestatus.request_all(db, sites)
             print(f"asked the running poster to read every open sale's own page on {', '.join(asked)} at its next idle "
-                  "turns (read only) — `thrift orders --table` shows what each read")
+                  "turns (read only; a sale read in the last 6 hours waits until they are up — WO74) — `thrift orders "
+                  "--table` shows what each read")
         if table:
             text = salestatus.table_text(salestatus.table(db))
             print(escape(text))
