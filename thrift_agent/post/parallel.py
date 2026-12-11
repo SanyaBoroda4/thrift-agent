@@ -109,6 +109,7 @@ def may_take_down(s: Settings, db: DB, site: str) -> bool:
     the same wall). WO40: a site stopped for posting failures (three in a row) still takes down what sold. WO54 §3:
     nor in the owner's quiet hours (from 8:20), unless she allows them (quiet.allow_takedowns)."""
     return (not s.flag_set("PAUSE") and power.lid_closed() is not True and not crosslist.account_blocked(db, site)
+            and not (site == "poshmark" and poshpace.restricted(db))     # WO74 §8 6: whatever the pause's kind
             and not quiet_hold(s, db, "takedown", site))
 
 

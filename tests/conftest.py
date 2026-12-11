@@ -219,3 +219,14 @@ def no_real_power(monkeypatch):
     tests got "🔋 Mac battery low" and the deploy rolled back). A test that needs them patches its own."""
     monkeypatch.setattr("thrift_agent.power.battery", lambda: None)
     monkeypatch.setattr("thrift_agent.power.lid_closed", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_held_back_takedowns():
+    """sales._NOT_BEFORE (a take-down the extension never started waits a minute: module state of the poster process)
+    starts empty in every test — a test that left one held back made the next file's take-downs vanish when the suite's
+    files ran close together (found 2026-12-11, test_frozen_extension → test_sales_mac)."""
+    from thrift_agent import sales
+    sales._NOT_BEFORE.clear()
+    yield
+    sales._NOT_BEFORE.clear()

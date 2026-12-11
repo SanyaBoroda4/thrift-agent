@@ -436,3 +436,17 @@ def test_while_restricted_the_quiet_hours_stop_everything_as_before(db, said):
     assert quietctl.decide(ny(11, 10), db) == "stop"
     poshpace.end(db)
     assert quietctl.decide(ny(11, 10), db) == "stop-posh"
+
+
+def test_an_owner_pause_on_a_restricted_poshmark_never_holds_depop_and_vinted(tmp_path, db, said):
+    """The owner's own `thrift pause poshmark` (kind "owner": take-downs would run under it) on top of the recorded
+    restriction: no Poshmark take-down can run, so a pending one never makes Depop and Vinted wait (WO74 §8 1a)."""
+    s = _settings(tmp_path)
+    health.owner_pause(db, "poshmark")
+    poshpace.note_restricted(db, "test")
+    assert poshpace.restricted(db) and health.state(db, "poshmark")["owner"]    # the owner's pause is kept as it was
+    db.conn.execute("INSERT INTO takedowns (id, item_id, marketplace, listing_url, status, fetched_at) VALUES "
+                    "('t1', 'i_261200_aaaaaa', 'poshmark', 'https://poshmark.com/listing/x', 'pending', ?)",
+                    (ny(9, 21).isoformat(),))
+    assert not parallel.may_take_down(s, db, "poshmark")
+    assert not parallel.posh_takedown_first(s, db)
