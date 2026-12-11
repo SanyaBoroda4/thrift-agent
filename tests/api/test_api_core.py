@@ -13,7 +13,12 @@ GO_LIVE = "2026-10-01T00:00:00+00:00"
 ZARA = "i_261004_000002"
 ZARA_TITLE = "Zara Linen Shirt Blue size S"
 POSH_ORDER = "6702bb11cc22dd33ee44ff55"
-SOLD_POSH = "💰 Sold on Poshmark: Lacoste Tee White size M — $35. Ship by Thu Oct 15."
+SOLD_POSH = "💰 Sold on Poshmark: Lacoste Tee White size M — $35. Ship by Sat Oct 10."     # WO74 §8 2a: 2 days
+# WO74 §8 1d: a double sale with Poshmark in it — the Poshmark order is shipped, the other cancelled
+TWICE_POSH_DEPOP = ("⚠️ Sold twice: Lacoste Tee White size M sold on Poshmark and Depop. Ship the Poshmark order and "
+                    "cancel the Depop one in its app — a cancelled Poshmark order can restrict her account.")
+# WO74 §8 3: a Poshmark cancellation carries the 90-day meter (one test order, cancelled Thu Oct 8)
+METER_ONE = "\n🔴 Poshmark cancellations, last 90 days: 1 of 1 order (100%) — over 3% until ~Wed Jan 6"
 
 
 @pytest.fixture
@@ -65,9 +70,7 @@ def test_replay_sends_only_to_ops_and_never_makes_tasks(db, monkeypatch, sent):
     second = core.process_email(db, depop_sale(), NOW)
     assert second["sale_status"] == "double_sale"
     assert count(db, "delist_tasks") == 0 and count(db, "sales") == 2
-    assert sent == [("ops", "[replay] " + SOLD_POSH, False),
-                    ("ops", "[replay] ⚠️ Sold twice: Lacoste Tee White size M sold on Poshmark and Depop. "
-                            "Cancel the Depop order in its app.", False)]
+    assert sent == [("ops", "[replay] " + SOLD_POSH, False), ("ops", "[replay] " + TWICE_POSH_DEPOP, False)]
     assert core.take_tasks(db, ["depop", "vinted"], NOW) == []
     assert core.setting(db, "go_live_at") is None                     # replay never starts the live clock
 
@@ -125,7 +128,7 @@ def test_a_poshmark_sale_matched_by_its_address(db, live, sent):
         ("depop", "pending", URLS["depop"], out["sale_id"]), ("vinted", "pending", URLS["vinted"], out["sale_id"])]
     row = sale(db, out["sale_id"])
     assert (row["ship_by"], row["ship_by_source"], row["price"], row["order_id"], row["title_seen"], row["sold_at"]) == (
-        "2026-10-15", "rule", 35.0, POSH_ORDER, TITLE, "2026-10-08T14:05:00+00:00")
+        "2026-10-10", "rule", 35.0, POSH_ORDER, TITLE, "2026-10-08T14:05:00+00:00")
     assert sent == [("group", SOLD_POSH, False)]
     assert listing_states(db) == dict.fromkeys(("poshmark", "depop", "vinted"), "posted")    # left as they are
     event = db.one("SELECT * FROM email_events WHERE message_id = 'posh-sale-1'")
@@ -162,7 +165,7 @@ def test_an_unmatched_sale(db, live, sent):
     seed(db)
     out = core.process_email(db, posh_sale("posh-x", title="Nike Air Max 90 size 9", url=None, order=None), NOW)
     assert (out["status"], out["sale_status"], out["item_id"]) == ("unmatched", "unmatched", None)
-    assert texts(sent, "group") == ["💰 Sold on Poshmark: Nike Air Max 90 size 9 — $35. Ship by Thu Oct 15."]
+    assert texts(sent, "group") == ["💰 Sold on Poshmark: Nike Air Max 90 size 9 — $35. Ship by Sat Oct 10."]
     # WO53 §6: the agent checked its own records — one quiet line, never a question
     assert texts(sent, "ops") == ["Sold on Poshmark: Nike Air Max 90 size 9 — not one of the agent's listings, nothing "
                                   "to take down."]
@@ -201,8 +204,7 @@ def test_sold_twice(db, live, sent):
     sent.clear()
     out = core.process_email(db, depop_sale(), NOW)
     assert (out["sale_status"], out["tasks"]) == ("double_sale", [])
-    assert texts(sent) == ["⚠️ Sold twice: Lacoste Tee White size M sold on Poshmark and Depop. "
-                           "Cancel the Depop order in its app."]
+    assert texts(sent) == [TWICE_POSH_DEPOP]
     assert len(tasks(db)) == 2                                        # the first sale's take-downs only
 
 
@@ -250,7 +252,7 @@ def test_cancelled_says_so_and_asks_the_mac_to_relist_where_it_came_down(db, liv
     cancel = followup("poshmark", "CANCELLED", "posh-cancel", order=POSH_ORDER)
     assert core.process_email(db, cancel, NOW)["status"] == "matched"
     assert sale(db, first["sale_id"])["status"] == "cancelled"
-    assert texts(sent, "group") == ["↩️ Lacoste Tee White size M's sale on Poshmark was cancelled."]
+    assert texts(sent, "group") == ["↩️ Lacoste Tee White size M's sale on Poshmark was cancelled." + METER_ONE]
     assert texts(sent, "ops") == [f"Cancelled: Lacoste Tee White size M on Poshmark ({first['sale_id']}, order "
                                   f"{POSH_ORDER}). Take-downs called off: Vinted. Already taken down on Depop. It goes "
                                   "back on every site it came down from (the Mac relists it)."]
@@ -274,7 +276,7 @@ def test_when_the_first_of_two_sales_is_cancelled_the_other_stands(db, live, sen
     assert {t["marketplace"]: (t["status"], t["sale_id"]) for t in tasks(db)} == {
         "depop": ("cancelled", first["sale_id"]), "vinted": ("pending", second["sale_id"])}
     assert texts(sent, "group") == ["↩️ Lacoste Tee White size M's sale on Poshmark was cancelled. "
-                                    "The Depop sale stands — ship it by Tue Oct 13."]
+                                    "The Depop sale stands — ship it by Tue Oct 13." + METER_ONE]
 
 
 def test_a_followup_without_its_sale(db, live, sent):
@@ -463,8 +465,7 @@ def test_the_mac_found_a_sale_on_a_site(db, live, sent):
     out = core.mac_event(db, found, NOW)
     assert (out["message_id"], out["sale_status"], out["item_id"]) == ("mac:depop:thriftshop-lacoste-tee-white",
                                                                        "double_sale", ITEM)
-    assert texts(sent) == ["⚠️ Sold twice: Lacoste Tee White size M sold on Poshmark and Depop. "
-                           "Cancel the Depop order in its app."]
+    assert texts(sent) == [TWICE_POSH_DEPOP]
     assert core.mac_event(db, found, NOW)["status"] == "duplicate"
 
 
@@ -655,7 +656,7 @@ def test_the_dashboard_snapshot_renders(db, live):
     assert data["unmatched"] == 1 and data["generated_at"] == "2026-10-08T15:00:00+00:00"
     assert by_id[ITEM]["listings"]["depop"] == {"status": "posted", "url": URLS["depop"]}
     assert by_id[ITEM]["sale"] == {"marketplace": "poshmark", "sold_at": "2026-10-08T14:05:00+00:00", "price": 35.0,
-                                   "ship_by": "2026-10-15", "shipped_at": None, "status": "delisting",
+                                   "ship_by": "2026-10-10", "shipped_at": None, "status": "delisting",
                                    "shipping": "to_ship"}
     assert by_id[ZARA]["sale"] is None
     assert sale(db, first["sale_id"])["status"] == "delisting"
@@ -712,8 +713,7 @@ def test_depop_already_sold_is_sold_twice_once_never_deleted(db, live, sent):
     depop, vinted = core.take_tasks(db, ["depop", "vinted"], NOW)
     out = core.task_result(db, depop["id"], "sold", evidence="shots/sold.png", now=NOW)
     assert out["status"] == "sold" and out["changed"] is True
-    assert texts(sent, "group") == ["⚠️ Sold twice: Lacoste Tee White size M sold on Poshmark and Depop. "
-                                    "Cancel the Depop order in its app."]
+    assert texts(sent, "group") == [TWICE_POSH_DEPOP]
     assert listing_states(db)["depop"] == "sold"
     core.task_result(db, vinted["id"], "done", now=NOW)
     assert not [t for t in texts(sent, "group") if "taken down on" in t]       # not down everywhere: it sold

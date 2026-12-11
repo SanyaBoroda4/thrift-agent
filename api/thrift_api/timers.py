@@ -9,7 +9,13 @@ failed emails tried again (3 attempts in all).
 In off mode it does nothing.
 
 `daily` (the timer runs hourly; the work is done once a local day, at 3 AM New York): the emails' text cleared after
-30 days, OTHER emails deleted after 90 days, the uploaded shares' rows after 30 days (WO45, uploads.cleanup).
+30 days — WO74 §8 7b: an account email's and a final notice's after 90 —, OTHER emails deleted after 90 days, the
+uploaded shares' rows after 30 days (WO45, uploads.cleanup).
+
+WO74 §8 2c (the owner, 2026-12-11): every morning from 09:00, ONE group message with a line for each Poshmark order
+past its ship-by and not shipped — her own listings' too (7a) — until it ships (`poshmark_unshipped`); Poshmark's
+"overdue" reminders give way to it. WO74 §9: in the 19:00 hour, the list of items sold elsewhere whose Poshmark
+listing the restriction only hid (poshhidden.py).
 
 WO54 §3: every net here that judges the Mac (its silence, the late take-downs, the unposted and 2-hour nets, the share
 and upload watchdogs) knows the owner's quiet hours (quiet.py, from the Mac's heartbeat): it says nothing while the Mac
@@ -36,6 +42,8 @@ CLEANUP_HOUR = 3
 CLEANUP_DONE = "daily_cleanup_day"       # settings: the local day the cleanup last ran
 TEXT_DAYS = 30
 OTHER_DAYS = 90
+KEEP_TEXT_DAYS = 90                      # WO74 §8 7b: an account email's and a final notice's text
+KEEP_TEXT_KINDS = ("ACCOUNT", "FINAL_NOTICE")
 
 
 def every_15_min(db: Database, now: datetime | None = None, mode: str | None = None) -> dict:
@@ -49,6 +57,7 @@ def every_15_min(db: Database, now: datetime | None = None, mode: str | None = N
             "reclassified": len(core.reclassify(db, now, mode)),   # WO49: an email a fixed rule now reads (before the
             "reminders": reminders(db, now, mode), "gmail": gmail_watch(db, now, mode),   # take-downs' safety net)
             "retried": retry_failed(db, now, mode), "late_takedowns": core.say_late_takedowns(db, now, mode, q),
+            "poshmark_unshipped": poshmark_unshipped(db, now, mode),   # WO74 §8 2c: every morning until shipped
             "unposted": watch.unposted(db, now, mode, q),       # WO45 §7: an item priced but not live on a site
             "not_live": watch.not_live(db, now, mode, q),       # WO52 §5: … 2 h after its price, whatever the reason
             "ebay": _ebay(ebay.consent_watch, db, now, mode),   # WO57: eBay's permission — refused, or near its end
@@ -87,6 +96,13 @@ def every_5_min(db: Database, now: datetime | None = None, mode: str | None = No
 def evening(db: Database, now: datetime | None = None, mode: str | None = None) -> dict:
     """WO45 §9: the day's one line in the 21:00 hour (the hourly timer)."""
     return {"line": watch.evening_line(db, now, mode)}
+
+
+def posh_hidden(db: Database, now: datetime | None = None, mode: str | None = None) -> dict:
+    """WO74 §9: in the 19:00 hour, while Poshmark's restriction lasts, the items sold elsewhere whose Poshmark listing
+    it only hid (poshhidden.py) — to the private chat, once a day."""
+    from . import poshhidden
+    return poshhidden.evening(db, now, mode)
 
 
 def night_list(db: Database, now: datetime | None = None, mode: str | None = None) -> dict:
@@ -220,6 +236,8 @@ def reminders(db: Database, now: datetime, mode: str) -> list[list[str]]:
                 continue                              # the site shows it on its way (or not to be shipped): nothing
             if row["site_status"] == "awaiting_scan":
                 continue                              # WO66: its label printed, handed over — the 9 PM list watches it
+            if kind == "overdue" and row["marketplace"] == "poshmark":
+                continue                              # WO74 §8 2c: the morning line says it, every day until shipped
             if kind == "overdue" and row["marketplace"] in swept and row["site_status"] is not None:
                 continue                              # the site's own reading decides (below)
             if not _record(db, sale_id, kind, now):
@@ -234,6 +252,8 @@ def reminders(db: Database, now: datetime, mode: str) -> list[list[str]]:
                 out.ops(f"⏰ Overdue: {title} ({site}) — ship-by was {day} and no shipment is recorded ({sale_id}).")
             done.append([sale_id, kind])
         for row in rows:
+            if row["marketplace"] == "poshmark":
+                continue                              # WO74 §8 2c: the morning line, every day until shipped
             if (row["id"], SITE_OVERDUE) in sent or not site_overdue(row, swept, now):
                 continue
             if not _record(db, row["id"], SITE_OVERDUE, now):
@@ -247,6 +267,48 @@ def reminders(db: Database, now: datetime, mode: str) -> list[list[str]]:
 
 SITE_OVERDUE = "overdue_site"
 LEFT_ON_SITE = ("shipped", "delivered", "completed", "cancelled", "returned")
+
+UNSHIPPED_AT = "09:00"
+UNSHIPPED_SAID = "poshmark_unshipped_said"      # settings: the local day the morning line went (or had nothing to say)
+UNSHIPPED_HEAD = ("🚨 Not shipped yet on Poshmark — please ship today. Poshmark restricts the account for an unshipped "
+                  "or cancelled order:")
+
+
+def poshmark_unshipped(db: Database, now: datetime, mode: str) -> int:
+    """WO74 §8 2c: once a local day from 09:00, ONE group message, a line for each Poshmark order past its ship-by
+    (2 days, WO74 2a) that isn't shipped — hers too (7a), and one sold twice (1d: the Poshmark order is the one to
+    ship). Not one the site shows on its way, handed over (awaiting_scan), cancelled or done. The number of orders
+    said."""
+    local = deadlines.local(now)
+    if local.time() < deadlines._hm(UNSHIPPED_AT):
+        return 0
+    day = local.date()
+    if core.setting(db, UNSHIPPED_SAID) == day.isoformat():
+        return 0
+    rows = db.query("SELECT s.id, s.item_id, s.title_seen, s.listing_id, s.sold_at, s.ship_by, s.status_seen, "
+                    "o.status AS site_status FROM sales s LEFT JOIN orders o ON o.sale_id = s.id "
+                    "WHERE s.marketplace = 'poshmark' AND s.shipped_at IS NULL AND s.ship_by IS NOT NULL "
+                    "AND s.status NOT IN ('cancelled', 'done', 'merged') ORDER BY s.ship_by, s.sold_at, s.id")
+    away = (*LEFT_ON_SITE, "awaiting_scan")
+    late = [r for r in rows if core.day_of(r["ship_by"]) < day and r["site_status"] not in away
+            and (r["status_seen"] or "") not in away]
+    out = core.Outbox(now, mode)
+    with db.tx():
+        if core.setting(db, UNSHIPPED_SAID) == day.isoformat():
+            return 0                                  # another run said it
+        core.put_setting(db, UNSHIPPED_SAID, day.isoformat())
+        if late:
+            lines = [UNSHIPPED_HEAD]
+            for r in late:
+                title = core._title(db, r["item_id"], r["title_seen"], r["listing_id"])
+                sold = parse_time(r["sold_at"])
+                due = core.day_of(r["ship_by"])
+                days = (day - due).days
+                lines.append(f"• {title} — sold {deadlines.fmt_day(deadlines.local(sold).date()) if sold else '?'}, "
+                             f"due {deadlines.fmt_day(due)} ({days} day{'s' if days != 1 else ''} late)")
+            out.group("\n".join(lines))
+    out.flush()
+    return len(late)
 
 
 def _record(db: Database, sale_id: str, kind: str, now: datetime) -> bool:
@@ -312,8 +374,12 @@ def daily(db: Database, now: datetime | None = None) -> dict:
     if core.setting(db, CLEANUP_DONE) == today:
         return {"ran": False, "reason": "already ran today"}
     with db.tx():
-        cleared = db.execute("UPDATE email_events SET raw_text = NULL WHERE raw_text IS NOT NULL AND created_at < ?",
-                             (iso(now - timedelta(days=TEXT_DAYS)),))
+        kinds = ", ".join("?" * len(KEEP_TEXT_KINDS))
+        cleared = db.execute("UPDATE email_events SET raw_text = NULL WHERE raw_text IS NOT NULL AND created_at < ? "
+                             f"AND COALESCE(kind, '') NOT IN ({kinds})",
+                             (iso(now - timedelta(days=TEXT_DAYS)), *KEEP_TEXT_KINDS))
+        cleared += db.execute("UPDATE email_events SET raw_text = NULL WHERE raw_text IS NOT NULL AND created_at < ? "
+                              f"AND kind IN ({kinds})", (iso(now - timedelta(days=KEEP_TEXT_DAYS)), *KEEP_TEXT_KINDS))
         deleted = db.execute("DELETE FROM email_events WHERE kind = 'OTHER' AND created_at < ?",
                              (iso(now - timedelta(days=OTHER_DAYS)),))
         shares = uploads.cleanup(db, now)                                       # WO45 §2: the blobs go by Azure's rule

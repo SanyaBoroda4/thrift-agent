@@ -273,12 +273,18 @@ def test_a_sale_in_the_quiet_hours_is_said_at_once_its_late_line_waits_for_worki
     assert out["sale_status"] == "delisting"
     assert sent[0][0] == "group" and sent[0][1].startswith("💰 Sold on Depop: Lacoste Tee White size M")
     assert sent[0][2] is False                                                # the 💰 line rings in the quiet hours
+    # WO74 §8 1c: the Mac takes nothing down before 2:00 PM — she hears it at once, each listing's edit page with it;
+    # the line stands for the 2-hour late line too (never twice)
+    assert sent[1] == ("group", "⚠️ The Mac is in its quiet hours until 2:00 PM — take Lacoste Tee White size M down "
+                                "by hand now:\nPoshmark (Not for Sale): https://poshmark.com/edit-listing/"
+                                "6700aa11bb22cc33dd44ee55\nVinted (Hide): https://www.vinted.com/items/7012345678/edit",
+                       False)
     for h, m in ((12, 5), (14, 30), (15, 59)):                                 # 2 h of clock at noon: no work yet
         assert timers.every_15_min(db, ny(h, m))["late_takedowns"] == [], (h, m)
         assert core.late_takedowns(db, ny(h, m)) == []                         # the dashboard's flag agrees
-    assert timers.every_15_min(db, ny(16, 0))["late_takedowns"] == [out["sale_id"]]      # 2:00–4:00 PM
-    assert texts(sent, "group")[-1] == LATE
-    assert [e["item_id"] for e in core.late_takedowns(db, ny(16, 0))] == [ITEM]
+    assert [e["item_id"] for e in core.late_takedowns(db, ny(16, 0))] == [ITEM]          # 2:00–4:00 PM: late
+    assert timers.every_15_min(db, ny(16, 0))["late_takedowns"] == []          # … said already, at 10 AM
+    assert len(texts(sent, "group")) == 2
 
 
 def test_take_downs_allowed_in_the_quiet_hours_keep_the_clock(db, live, sent):

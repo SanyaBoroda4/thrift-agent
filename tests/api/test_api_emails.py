@@ -89,8 +89,11 @@ def test_every_site_has_its_own_table_with_its_real_subjects_then_the_guards():
     for site, table in emails.RULES.items():
         real = emails.REAL[site]                # WO33: the subjects of the seller's own mail come first
         assert table[:len(real)] == real
-        assert table[len(real):len(real) + len(emails.GUARDS)] == emails.GUARDS
-        assert {rule.kind for rule in table} == set(emails.KINDS)
+        assert table[len(real)] == emails.ACCOUNT        # WO74 §8 7b: an account email before the guards' "policy"
+        assert table[len(real) + 1:len(real) + 1 + len(emails.GUARDS)] == emails.GUARDS
+        # WO74 §8 2b: a final notice is known from Poshmark's and Depop's own mail only (none of Vinted's is seen)
+        notices = {"FINAL_NOTICE"} if site in ("poshmark", "depop") else set()
+        assert {rule.kind for rule in table} == set(emails.KINDS) - {"FINAL_NOTICE"} | notices
         wheres = [rule.where for rule in table]
         assert wheres == sorted(wheres, key=lambda w: w != "subject")      # every subject rule before a body one
 

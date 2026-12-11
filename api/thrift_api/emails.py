@@ -1,5 +1,14 @@
 """The marketplaces' emails (WO33): who sent one (`marketplace_of`), what it is (`classify`: SALE, SHIPPED, DELIVERED,
-CANCELLED or OTHER) and the few facts the sales tracking needs (`parse`). Pure text work: nothing is read or stored.
+CANCELLED, FINAL_NOTICE, ACCOUNT or OTHER) and the few facts the sales tracking needs (`parse`). Pure text work:
+nothing is read or stored.
+
+WO74 (2026-12-10: Poshmark restricted the account on Dec 7 for one unshipped order, after five "Final notice" emails
+that were filed as OTHER and never said): FINAL_NOTICE is a site's last warning before it cancels an unshipped sale —
+Poshmark's 'Final notice for your Poshmark sale,"<title>"', Depop's "Last chance to ship before your sale is
+canceled!" (filed as CANCELLED before: a sale it matched would have been cancelled and relisted). ACCOUNT is an email
+about the account itself — restricted, reinstated, suspended, a policy violation, a listing removed: its text is kept
+(90 days, timers.daily) and it is told privately. Depop's sale email of Nov 17 on ("You've made a sale on Depop! Here's
+your USPS shipping label for @x") names the item under "Sale details", not "Order details": four sales went unparsed.
 
 Written from the seller's own mail (WO33: 165 samples of 90 days, Poshmark 120, Depop 26, Vinted 19 —
 scrubbed, in the private repo): each site's table opens with the exact subjects its real emails carry (`REAL`), then
@@ -22,8 +31,9 @@ from .deadlines import local
 from .util import aware
 
 DOMAINS = {"poshmark.com": "poshmark", "depop.com": "depop", "vinted.com": "vinted"}
-KINDS = ("SALE", "SHIPPED", "DELIVERED", "CANCELLED", "OTHER")
+KINDS = ("SALE", "SHIPPED", "DELIVERED", "CANCELLED", "FINAL_NOTICE", "ACCOUNT", "OTHER")
 FOLLOWUPS = ("SHIPPED", "DELIVERED", "CANCELLED")
+NOTICES = ("FINAL_NOTICE",)           # WO74: a sale's last warning — its facts are a follow-up's
 SALE_FIELDS = ("title", "listing_url", "listing_id", "sku", "price", "order_id", "sold_at", "ship_by_stated")
 FOLLOWUP_FIELDS = ("order_id", "title", "listing_url", "listing_id", "sku")
 ITEM_ID = re.compile(r"\bi_\d{6}_[0-9a-f]{6}\b")          # our item ids, the SKU on Depop: i_261001_abc123
@@ -81,9 +91,18 @@ GUARDS = (
                              r"|\bconfirm your\b|\bterms\b|\bprivacy\b|\bpolicy\b|\bwelcome\b"),
 )
 
+# WO74: an email about the account itself (her inbox, Sep 21 "Action Required: Reinstate your Poshmark account", Sep 22
+# "Your account @x on Poshmark has been reinstated", Dec 7 "Account restricted for 3 days") — ahead of the GUARDS
+# (their "policy", "verify", "security" would file it as OTHER), after a site's real sale subjects
+ACCOUNT = rule("ACCOUNT", "subject", r"\brestrict(?:ed|ion|ions)?\b|\breinstat\w*|\bsuspen(?:d|ded|sion)\b|\bdeactivat\w*"
+                                    r"|\bviolat(?:e|es|ed|ion|ions)\b|\b(?:listing|item)s? (?:has been |have been |was |were )?"
+                                    r"removed\b")
+
 # The real subjects (WO33, from the samples), ahead of everything else in each site's table.
 REAL = {
     "poshmark": (
+        # WO74: 'Final notice for your Poshmark sale,"<title>"' — five of them, each a day or two before a cancellation
+        rule("FINAL_NOTICE", "subject", r"^\s*final notice\b"),
         # '"<title>" just sold to @x on Poshmark!', 'Thank you for shipping <title>',
         # 'Please do not ship: "<title>" for @x was canceled'
         # WO49 (live 2026-10-21 → 24: three sales filed as OTHER, the FARM Rio dress never taken down): Poshmark dropped
@@ -101,7 +120,11 @@ REAL = {
         rule("DELIVERED", "subject", r"^\s*this order is completed\b"),       # the buyer confirmed: the sale is complete
     ),
     "depop": (
+        # WO74: "Last chance to ship before your sale is canceled!" — a warning, never the cancellation itself
+        rule("FINAL_NOTICE", "subject", r"\blast chance to ship\b"),
         rule("SALE", "subject", r"\bshipping label and sale confirmation\b"),
+        # WO74 (from 2026-11-17): "You've made a sale on Depop! Here's your USPS shipping label for @x"
+        rule("SALE", "subject", r"\bmade a sale on depop\b"),
         rule("DELIVERED", "subject", r"^\s*your sale to\b.*\bwas delivered\b"),
     ),
 }
@@ -113,6 +136,7 @@ DELIVERED_TEXT = r"\b(?:order|package|parcel|shipment|item) (?:has been|was) del
 RULES: dict[str, tuple[Rule, ...]] = {
     "poshmark": (
         *REAL["poshmark"],
+        ACCOUNT,
         *GUARDS,
         rule("CANCELLED", "subject", CANCELLED_SUBJECT),
         rule("DELIVERED", "subject", r"\bdelivered\b"),
@@ -128,6 +152,7 @@ RULES: dict[str, tuple[Rule, ...]] = {
     ),
     "depop": (
         *REAL["depop"],
+        ACCOUNT,
         *GUARDS,
         rule("CANCELLED", "subject", CANCELLED_SUBJECT),
         rule("DELIVERED", "subject", r"\bdelivered\b"),
@@ -141,6 +166,7 @@ RULES: dict[str, tuple[Rule, ...]] = {
     ),
     "vinted": (
         *REAL["vinted"],
+        ACCOUNT,
         *GUARDS,
         rule("CANCELLED", "subject", CANCELLED_SUBJECT),
         rule("DELIVERED", "subject", r"\bdelivered\b"),
@@ -196,6 +222,8 @@ TITLES = (
     (re.compile(r"\byour sale of (?P<t>[^\n]{3,200}?) was completed\b", re.I), "text", False),
     # Depop: "image" (the photo's alt text) before the title, on its own line or on the title's
     (re.compile(r"\border details\s*(?:image\b\s*)?(?P<t>\S[^\n]{2,199})", re.I), "text", False),
+    # WO74: Depop's sale email from 2026-11-17 — "Sale details", then the title (cut short with "...") twice
+    (re.compile(r"\bsale details\s*(?:image\b\s*)?(?P<t>\S[^\n]{2,199})", re.I), "text", False),
     (re.compile(r"^\s*thank you for shipping (?P<t>[^\n]{3,200})$", re.I), "subject", False),
     # WO49: Poshmark's subject without its quotes, "<title> just sold to @x on Poshmark!"
     (re.compile(r"^\s*(?P<t>[^\"\s][^\"\n]{2,199}?)\s+just sold to\b", re.I), "subject", False),
@@ -231,7 +259,8 @@ def marketplace_of(from_addr: object) -> str | None:
 
 
 def classify(marketplace: str | None, subject: str, text: str) -> str:
-    """The email's kind by its site's table (see the module): SALE, SHIPPED, DELIVERED, CANCELLED or OTHER."""
+    """The email's kind by its site's table (see the module): SALE, SHIPPED, DELIVERED, CANCELLED, FINAL_NOTICE (WO74),
+    ACCOUNT (WO74) or OTHER."""
     rules = RULES.get(str(marketplace or "").lower())
     if not rules:
         return "OTHER"
@@ -244,12 +273,13 @@ def classify(marketplace: str | None, subject: str, text: str) -> str:
 
 def parse(marketplace: str | None, kind: str, subject: str, text: str, received_at: datetime) -> dict:
     """The facts of a SALE (`SALE_FIELDS`: sold_at is the email's time, ship_by_stated a date the email gives or
-    None) or of a SHIPPED / DELIVERED / CANCELLED email (`FOLLOWUP_FIELDS`); {} for OTHER. A sale without a title, a
-    listing and a SKU, or a follow-up without an order id, a title and a listing, is a ParseError."""
+    None) or of a SHIPPED / DELIVERED / CANCELLED / FINAL_NOTICE email (`FOLLOWUP_FIELDS`); {} for ACCOUNT and OTHER.
+    A sale without a title, a listing and a SKU is a ParseError; a follow-up with none of them is matched as well as
+    it can be (the API says so)."""
     mp = str(marketplace or "").lower()
     s, t = _clean(subject), _clean(text)
     both = f"{s}\n{t}"
-    if kind not in ("SALE", *FOLLOWUPS):
+    if kind not in ("SALE", *FOLLOWUPS, *NOTICES):
         return {}
     url, listing_id = listing_ref(mp, both)
     facts = {"order_id": order_id(mp, both), "title": title(mp, s, t, url), "listing_url": url,

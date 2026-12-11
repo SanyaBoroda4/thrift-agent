@@ -27,7 +27,8 @@ COLUMNS = {
               "ship_by_source", "shipped_at", "delivered_at", "status", "message_id", "created_at", "drops",
               "relist", "relist_why", "relist_at",
               "payment", "committed_at", "cancel_from", "pay_ref", "paid_at",          # WO68
-              "status_seen", "status_read_at", "status_via", "status_moved"],         # WO72
+              "status_seen", "status_read_at", "status_via", "status_moved",          # WO72
+              "cancelled_at"],                                                         # WO74 §8 3
     "delist_tasks": ["id", "sale_id", "item_id", "marketplace", "listing_url", "status", "attempts", "last_error",
                      "evidence", "lease_until", "created_at", "done_at", "kind"],                    # WO45 §7
     "reminders": ["sale_id", "kind", "sent_at"],

@@ -1,7 +1,9 @@
 """Ship-by dates and shipping reminders (WO33): pure date logic — nothing is read, stored or sent here.
 
 Each marketplace gives the seller a number of days to ship (`DEFAULT_RULES`, overridden by `shipping.deadlines`):
-Poshmark 7 calendar days, Vinted 5 business days, Depop 5 calendar days, eBay 3 business days (WO57) after the sale's
+Poshmark 2 calendar days (WO74 §8 2a, the owner 2026-12-11: Poshmark's own sale email "expects our sellers to ship
+their sales within 2 days", and she committed to it at her Sep 22 reinstatement; 7 before), Vinted 5 business days,
+Depop 5 calendar days, eBay 3 business days (WO57) after the sale's
 LOCAL date (America/New_York: a sale at 23:30 local is that day's, whatever the UTC date). A date the sale email (or
 eBay's order) states wins over the rule. Business
 days are Monday to Friday except the observed US federal holidays. Reminders are due from 09:00 local: the day before
@@ -16,7 +18,7 @@ from functools import cache
 from zoneinfo import ZoneInfo
 
 TZ = "America/New_York"
-DEFAULT_RULES = {"poshmark": {"kind": "calendar", "days": 7},
+DEFAULT_RULES = {"poshmark": {"kind": "calendar", "days": 2},              # WO74 §8 2a (7 before)
                  "vinted": {"kind": "business", "days": 5},
                  "depop": {"kind": "calendar", "days": 5},
                  # WO57: eBay's order names its own ship-by day (it wins, like a date an email states); else 3 business days

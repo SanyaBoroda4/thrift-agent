@@ -102,7 +102,10 @@ COLUMNS = {
               # | cancelled | returned —, when it was read, and how (orders: the site's sold orders · transaction ·
               # chat · order page: the sale's own, read by the Mac · api: eBay's, read here); status_moved
               # {"status", "via", "at"}: the read that took it off the 9 PM list (the list's "✓ … — shipped (…)" line)
-              "status_seen": "TEXT", "status_read_at": "TEXT", "status_via": "TEXT", "status_moved": "TEXT"},
+              "status_seen": "TEXT", "status_read_at": "TEXT", "status_via": "TEXT", "status_moved": "TEXT",
+              # WO74 §8 3: when it was cancelled (the email's time, the site's read, else when we learned it) — the
+              # 90-day cancellation meter counts cancellations by this day (cancelmeter.py)
+              "cancelled_at": "TEXT"},
     "delist_tasks": {"kind": "TEXT"},           # WO45 §7: NULL / delist = a take-down; repost = the safety net's one retry
     # WO51 §6: what an open share waits for, from the Mac's queue (shares.refresh_open there) — the watchdog fires only
     # when nothing moves, and says what it waits for

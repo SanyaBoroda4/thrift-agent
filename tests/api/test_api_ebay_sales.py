@@ -336,7 +336,9 @@ def test_a_listing_that_sold_on_ebay_first_is_sold_twice_once(shop, db, sent):
     shop.listing(state="ENDED", sold=1)
     core.process_email(db, posh_sale(), NOW)
     assert (task(db)["status"], row(db)) == ("sold", "sold") and shop.ended == []
-    twice = "⚠️ Sold twice: Lacoste Tee White size M sold on Poshmark and eBay. Cancel the eBay order in its app."
+    # WO74 §8 1d: the Poshmark order is the one shipped, the other site's cancelled (here eBay's, though it sold first)
+    twice = ("⚠️ Sold twice: Lacoste Tee White size M sold on Poshmark and eBay. Ship the Poshmark order and cancel the "
+             "eBay one in its app — a cancelled Poshmark order can restrict her account.")
     assert texts(sent, "group").count(twice) == 1
     assert call(db, "GET", "/tasks")[1]["ended"][0]["result"] == "sold"
     shop.orders = [order()]                                                    # then its order is read: the same news

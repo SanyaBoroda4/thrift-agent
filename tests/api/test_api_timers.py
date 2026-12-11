@@ -41,13 +41,29 @@ def test_reminders_from_nine_and_never_twice(db, live, sent):
     assert sent == [("group", "📦 Ship tomorrow: Lacoste Tee White size M (Poshmark) — due Fri Oct 9.", False)]
     for when in (utc(2026, 10, 8, 13, 15), utc(2026, 10, 8, 22, 0), utc(2026, 10, 9, 12, 59)):
         assert timers.every_15_min(db, when)["reminders"] == []                           # never twice
-    for when in (utc(2026, 10, 9, 13, 0), utc(2026, 10, 9, 18, 0), utc(2026, 10, 10, 13, 0), utc(2026, 10, 11, 13, 0)):
+    for when in (utc(2026, 10, 9, 13, 0), utc(2026, 10, 9, 18, 0), utc(2026, 10, 10, 13, 0), utc(2026, 10, 10, 18, 0),
+                 utc(2026, 10, 11, 13, 0)):
         timers.every_15_min(db, when)
+    # WO74 §8 2c: past its ship-by a Poshmark order is the morning line's, every day until it ships — never the
+    # "overdue" lines (a sale on another site keeps them: test_an_overdue_sale_elsewhere_is_one_private_line)
+    late = ("🚨 Not shipped yet on Poshmark — please ship today. Poshmark restricts the account for an unshipped or "
+            "cancelled order:\n• Lacoste Tee White size M — sold Thu Oct 8, due Fri Oct 9 ({} late)")
     assert sent[1:] == [("group", "📦 Due today: Lacoste Tee White size M (Poshmark).", False),
-                        ("ops", "⏰ Overdue: Lacoste Tee White size M (Poshmark) — ship-by was Fri Oct 9 and no shipment "
-                                f"is recorded ({sale_id}).", False)]
+                        ("group", late.format("1 day"), False), ("group", late.format("2 days"), False)]
     assert {(row["sale_id"], row["kind"]) for row in db.query("SELECT * FROM reminders")} == {
-        (sale_id, kind) for kind in ("day_before", "due_today", "overdue")}
+        (sale_id, kind) for kind in ("day_before", "due_today")}
+
+
+def test_an_overdue_sale_elsewhere_is_one_private_line(db, live, sent):
+    seed(db)
+    sale_id = core.process_email(db, depop_sale(), NOW)["sale_id"]
+    db.execute("UPDATE sales SET ship_by = '2026-10-09' WHERE id = ?", (sale_id,))
+    taken_down(db, sale_id)
+    sent.clear()
+    for when in (utc(2026, 10, 10, 13, 0), utc(2026, 10, 11, 13, 0)):
+        timers.every_15_min(db, when)
+    assert sent == [("ops", "⏰ Overdue: Lacoste Tee White size M (Depop) — ship-by was Fri Oct 9 and no shipment is "
+                            f"recorded ({sale_id}).", False)]
 
 
 def test_no_reminder_once_shipped(db, live, sent):
@@ -122,7 +138,7 @@ def test_a_failure_that_clears_is_acted_on_by_the_timer(db, live, sent, monkeypa
     monkeypatch.setattr(core.match, "match_sale", real)
     out = timers.every_15_min(db, NOW + timedelta(minutes=15))
     assert out["retried"] == [{"message_id": "posh-sale-1", "status": "matched"}]
-    assert texts(sent, "group") == ["💰 Sold on Poshmark: Lacoste Tee White size M — $35. Ship by Thu Oct 15."]
+    assert texts(sent, "group") == ["💰 Sold on Poshmark: Lacoste Tee White size M — $35. Ship by Sat Oct 10."]
     [row] = db.query("SELECT id FROM sales")
     assert sale(db, row["id"])["status"] == "delisting"
 

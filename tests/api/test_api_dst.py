@@ -86,8 +86,8 @@ def test_the_unposted_net_rests_in_the_new_york_quiet_hours(db, live, monkeypatc
 
 
 def test_ship_by_and_reminders_count_new_york_days_across_nov_1():
-    assert deadlines.ship_by("poshmark", at(2026, 11, 1, 3, 30)) == (date(2026, 11, 7), "rule")  # Oct 31 23:30 EDT
-    assert deadlines.ship_by("poshmark", at(2026, 11, 2, 4, 30)) == (date(2026, 11, 8), "rule")  # Nov 1 23:30 EST
+    assert deadlines.ship_by("poshmark", at(2026, 11, 1, 3, 30)) == (date(2026, 11, 2), "rule")  # Oct 31 23:30 EDT
+    assert deadlines.ship_by("poshmark", at(2026, 11, 2, 4, 30)) == (date(2026, 11, 3), "rule")  # Nov 1 23:30 EST
     sale = [{"id": "s1", "status": "open", "ship_by": "2026-11-02"}]
     assert deadlines.reminders_due(at(2026, 11, 1, 13, 30), sale, set()) == []                 # 08:30 EST: before 09:00
     assert deadlines.reminders_due(at(2026, 11, 1, 14, 0), sale, set()) == [("s1", "day_before")]   # 09:00 EST

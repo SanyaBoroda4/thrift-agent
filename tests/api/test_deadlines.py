@@ -83,19 +83,22 @@ def test_vinted_across_christmas_and_new_year_observed():
     assert ship_by("vinted", utc(2027, 12, 23, 17, 0)) == (date(2028, 1, 3), "rule")
 
 
-def test_poshmark_seven_and_depop_five_calendar_days():
+def test_poshmark_two_and_depop_five_calendar_days():
+    """WO74 §8 2a (the owner, 2026-12-11): Poshmark's ship-by is 2 calendar days (7 before) — its own sale email
+    "expects our sellers to ship their sales within 2 days", and she committed to it at her Sep 22 reinstatement."""
     sold = utc(2026, 10, 8, 15, 0)      # Thu Oct 8, 11:00 local
-    assert ship_by("poshmark", sold) == (date(2026, 10, 15), "rule")
+    assert ship_by("poshmark", sold) == (date(2026, 10, 10), "rule")   # Sat: the weekend counts
     assert ship_by("depop", sold) == (date(2026, 10, 13), "rule")     # the weekend and Columbus Day count
-    assert ship_by("Poshmark", sold) == (date(2026, 10, 15), "rule")
+    assert ship_by("Poshmark", sold) == (date(2026, 10, 10), "rule")
+    assert ship_by("poshmark", sold, cfg={"poshmark": {"days": 7}}) == (date(2026, 10, 15), "rule")   # a setting wins
 
 
 def test_a_late_sale_counts_from_the_local_day_not_the_utc_one():
     assert local(utc(2026, 10, 8, 3, 30)).isoformat() == "2026-10-07T23:30:00-04:00"
-    assert ship_by("poshmark", utc(2026, 10, 8, 3, 30)) == (date(2026, 10, 14), "rule")   # Oct 7 local
-    assert ship_by("poshmark", utc(2026, 10, 8, 4, 30)) == (date(2026, 10, 15), "rule")   # 00:30 on Oct 8 local
-    assert ship_by("poshmark", utc(2026, 12, 2, 4, 30)) == (date(2026, 12, 8), "rule")    # 23:30 EST on Dec 1
-    assert ship_by("poshmark", utc(2026, 12, 2, 5, 0)) == (date(2026, 12, 9), "rule")     # midnight EST
+    assert ship_by("poshmark", utc(2026, 10, 8, 3, 30)) == (date(2026, 10, 9), "rule")    # Oct 7 local
+    assert ship_by("poshmark", utc(2026, 10, 8, 4, 30)) == (date(2026, 10, 10), "rule")   # 00:30 on Oct 8 local
+    assert ship_by("poshmark", utc(2026, 12, 2, 4, 30)) == (date(2026, 12, 3), "rule")    # 23:30 EST on Dec 1
+    assert ship_by("poshmark", utc(2026, 12, 2, 5, 0)) == (date(2026, 12, 4), "rule")     # midnight EST
 
 
 def test_local_takes_a_naive_time_as_utc():
@@ -118,7 +121,7 @@ def test_an_unknown_marketplace_is_an_error():
 def test_rules_merge_overrides():
     merged = rules({"vinted": {"days": 3}, "depop": {"kind": "business"}, "ebay": {"kind": "calendar", "days": 3},
                     "poshmark": None})
-    assert merged == {"poshmark": {"kind": "calendar", "days": 7}, "vinted": {"kind": "business", "days": 3},
+    assert merged == {"poshmark": {"kind": "calendar", "days": 2}, "vinted": {"kind": "business", "days": 3},
                       "depop": {"kind": "business", "days": 5}, "ebay": {"kind": "calendar", "days": 3}}
     assert rules() == DEFAULT_RULES and rules() is not DEFAULT_RULES
     assert DEFAULT_RULES["vinted"] == {"kind": "business", "days": 5}     # untouched

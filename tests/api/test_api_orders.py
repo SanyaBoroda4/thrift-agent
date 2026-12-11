@@ -87,7 +87,10 @@ def test_a_cancellation_on_the_site_is_said_as_the_email_says_it(db, live, sent)
     sent.clear()
     report(db, "poshmark", posh("cancelled", text="Order Cancelled"))
     assert sale_row(db, sale_id)["status"] == "cancelled"
-    assert ("group", "↩️ Lacoste Tee White size M's sale on Poshmark was cancelled.", False) in sent
+    # WO74 §8 3: a Poshmark cancellation's line carries the 90-day meter
+    assert any(chat == "group" and text.startswith("↩️ Lacoste Tee White size M's sale on Poshmark was cancelled.\n🔴 "
+                                                     "Poshmark cancellations, last 90 days: 1 of 1 order (100%)")
+               for chat, text, _ in sent)
 
 
 def test_an_order_is_matched_by_its_listing_or_sku_then_by_title(db, live):
@@ -165,23 +168,41 @@ def test_a_shipped_order_gets_no_reminder(db, live, sent):
     assert sent == []
 
 
+VINTED_ORDER = "9876543210"                       # the transaction id in apitools.vinted_sale
+
+
+def vin(status: str, **kw) -> dict:
+    return {"order_id": VINTED_ORDER, "status": status, "status_text": kw.pop("text", status.title()),
+            "title": "Lacoste Tee White size M", "price": 35, "sold_at": "2026-10-08T14:05:00+00:00", **kw}
+
+
+def a_vinted_sale(db, ship_by: str = "2026-10-09") -> str:
+    seed(db)
+    sale_id = core.process_email(db, vinted_sale(), NOW)["sale_id"]
+    db.execute("UPDATE sales SET ship_by = ? WHERE id = ?", (ship_by, sale_id))
+    taken_down(db, sale_id)
+    return sale_id
+
+
 def test_overdue_is_one_group_line_once_only_when_the_site_still_shows_it_unshipped(db, live, sent):
-    sale_id = a_posh_sale(db, ship_by="2026-10-09")                      # due Fri Oct 9
-    report(db, "poshmark", posh("to_ship", text="Awaiting Shipment"), now=utc(2026, 10, 9, 12, 0))
+    # WO74 §8 2c: a Poshmark order past its ship-by is the morning line's instead (test_api_wo74.py) — the site's own
+    # overdue line stays for the other sites the sweep reads
+    sale_id = a_vinted_sale(db, ship_by="2026-10-09")                    # due Fri Oct 9
+    report(db, "vinted", vin("to_ship", text="Payment successful!"), now=utc(2026, 10, 9, 12, 0))
     sent.clear()
     assert timers.every_15_min(db, utc(2026, 10, 10, 13, 0))["reminders"] == []   # no reading since the day ended
-    report(db, "poshmark", posh("to_ship", text="Awaiting Shipment"), now=utc(2026, 10, 10, 12, 30))   # 08:30 Sat
+    report(db, "vinted", vin("to_ship", text="Payment successful!"), now=utc(2026, 10, 10, 12, 30))   # 08:30 Sat
     assert timers.every_15_min(db, utc(2026, 10, 10, 13, 0))["reminders"] == [[sale_id, "overdue_site"]]
-    assert sent == [("group", "📦 Overdue: Lacoste Tee White size M (Poshmark) — ship today", False)]
-    report(db, "poshmark", posh("to_ship"), now=utc(2026, 10, 11, 12, 30))
+    assert sent == [("group", "📦 Overdue: Lacoste Tee White size M (Vinted) — ship today", False)]
+    report(db, "vinted", vin("to_ship"), now=utc(2026, 10, 11, 12, 30))
     assert timers.every_15_min(db, utc(2026, 10, 11, 13, 0))["reminders"] == []    # once
     assert len(sent) == 1                                                # and never the ops line on top
 
 
 def test_a_sale_the_sweep_never_tied_to_an_order_keeps_the_ops_line(db, live, sent):
-    sale_id = a_posh_sale(db, ship_by="2026-10-09")
-    report(db, "poshmark", {"order_id": "elsewhere", "status": "completed", "title": "Something else",
-                            "sold_at": "2026-09-01T00:00:00+00:00"}, now=utc(2026, 10, 10, 12, 0))
+    sale_id = a_vinted_sale(db, ship_by="2026-10-09")
+    report(db, "vinted", {"order_id": "elsewhere", "status": "completed", "title": "Something else",
+                          "sold_at": "2026-09-01T00:00:00+00:00"}, now=utc(2026, 10, 10, 12, 0))
     sent.clear()
     timers.every_15_min(db, utc(2026, 10, 10, 13, 0))
     assert [chat for chat, _, _ in sent] == ["ops"] and sale_id in sent[0][1]

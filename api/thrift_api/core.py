@@ -333,6 +333,11 @@ def _process(db: Database, event: dict, now: datetime, mode: str, fresh: bool, l
                 return {**base, "status": "duplicate"}
             if event["kind"] == "SALE":
                 result = _sale(db, event["marketplace"], parsed, message_id, event["subject"], handling, now, out)
+            elif event["kind"] in emails.NOTICES:     # WO74 §8 2b: a site's last warning before it cancels
+                result = _final_notice(db, event["marketplace"], parsed, event["subject"], received, handling, out)
+            elif event["kind"] == "ACCOUNT":         # WO74 §8 7b: an email about the account itself
+                result = _account_email(db, event["marketplace"], event["subject"], received, handling, out,
+                                        late=bool(parsed.get("late")), kept=bool((event.get("raw_text") or "").strip()))
             else:
                 result = _followup(db, event["kind"], event["marketplace"], parsed, event["subject"], received, handling,
                                    out)
@@ -453,10 +458,96 @@ def _sale(db: Database, mp: str, parsed: dict, message_id: str, subject: str | N
             out.group(UNPAID_SOLD_LINE.format(title=title, price=amount))
         else:
             out.group(_sold_line(site, title, parsed.get("price"), ship_day))
+        if tasks and handling == "live":
+            _by_hand(db, sale_id, item_id, title, tasks, now, out)      # WO74 §8 1c: the Mac can't, she can
         if status == "unmatched":
             out.ops(NOT_OURS.format(site=site, title=_short(parsed.get("title") or subject or title)))
     return {"status": "unmatched" if status == "unmatched" else "matched", "sale_id": sale_id, "sale_status": status,
             "item_id": item_id, "matched_by": how, "ship_by": ship_day.isoformat(), "tasks": [t["id"] for t in tasks]}
+
+
+# WO74 §8 1c (the owner, 2026-12-11): a sale whose item is still listed on a site the Mac takes down (Poshmark, Depop,
+# Vinted) while the Mac can't — closed, asleep, off, its lid shut, its quiet hours — is told to the group AT ONCE, with
+# each listing's own edit page, Poshmark first (a double sale there can cost her account): before, the late line came
+# 2 hours later (68% of the hours a listing stayed up after a sale, Oct–Dec, were the Mac closed or asleep). Said once:
+# it stands for the 2-hour late line too (`LATE_SAID`). eBay is never in it: thrift-api ends it itself.
+MAC_SITES = ("poshmark", "depop", "vinted")
+REACH_AFTER = timedelta(minutes=20)        # the Mac beats every 15 minutes (+ 5 of slack, as timers.mac_silent)
+QUIET_REACH = timedelta(minutes=6)         # its quiet-hours job beats every 2 minutes (WO74 §8 1b)
+BY_HAND_WHY = {"off": "The Mac is closed or off", "lid": "The Mac's lid is closed",
+               "quiet": "The Mac is in its quiet hours"}
+BY_HAND_HOW = {"poshmark": "Not for Sale", "depop": "delete it", "vinted": "Hide"}
+
+
+def takedown_reach(db: Database, now: datetime) -> dict:
+    """What the Mac can take down NOW: {"why": None | "off" | "lid" | "quiet", "sites": frozenset, "until"}.
+    - No heartbeat ever (a fresh install, the tests): nothing known — the three, as timers.mac_watch says "never".
+    - The quiet hours (8:30 AM – 2:00 PM: its worker is stopped, it doesn't beat): the sites its quiet-hours job names
+      in its own heartbeat (source `mac-quiet`, every 2 minutes — WO74 §8 1b: Poshmark's take-downs run in the quiet
+      hours; {"takedown_sites": [...], "lid": "open" | "closed"}) while that beat is fresh (QUIET_REACH) and its lid
+      open; with `allow_takedowns`, every site when the Mac was up as the quiet hours began; else nothing.
+    - Its heartbeat older than REACH_AFTER: nothing (closed, asleep or off); its `lid` "closed" (when the beat says):
+      nothing; else the three."""
+    beat = db.one("SELECT last_seen, info FROM heartbeats WHERE source = 'mac'")
+    if beat is None:
+        return {"why": None, "sites": frozenset(MAC_SITES)}     # never heard from a Mac: nothing known to say
+    seen = parse_time(beat["last_seen"])
+    info = _loads(beat["info"]) or {}
+    q = quiet.read(db)
+    if quiet.is_quiet(now, q):
+        began = max((a for a, b in quiet.spans(now - timedelta(days=1), now + timedelta(seconds=1), q) if a <= now),
+                    default=now)
+        sites: frozenset = frozenset()
+        job = db.one("SELECT last_seen, info FROM heartbeats WHERE source = 'mac-quiet'")
+        job_seen = parse_time(job["last_seen"]) if job else None
+        if job_seen is not None and now - job_seen <= QUIET_REACH:
+            got = _loads(job["info"]) or {}
+            named = got.get("takedown_sites")
+            if str(got.get("lid") or "").lower() != "closed" and isinstance(named, list):
+                sites = frozenset(s for s in named if s in MAC_SITES)
+        elif q.allow_takedowns and seen is not None and seen >= began - REACH_AFTER:
+            sites = frozenset(MAC_SITES)                       # up as the quiet hours began, its take-downs allowed
+        return {"why": None if sites == frozenset(MAC_SITES) else "quiet", "sites": sites, "until": q.end}
+    if seen is None or now - seen > REACH_AFTER:
+        return {"why": "off", "sites": frozenset()}
+    if str(info.get("lid") or "").lower() == "closed":
+        return {"why": "lid", "sites": frozenset()}
+    return {"why": None, "sites": frozenset(MAC_SITES)}
+
+
+def edit_link(marketplace: str, url: str | None, listing_id: str | None) -> str | None:
+    """The listing's own edit page (verified on each site, CLAUDE.md): Poshmark /edit-listing/<24 hex>, Depop
+    /products/edit/<slug>/, Vinted /items/<id>/edit; else the listing's address; None without either."""
+    ident = str(listing_id or "").strip() or emails.listing_id_from_url(marketplace, url)
+    if marketplace == "poshmark" and ident and re.fullmatch(r"[0-9a-f]{24}", ident.lower()):
+        return f"https://poshmark.com/edit-listing/{ident.lower()}"
+    if marketplace == "depop" and url and (slug := emails.listing_id_from_url("depop", url)):
+        return f"https://www.depop.com/products/edit/{slug}/"
+    if marketplace == "vinted" and ident and ident.isdigit():
+        return f"https://www.vinted.com/items/{ident}/edit"
+    return url or None
+
+
+def _by_hand(db: Database, sale_id: str, item_id: str, title: str, tasks: list[dict], now: datetime,
+             out: Outbox) -> bool:
+    """WO74 §8 1c: the group's line when the Mac can't take the item down now; True when said."""
+    reach = takedown_reach(db, now)
+    left = [t for t in tasks if t["marketplace"] in MAC_SITES and t["marketplace"] not in reach["sites"]]
+    if not left or setting(db, LATE_SAID + sale_id):
+        return False
+    why = BY_HAND_WHY[reach["why"] or "off"]
+    if reach["why"] == "quiet":
+        why += f" until {quiet._hm(reach['until'])}"
+    lines = [f"⚠️ {why} — take {title} down by hand now:"]
+    for task in sorted(left, key=lambda t: util.SITE_ORDER.get(t["marketplace"], 99)):
+        row = db.one("SELECT url, listing_id FROM listings WHERE item_id = ? AND marketplace = ?",
+                     (item_id, task["marketplace"])) or {}
+        link = edit_link(task["marketplace"], row.get("url"), row.get("listing_id"))
+        lines.append(f"{site_name(task['marketplace'])} ({BY_HAND_HOW[task['marketplace']]})"
+                     + (f": {link}" if link else ""))
+    put_setting(db, LATE_SAID + sale_id, iso(now))        # the 2-hour late line would say it again: never twice
+    out.group("\n".join(lines))
+    return True
 
 
 def hers(marketplace: str | None, item_id: str | None) -> bool:
@@ -769,6 +860,54 @@ def _sold_line(site: str, title: str, price: object, ship_day: date) -> str:
     return f"💰 Sold on {site}: {title}{amount}. Ship by {deadlines.fmt_day(ship_day)}."
 
 
+# --- WO74 §8 2b / 7b: a site's last warning, an email about the account ------------------------------------------
+
+# 2b (the owner, 2026-12-11): Poshmark sent five "Final notice" emails before its cancellations (Oct 27 – Nov 30), filed
+# as OTHER and never said; the Dec 7 restriction followed the last one. Each is said at once, loud, in the group and
+# privately — her own listings' sales too (7a: all four cancellations were hers)
+FINAL_NOTICE_LINES = {
+    "poshmark": "🚨 Poshmark's FINAL NOTICE: {title} — ship it today, or Poshmark cancels it and restricts the account.",
+    "depop": "🚨 Depop's LAST CHANCE: {title} — ship it today, or Depop cancels the sale.",
+}
+FINAL_NOTICE_OTHER = "🚨 {site}'s last warning: {title} — ship it today, or {site} cancels the sale."
+
+
+def _final_notice(db: Database, mp: str, parsed: dict, subject: str | None, received: datetime, handling: str,
+                  out: Outbox) -> dict:
+    """The site's last warning before it cancels an unshipped sale: the group's loud line and the private one (with
+    the sale it is about, when one of ours is open). Found late (a rule fixed since: `late`) → the private line only."""
+    sale, why = _find_sale(db, "SHIPPED", mp, parsed)
+    title = parsed.get("title") or (_title(db, sale["item_id"], sale["title_seen"], sale["listing_id"]) if sale
+                                    else (subject or "a sale"))
+    site = site_name(mp)
+    line = FINAL_NOTICE_LINES.get(mp, FINAL_NOTICE_OTHER).format(title=title, site=site)
+    if handling in ACTING:
+        if sale:
+            whose = "her own listing" if not sale["item_id"] else "an agent item"
+            sold = parse_time(sale["sold_at"])
+            about = (f"{whose}, sold {deadlines.fmt_day(deadlines.local(sold).date())}, ship-by "
+                     f"{deadlines.fmt_day(day_of(sale['ship_by']))}" if sold and sale["ship_by"] else whose)
+        else:
+            about = f"no open sale of ours matches it: {why}"
+        if parsed.get("late"):
+            out.ops(f"{line} (its email of {local_text(received)}, read late; {about})")
+        else:
+            out.group(line)
+            out.ops(f"{line} ({about})")
+    return {"status": "matched" if sale else "unmatched", **({"sale_id": sale["id"]} if sale else {})}
+
+
+def _account_email(db: Database, mp: str, subject: str | None, received: datetime, handling: str, out: Outbox,
+                   late: bool = False, kept: bool = True) -> dict:
+    """7b: an email about the account (restricted, reinstated, suspended, a violation, a listing removed) — its text is
+    kept 90 days (timers.daily) and ONE private line says it came. Nothing else is done: the account is hers."""
+    if handling in ACTING:
+        tail = ("its text is kept 90 days" if kept else
+                "its text wasn't kept (it came before this rule)" if late else "it came without its text")
+        out.ops(f"📧 {site_name(mp)} account email: “{subject or '(no subject)'}” ({local_text(received)}) — {tail}.")
+    return {"status": "parsed"}
+
+
 # --- after a sale: shipped, delivered, cancelled --------------------------------------------------------------------
 
 def _followup(db: Database, kind: str, mp: str, parsed: dict, subject: str | None, received: datetime, handling: str,
@@ -800,7 +939,7 @@ def apply_followup(db: Database, sale: dict, kind: str, at: datetime, handling: 
                                "shipped_at = COALESCE(shipped_at, ?), status = 'done' "
                                "WHERE id = ? AND status NOT IN ('cancelled', 'done')", (when, when, sale["id"])))
     if sale["status"] != "cancelled":
-        _cancel(db, sale, title, handling, out)
+        _cancel(db, sale, title, handling, out, at=at)
         return True
     return False
 
@@ -842,11 +981,13 @@ def _find_sale(db: Database, kind: str, mp: str, parsed: dict) -> tuple[dict | N
     return None, "no open sale matches"
 
 
-def _cancel(db: Database, sale: dict, title: str, handling: str, out: Outbox) -> None:
+def _cancel(db: Database, sale: dict, title: str, handling: str, out: Outbox, at: datetime | None = None) -> None:
     """A cancelled sale: its open take-downs are called off and nothing is relisted. When the item was sold twice and
     the FIRST sale is the one cancelled, the other sale stands: it waits for shipping again and keeps the take-downs of
-    the remaining sites."""
-    db.execute("UPDATE sales SET status = 'cancelled' WHERE id = ?", (sale["id"],))
+    the remaining sites. WO74 §8 3: when it was cancelled is kept (`cancelled_at`: the email's or the site's read,
+    else now), and a Poshmark cancellation's line carries the 90-day meter (cancelmeter.py)."""
+    db.execute("UPDATE sales SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, ?) WHERE id = ?",
+               (iso(at or _clock(None)), sale["id"]))
     site = site_name(sale["marketplace"])
     stands = None
     if sale["item_id"] and sale["status"] != "double_sale":
@@ -882,6 +1023,9 @@ def _cancel(db: Database, sale: dict, title: str, handling: str, out: Outbox) ->
     if stands:
         line += (f" The {site_name(stands['marketplace'])} sale stands — ship it by "
                  f"{deadlines.fmt_day(day_of(stands['ship_by']))}.")
+    if sale["marketplace"] == "poshmark":                     # WO74 §8 3: every Poshmark cancellation shows the meter
+        from . import cancelmeter
+        line += "\n" + cancelmeter.line(cancelmeter.poshmark(db, at or _clock(None)))
     if not hers(sale["marketplace"], sale["item_id"]):        # WO57: her own eBay sale: the private line only
         out.group(line)
     order = f", order {sale['order_id']}" if sale["order_id"] else ""
@@ -1149,7 +1293,17 @@ def _sold_twice(db: Database, out: Outbox, item_id: str | None, title: str, firs
         return
     if item_id:
         put_setting(db, key, iso(now))
+    if POSHMARK_SITE in (first, second) and first != second:
+        # WO74 §8 1d (the owner, 2026-12-11): her Poshmark account is the one at risk — a cancelled Poshmark order can
+        # restrict it — so the Poshmark order is shipped and the other site's is cancelled, whichever came first
+        other = second if first == POSHMARK_SITE else first
+        out.group(f"⚠️ Sold twice: {title} sold on {first} and {second}. Ship the Poshmark order and cancel the "
+                  f"{other} one in its app — a cancelled Poshmark order can restrict her account.")
+        return
     out.group(f"⚠️ Sold twice: {title} sold on {first} and {second}. Cancel the {second} order in its app.")
+
+
+POSHMARK_SITE = site_name("poshmark")
 
 
 def _after_task(db: Database, sale_id: str, out: Outbox) -> None:

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from . import core, deadlines, ebay, quiet, util
+from . import cancelmeter, core, deadlines, ebay, quiet, util
 from .db import Database
 from .util import iso, parse_time, site_name
 
@@ -538,6 +538,13 @@ def imported_line(db: Database, day: str) -> str:
     return f" · {n} imported"
 
 
+def meter_line(db: Database, now: datetime) -> str:
+    """WO74 §8 3: the 9 PM line's last line, "🔴 Poshmark cancellations, last 90 days: 4 of 32 orders (12.5%) — over
+    3% until ~Sun Mar 7" — nothing while there is no Poshmark order or cancellation in the 90 days."""
+    meter = cancelmeter.poshmark(db, now)
+    return "\n" + cancelmeter.line(meter) if meter["orders"] or meter["cancelled"] else ""
+
+
 def evening_line(db: Database, now: datetime | None = None, mode: str | None = None) -> str | None:
     """§9, once a local day in the 21:00 hour: "📊 Today: 7 shares → 8 items, 7 live on all 3 sites with all photos,
     1 waiting for a size." to the private chat. Returns the line, or None when it isn't the hour or it went already.
@@ -589,7 +596,8 @@ def evening_line(db: Database, now: datetime | None = None, mode: str | None = N
             + questions_line(db, day)
             + _cleanup_today(db, day)
             + "\n" + today_line(db, day, now)          # WO70 §3: shared · priced · posted per site · waiting
-            + sites_line(db, day, now))
+            + sites_line(db, day, now)
+            + meter_line(db, now))                     # WO74 §8 3: the 90-day cancellation meter
     out = core.Outbox(now, mode)
     with db.tx():
         core.put_setting(db, EVENING_DONE, day)

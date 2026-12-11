@@ -320,7 +320,7 @@ def test_a_sale_with_no_sale_day_counts_from_its_record_and_is_said_privately_on
     run(db)
     group = [t for c, t, _, _ in out if c == "group"]
     ops = [t for c, t, _, _ in out if c == "ops"]
-    assert "⏰ Ship by ≈ Tue Nov 17" in plain(group[0])                  # Poshmark 7 days from Tue Nov 10
+    assert "⏰ Ship by ≈ Thu Nov 12" in plain(group[0])                  # Poshmark 2 days from Tue Nov 10 (WO74)
     assert len(ops) == 1 and "no sale day" in ops[0] and "s1" in ops[0]
     db.execute("DELETE FROM settings WHERE key = ?", (shiplist.SENT_ON,))
     run(db, NINE_PM + timedelta(days=1))

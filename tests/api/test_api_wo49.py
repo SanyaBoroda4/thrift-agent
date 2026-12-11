@@ -93,7 +93,9 @@ def test_ignored_emails_are_read_again_by_the_fixed_rules_late(db, live, sent):
         ["depop", "vinted"]
     late = [t for c, t, _ in sent if c == "ops" and t.startswith("💰 Found late")]
     assert len(late) == 1 and "Taking it down on Depop and Vinted." in late[0]
-    assert not any(c == "group" and DRESS in t for c, t, _ in sent)
+    assert not any(c == "group" and "Sold on" in t for c, t, _ in sent)         # never a days-late 💰 line
+    # WO74 §8 2a: Poshmark's 2 days — sold yesterday, due tomorrow: the reminder is the shipping's, not the sale's
+    assert [t for c, t, _ in sent if c == "group"] == [f"📦 Ship tomorrow: {DRESS} (Poshmark) — due Fri Oct 9."]
     assert timers.every_15_min(db, NOW + timedelta(minutes=15))["reclassified"] == 0
     row = db.one("SELECT kind, status FROM email_events WHERE message_id = 'posh-old-2'")
     assert row["kind"] == "OTHER" and row["status"] == "ignored"

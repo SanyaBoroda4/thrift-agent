@@ -1642,20 +1642,51 @@ backfill waits for its plan (`--not-before`).**
   sale itself unless one is known (`core._reminded_sale`, same site + title ≤ 14 days) — "💰 Found by Poshmark's
   reminder to ship it: …"; an email still saying "sold" that no rule took (`emails.maybe_sale`) → ONE private "❓ … may
   be a sale I didn't recognise"; ignored emails re-read every 15 min for 7 days (`core.reclassify`) → "💰 Found late …".
+  **WO74 (live 2026-11-17 → 12-10: Depop's new sale email went unparsed, four sales found 2–30 h late; Poshmark's five
+  "Final notice" emails were filed as OTHER):** Depop's "You've made a sale on Depop! Here's your USPS shipping label for
+  @x" names the item under "Sale details" (`TITLES`); kind **FINAL_NOTICE** — Poshmark's 'Final notice for your Poshmark
+  sale,"<title>"', Depop's "Last chance to ship before your sale is canceled!" (it was a CANCELLED: a sale it matched
+  would have been cancelled and relisted) → at once the group's "🚨 Poshmark's FINAL NOTICE: <title> — ship it today, or
+  Poshmark cancels it and restricts the account." and the private line with the sale it is about (`core._final_notice`;
+  read late → private only); kind **ACCOUNT** (`emails.ACCOUNT`, before the guards: restricted, reinstat…, suspended,
+  deactivated, violation, a listing removed) → ONE private "📧 Poshmark account email: “<subject>” (<when>) — its text
+  is kept 90 days." (`core._account_email`). Both kinds keep their text 90 days (`timers.KEEP_TEXT_KINDS`; others 30).
 - **A sale**: "💰 Sold on <Site>: <title> — $X. Ship by Thu Oct 9." Matched by listing URL / id / Depop SKU, else the site's
   posted listings by title (≥ 0.9), else by the title's words (≥ 60%, `match.WORDS_SHARE`) AND its price, exactly one
   item (`match.item_for_words_and_price`); else unmatched — never a question (WO53 §6): ONE quiet private "Sold on
   Poshmark: Ralph Lauren Home Leopard-Print 4 Dinner Plates… — not one of the agent's listings, nothing to take down."
   (`core.NOT_OURS`, whole words; `thrift sales match` and a reply with title words still work). Take-down
   tasks for every other posted site (`core.ensure_takedowns` on every path: a listing synced after the sale, the order
-  sweep, a task left to her reopened once); sold twice → "⚠️ Sold twice …". SHIPPED stops reminders, DELIVERED closes,
-  CANCELLED is said (and its item relisted — below). GET /tasks also answers `sold` (items whose queued rows become `skipped:
+  sweep, a task left to her reopened once); sold twice → "⚠️ Sold twice …" (WO74 §8 1d: with Poshmark in it, "Ship the
+  Poshmark order and cancel the <other> one in its app — a cancelled Poshmark order can restrict her account.", whichever
+  sold first). **WO74 §8 1c — the Mac can't, she can:** a live sale with a take-down on Poshmark / Depop / Vinted while
+  the Mac can't act (`core.takedown_reach`: its heartbeat older than 20 min, its `lid` "closed", or the quiet hours —
+  there only the sites its quiet-hours job's own heartbeat, source `mac-quiet` {takedown_sites, lid}, names while
+  fresh; with `allow_takedowns`, all when it was up as they began) → at once ONE group line, Poshmark first, each
+  listing's edit page (`core.edit_link`: poshmark.com/edit-listing/<id>, depop.com/products/edit/<slug>/,
+  vinted.com/items/<id>/edit): "⚠️ The Mac is closed or off — take <title> down by hand now:" then a line a site,
+  "Poshmark (Not for Sale): …", "Vinted (Hide): …"; it stands for the 2-hour late line (`LATE_SAID`); eBay never in it
+  (Azure ends it). SHIPPED stops reminders, DELIVERED closes, CANCELLED is said (and its item relisted — below). GET /tasks also answers `sold` (items whose queued rows become `skipped:
   sold`) and `sold_on` (`core.sold_sites` → `sales.mark_sold_here`, the site's own row `sold`).
-- **Ship-by** (`api/thrift_api/deadlines.py`): the email's date wins; else Poshmark +7 days, Vinted +5 business days (US
+- **Ship-by** (`api/thrift_api/deadlines.py`): the email's date wins; else Poshmark +2 days (WO74 §8 2a, the owner
+  2026-12-11: Poshmark's own "ship within 2 days", her Sep 22 commitment; 7 before), Vinted +5 business days (US
   federal holidays skipped), Depop +5 days. Reminders after 09:00: the day before, the morning it is due; none for a
   sale its site shows shipped / delivered / completed / cancelled. Overdue → "📦 Overdue: <title> (<Site>) — ship today"
   in the group once (kind `overdue_site`) only when the site, read after the day ended, still shows it to ship; else the
-  old private line. Her `shipped <title words>` marks it.
+  old private line. Her `shipped <title words>` marks it. **WO74 §8 2c / 7a:** a Poshmark order past its ship-by (hers
+  too; one sold twice too — it is the one to ship) is ONE group message every morning from 09:00 until it ships
+  (`timers.poshmark_unshipped`, settings `poshmark_unshipped_said`): "🚨 Not shipped yet on Poshmark — please ship today.
+  Poshmark restricts the account for an unshipped or cancelled order:" and a line an order, "• <title> — sold Mon Nov
+  23, due Wed Nov 25 (5 days late)"; not one handed over (`awaiting_scan`), on its way, cancelled or done; Poshmark's "overdue" reminders give
+  way to it. **The cancellation meter (WO74 §8 3, `cancelmeter.py`):** Poshmark orders sold in the last 90 days (sales,
+  hers included, and swept orders no sale holds) and cancellations by the day they were cancelled (`sales.cancelled_at`,
+  else the sweep's first sight, else the sale's read — an unknown day only keeps one longer); "🔴 Poshmark cancellations,
+  last 90 days: 5 of 31 orders (16.1%) — over 3% until ~Sun Mar 7" (red from 2%, `until` the moment it is back to 3%
+  with no new order) — the 9 PM line's last line and on every Poshmark cancellation's "↩️" line. **WO74 §9:** while
+  the Poshmark restriction is open (settings `poshmark_restriction` {since, until}; default since Mon Dec 7 7:31 PM; 45
+  days at most), in the 19:00 hour ONE private list of the items sold elsewhere since whose Poshmark listing it only hid
+  (a take-down "gone already", one not done, a row still posted, a row recorded gone since) — "none" too
+  (`poshhidden.py`; `private/scripts/wo74_sold_elsewhere.py --send` by hand).
 - **The 9 PM shipping list** (WO60, the owner 2026-11-11; WO62's layout: "with links to each item so she can click";
   WO63: "lets send this list at 9pm actually"; `api/thrift_api/shiplist.py`, the hourly timer's LAST job
   `timers.night_list`, below the 9 PM line): once a local day in the hour of `settings` `shipping.night_list.at`
