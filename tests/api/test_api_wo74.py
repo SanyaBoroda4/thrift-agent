@@ -422,3 +422,9 @@ def test_the_list_stops_when_the_restriction_is_closed(db, live, sent):
     core.put_setting(db, poshhidden.EPISODE, json.dumps({"since": SINCE.isoformat(), "until": None}))
     assert poshhidden.evening(db, SINCE + timedelta(days=poshhidden.MAX_DAYS + 1), "live")["sent"] is False
     assert sent == []
+
+
+def test_health_says_whether_the_list_went_today(db, live, sent, episode):
+    assert core.health(db, EVENING)["poshmark_hidden"] == {"open": True, "said_on": None, "since": SINCE.isoformat()}
+    poshhidden.evening(db, EVENING, "live")
+    assert core.health(db, EVENING)["poshmark_hidden"]["said_on"] == "2026-10-09"

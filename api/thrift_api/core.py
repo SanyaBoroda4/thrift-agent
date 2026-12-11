@@ -1724,7 +1724,15 @@ def health(db: Database, now: datetime | None = None, mode: str | None = None) -
             "failed_emails": count("SELECT COUNT(*) AS n FROM email_events WHERE status = 'failed'"),
             "go_live_at": setting(db, "go_live_at"), "now": iso(now),
             "quiet": quiet.describe(now, quiet.read(db)),       # WO54 §3: the quiet hours as thrift-api knows them
-            "unpaid": _unpaid_status(db, now)}                  # WO68: our eBay orders not paid yet
+            "unpaid": _unpaid_status(db, now),                  # WO68: our eBay orders not paid yet
+            "poshmark_hidden": _hidden_status(db, now)}         # WO74 §9: the evening list (its last day)
+
+
+def _hidden_status(db: Database, now: datetime) -> dict:
+    from . import poshhidden
+    episode = poshhidden.episode(db)
+    return {"open": poshhidden.open_now(episode, now), "said_on": setting(db, poshhidden.SAID),
+            "since": iso(episode["since"]) if episode else None}
 
 
 def _unpaid_status(db: Database, now: datetime) -> dict:
