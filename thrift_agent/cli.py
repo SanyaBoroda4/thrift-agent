@@ -2067,6 +2067,41 @@ def cards(backfill: bool = typer.Option(False, "--backfill", help="send the ✅ 
     print(f"{len(done)} card{'s' if len(done) != 1 else ''} {verb}" if done else "no item live on a site lacks its card")
 
 
+@app.command("posh-restore")
+def posh_restore_cmd(apply: bool = typer.Option(False, "--apply", help="write: the listings for sale again back to "
+                                                "posted (without it nothing changes)"),
+                     say: bool = typer.Option(False, "--say", help="send the one private line"),
+                     since: str = typer.Option(None, "--since", help="rows delisted from this instant (ISO); default: "
+                                               "the restriction's start, Mon Dec 7 2026 7:31 PM New York"),
+                     limit: int = typer.Option(None, "--limit", help="read at most this many listings"),
+                     pace: float = typer.Option(None, "--pace", help="seconds between two listing reads")) -> None:
+    """WO74 §9 — ONLY after Poshmark lifted the restriction (the owner's word): the Poshmark rows the restriction made
+    the agent record `delisted` (hidden, not gone) read again on Poshmark's public pages, one at a time — her closet
+    first: still restricted → nothing more is read. For sale and not sold → `posted` again; for sale but its item
+    sold elsewhere → listed to come off Poshmark FIRST (never restored); 404 → really gone. Nothing on Poshmark is
+    clicked."""
+    from thrift_agent import poshrestore, quiet
+    s, db = settings(), _db()
+    if (apply or say) and quiet.closing(None, db):
+        raise typer.BadParameter(f"the quiet hours ({quiet.cfg().label()}): nothing is written or sent until they end")
+    user = s.get("marketplaces.poshmark.username")
+    if not user:
+        raise typer.BadParameter("marketplaces.poshmark.username isn't set")
+    p = poshrestore.plan(db, user, since=since or poshrestore.RESTRICTED_AT, limit=limit,
+                         pace=poshrestore.PACE if pace is None else pace)
+    print(f"her closet: {p.account} — {p.why}")
+    for head, rows in (("for sale again → posted", p.restore), ("TAKE OFF POSHMARK FIRST (sold elsewhere)",
+                                                                p.first_down),
+                       ("really gone (404)", p.gone), ("left as they are", p.left), ("unread", p.unknown)):
+        print(f"\n{head}: {len(rows)}")
+        for row in rows:
+            print(escape("  " + "  ".join(str(x) for x in row if x)))
+    if apply:
+        print(f"\nrestored: {poshrestore.apply(db, p)}")
+    if say:
+        notify.say(poshrestore.line(p))
+
+
 @app.command("everysite")
 def everysite_cmd(ask: bool = typer.Option(False, "--ask", help="have the running poster read the Depop, Vinted and "
                                            "eBay shops again (within 5 minutes; read only) — then run this again"),

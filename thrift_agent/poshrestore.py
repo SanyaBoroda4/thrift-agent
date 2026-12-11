@@ -1,0 +1,150 @@
+r"""WO74 §9 — the day Poshmark lifts a restriction: what the restriction made the agent record wrongly is put right.
+
+While her account was restricted (Poshmark's "Account restricted for 3 days", Mon 2026-12-07 7:31 PM New York) every
+Poshmark listing answered 404 and her closet listed none. The photo check recorded them `delisted` "gone from
+Poshmark (its own data: its listing page answers 404) — not relisted" (112 rows by Thu Dec 10). A take-down for a
+sale elsewhere found its listing "gone already" (the Free People cami, sold on Depop Wed Dec 9). They were hidden, not
+gone: on the day she is reinstated they are for sale again — the sold one too.
+
+`thrift posh-restore` runs ONLY after the reinstatement (the owner's word; never before — every automated visit
+during a restriction is a risk). First ONE read of her closet's public page: still `restricted`, no answer, or no
+listing on it → nothing more is read and nothing changes. Then each row delisted since the restriction began, its
+public listing one at a time, `PACE` seconds apart:
+- for sale, and its item sold anywhere (a row of it `sold`, or a take-down of it handed to this Mac) → NOT restored:
+  it is listed to come off Poshmark FIRST — by her in the app, or `thrift delist --item <item> --marketplace poshmark`
+  on the owner's word (§9: "the listings on that list come down first, checked one by one");
+- for sale, not sold → `posted` again (the error cleared; its address, id and posted_at kept), event `posh_restored`;
+- 404 still → really gone (left `delisted`); Not for Sale → left (her signal); sold out → left, said; unreadable →
+  left, said ("unknown") — run the command again.
+`--apply` writes (without it nothing changes); `--say` sends ONE private line. Read only on Poshmark: GETs of public
+pages, nothing clicked, typed or saved."""
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from thrift_agent import postcheck
+from thrift_agent.db import DB
+
+RESTRICTED_AT = "2026-12-08T00:31:20+00:00"     # Poshmark's email "Account restricted for 3 days" (Mon Dec 7, 7:31 PM NY)
+PACE = 4.0                                       # seconds between two listing reads: one at a time, no burst
+ID = re.compile(r"([0-9a-f]{24})(?:[/?#]|$)")
+
+Get = Callable[[str], tuple]
+
+
+@dataclass
+class Plan:
+    account: str = "unread"                      # "ok" | "restricted" | "unread" | "empty"
+    why: str = ""
+    restore: list = field(default_factory=list)  # (item, url)
+    first_down: list = field(default_factory=list)   # (item, url, how it sold)
+    gone: list = field(default_factory=list)
+    left: list = field(default_factory=list)     # (item, url, why)
+    unknown: list = field(default_factory=list)  # (item, url, why)
+
+    def counts(self) -> dict:
+        return {"restore": len(self.restore), "first_down": len(self.first_down), "gone": len(self.gone),
+                "left": len(self.left), "unknown": len(self.unknown)}
+
+
+def candidates(db: DB, since: str = RESTRICTED_AT) -> list[dict]:
+    """Every Poshmark row recorded `delisted` at or after the restriction began: the photo check's "gone … 404" rows
+    and the take-downs that found their listing "gone already" — hidden by the restriction, not gone."""
+    return [dict(r) for r in db.conn.execute(
+        "SELECT item_id, url, listing_id, error, updated_at FROM listings WHERE marketplace='poshmark' "
+        "AND status='delisted' AND updated_at >= ? ORDER BY updated_at, item_id", (since,))]
+
+
+def listing_id(row: dict) -> str | None:
+    if row.get("listing_id") and re.fullmatch(r"[0-9a-f]{24}", row["listing_id"]):
+        return row["listing_id"]
+    m = ID.search(row.get("url") or "")
+    return m.group(1) if m else None
+
+
+def sold_how(db: DB, iid: str) -> str | None:
+    """How the item is known sold: a row of it `sold` on some site, or a take-down handed to this Mac (a sale)."""
+    r = db.conn.execute("SELECT marketplace FROM listings WHERE item_id=? AND status='sold' ORDER BY updated_at "
+                        "LIMIT 1", (iid,)).fetchone()
+    if r:
+        return f"sold on {r[0].capitalize()}"
+    t = db.conn.execute("SELECT marketplace FROM takedowns WHERE item_id=? LIMIT 1", (iid,)).fetchone()
+    return f"a sale's take-down (from {t[0].capitalize()})" if t else None
+
+
+def account(user: str, get: Get | None = None) -> tuple[str, str]:
+    """ONE read of her closet's public page: ("ok" | "restricted" | "unread" | "empty", why)."""
+    status, text, _ = (get or postcheck._get)(f"{postcheck.POSH}/closet/{user}?sort_by=added_desc")
+    if status != 200:
+        return "unread", "no answer" if status is None else f"HTTP {status}"
+    st = postcheck._state(text).get("$_closet") or {}
+    user_status = (((st.get("closetUserInfo") or {}).get("data") or {}).get("status") or "").lower()
+    if user_status == "restricted":
+        return "restricted", "Poshmark's own data: the account's status is 'restricted'"
+    data = (st.get("listingsPostData") or {}).get("data")
+    if not isinstance(data, list) or not data:
+        return "empty", "her closet lists no listing"
+    return "ok", f"status '{user_status or 'not given'}', {len(data)} listings on its first page"
+
+
+def plan(db: DB, user: str, get: Get | None = None, since: str = RESTRICTED_AT, pace: float = PACE,
+         limit: int | None = None, sleep: Callable[[float], None] = time.sleep) -> Plan:
+    out = Plan()
+    out.account, out.why = account(user, get)
+    if out.account != "ok":
+        return out                               # nothing more is read while the account isn't back
+    rows = candidates(db, since)[:limit] if limit else candidates(db, since)
+    for n, row in enumerate(rows):
+        iid, url = row["item_id"], row.get("url")
+        lid = listing_id(row)
+        if lid is None:
+            out.unknown.append((iid, url, "no Poshmark listing id on the row"))
+            continue
+        if n:
+            sleep(pace)
+        seen = postcheck.posh_listing(lid, get=get)
+        if not seen.get("read"):
+            out.unknown.append((iid, url, seen.get("why") or "unreadable"))
+        elif seen.get("gone"):
+            out.gone.append((iid, url))
+        else:
+            inv = (seen.get("inventory") or "").lower()
+            if inv == "available":
+                how = sold_how(db, iid)
+                if how:
+                    out.first_down.append((iid, seen.get("url") or url, how))
+                else:
+                    out.restore.append((iid, seen.get("url") or url))
+            elif "sold" in inv:
+                out.left.append((iid, url, "Poshmark shows it sold"))
+            else:
+                out.left.append((iid, url, f"Poshmark shows it '{inv or 'not for sale'}'"))
+    return out
+
+
+def apply(db: DB, p: Plan) -> int:
+    """The restorable rows back to `posted` (their error cleared; address, id and posted_at kept)."""
+    if p.account != "ok":
+        return 0
+    for iid, url in p.restore:
+        before = db.listing(iid, "poshmark")
+        db.upsert_listing(iid, "poshmark", status="posted", error=None, **({"url": url} if url else {}))
+        db.log(iid, "posh_restored", {"was": before["error"] if before is not None else None, "url": url})
+    db.log(None, "posh_restore", {"counts": p.counts(), "account": p.why})
+    return len(p.restore)
+
+
+def line(p: Plan) -> str:
+    """ONE private line."""
+    if p.account != "ok":
+        return f"Poshmark restore: nothing done — {p.why}."
+    c = p.counts()
+    head = (f"Poshmark restore: {c['restore']} listings for sale again recorded live · {c['gone']} really gone · "
+            f"{c['left']} left as they are · {c['unknown']} unread (run it again)")
+    if p.first_down:
+        items = "; ".join(f"{iid} {url} ({how})" for iid, url, how in p.first_down)
+        head += f" · TAKE OFF POSHMARK FIRST — sold elsewhere, for sale again there: {items}"
+    return head + "."
