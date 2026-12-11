@@ -954,6 +954,53 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
 - Seen in `thrift status` / `doctor` ("Quiet hours 8:30 AM – 2:00 PM: next stop …"), `services.sh status`. Tests:
   the quiet hours and the silent nights are off unless `@pytest.mark.quiet_on`; `no_real_quiet_tick`.
 
+## Poshmark's pace and its restrictions (WO74, the owner's decisions 2026-12-11; `thrift_agent/poshpace.py`, `poshread.py`)
+Poshmark restricted her account on Mon 2026-12-07 for an unshipped order (report 87). The agent's own activity was not
+shown to be the reason, but it was machine-like; a third restriction may be permanent. In force since:
+- **Never a plain HTTP read of Poshmark** (the owner: "stop the plain reads that needed the TLS change, and never work
+  around a site's block again"). `crosslist._tls` (P-256 forced past CloudFront's "Request blocked") is gone. Every
+  Poshmark page (`postcheck._get`, `crosslist.poshmark_page / _listing / _cover / _live`, `relistsites.posh_details`)
+  is read by `poshread.get(url, purpose)`: a tab of the poster's own Chrome (its defaults, nothing hidden), handed from
+  a worker thread (`asyncio.to_thread`, as every caller does) to the Poshmark worker's loop (`poshread.install` in
+  `_poshmark_worker`), one page at a time, a random 10–40 s apart, counted a day (kv `posh_reads`). No browser (a CLI
+  process, the quiet hours), a host not poshmark.com, the loop's own thread, or the account restricted (but the
+  purposes "look" / "restore") → (None, "", url): unread, never absent. A CLI process reads through its own browser
+  with `poshread.session(ctx, db)` (posh-restore, via `gui_once.sh`).
+- **The budget** (`poshpace.may_change` / `changed`; take-downs never budgeted or delayed): a change — a new listing,
+  an edit, a price cut, a relist's Availability, the weekly brand look's form — only 9 AM – 9 PM New York, a random
+  2–6 minutes after the last; edits (price, text, brand, photos, category, size, cover, availability) at most 10 a New
+  York day; the closet (reconcile) at most every 2 h in the daytime (≤ 6 a day); the photo check reads on Poshmark only
+  the listings WE changed since their last read (posted, an edit or a price cut done), once a day, daytime
+  (`photocheck.changed_since_read`); the Poshmark form check weekly, daytime, never at every start
+  (`poshpace.formcheck_due`); a Poshmark brand-field edit ONE try, then the field is hers (`edits._failed`: "It's hers
+  to set in the Poshmark app"). Settings `poshmark.pace.enabled`; off in the tests unless `@pytest.mark.posh_pace`.
+- **No delete-and-relist on Poshmark** (`relistcycle.stays`, settings `relist_cycle.poshmark: false`): its listing
+  stays; Depop, Vinted, eBay go on; its day-14 cut stays (paced).
+- **A restriction is one event** (`poshpace.note_restricted`, kv `posh_restricted`): the closet's own account status
+  "restricted", or no listing on it while we hold ≥ 5 live (`poshpace.judge`, from `reconcile.run`), the form's
+  "account is restricted" banner (`check_account` → `crosslist.block`, never a human step), or a take-down finding its
+  listing "gone already" while her closet reads restricted (`sales._posh_restricted`: the take-down waits, nothing
+  recorded) → Poshmark paused at once (health kind "account", page "restricted": no `due`, never self-tested, no 🚨,
+  no group line; take-downs don't run), ONE private "⛔ Poshmark restricted the account (seen …: how) — her email has
+  the reason …". While it lasts: nothing on Poshmark — no request, take-down, listing, edit, check, sweep or read — and
+  no row recorded gone (`photocheck._gone`); ONE closet look a day in the daytime, or asked (`thrift posh-look`), with
+  purpose "look" (`reconcile.look` → `poshpace.note_look`): its closet back → ONE "✅ Poshmark shows her closet again …
+  Nothing resumes by itself" line. Then, in the owner's order: the listings sold elsewhere off Poshmark (thrift-api's
+  7 PM list names them), `bash deploy/gui_once.sh posh-restore` then `--apply` (its closet read to its end through the
+  profile, `imports.read_closet`; `poshpace.note_restored`), then `thrift resume poshmark` — refused before both unless
+  `--force` (`poshpace.resume_refused`; the record ends there). **The Dec 7 restriction** is recorded once at the
+  Poshmark worker's first start with this code from its trace (≥ 20 rows "gone from Poshmark" since Dec 7 7:31 PM:
+  `poshpace.seed`).
+- **A sale's Poshmark take-down first** (`parallel.posh_takedown_first`): while one waits and Poshmark can take it down
+  now, Depop and Vinted start nothing new (their own take-downs still go).
+- **Poshmark's take-downs in the quiet hours, until March** (settings `quiet.takedown_sites: [poshmark]`,
+  `quiet.takedown_sites_until: "2027-03-08"`; `quiet.takedown_sites`): the tick's decision `stop-posh` (deploy/quiet.sh
+  `do_stop_posh`) stops the worker, the Thrift Chrome and the one-off job and keeps — or starts — the poster;
+  `quiet_hold(s, db, "takedown" | "any", site="poshmark")` lets only Poshmark's worker and its take-downs run; every
+  2 minutes the housekeeping beats `mac-quiet` {takedown_sites, lid} to thrift-api (`sales.quiet_beat`), whose at-once
+  by-hand line (WO74 §8 1c) then leaves Poshmark out. Off in the tests unless `@pytest.mark.posh_quiet`.
+- `thrift doctor` / status: `poshpace.summary`.
+
 ## Posting
 ### The poster loop
 - `thrift poster` publishes only with `poster.dry_run: false` AND `poster.autopublish_confirmed: true` AND
@@ -977,8 +1024,9 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
 - **The housekeeping** (every few minutes in the poster): announcements, `crosslist.retry_failed` (an item failure tried
   again 30 min later), the photo check, the sale net, the price-drop plan, `pricedrop.announce`, the reconciler, the
   worker check, the memory watch, `jobs` health, alarms, `sales.repair_gone` at start.
-- **The reconciler** (WO53 §7, `thrift_agent/reconcile.py`, every 30 min — `EVERY_S` — so also before the 9 PM line;
-  only with the real Poshmark poster): Poshmark's closet newest first (`postcheck.posh_closet`, plain HTTP) against our
+- **The reconciler** (WO53 §7, `thrift_agent/reconcile.py`; WO74: at most every 2 h, 9 AM – 9 PM, through the
+  poster's Chrome — and the restriction's first sign, above; only with the real Poshmark poster): Poshmark's closet
+  newest first (`postcheck.posh_closet`) against our
   records. A live listing of ours that isn't recorded — made after OUR click (a row posting / verifying / unconfirmed;
   a merely queued row never adopts one), our title key, our price, our cover (phash) — is recorded
   (`runner.confirm_found`: posted, the ✅ card, the other sites queued) with ONE private "🔗 Poshmark: <title> was live
@@ -1587,7 +1635,8 @@ backfill waits for its plan (`--not-before`).**
 - **The photo check** (`photocheck.py`, housekeeping every 5 min, 6 listings a run): a live listing 10 min after it posts,
   then by bulk reads every 6 h (`photocheck.bulk_reads`: Vinted's wardrobe JSON `vinted.js wardrobeAll`, 96 a page;
   Depop's products JSON with the page's token `depop.js shopAll`, the shop tiles as fallback; first record's keys logged
-  once, `photocheck_shape`), Poshmark's public JSON every 2 h (`POSHMARK_EVERY`); a listing's own page only when the bulk
+  once, `photocheck_shape`), Poshmark's public JSON (WO74: only a listing we changed, once a day, daytime, through the
+  poster's Chrome — "Poshmark's pace" above); a listing's own page only when the bulk
   data has no count or fewer than sent (≤ once a day per listing, 6 a run). `listings.photos_live` / `price_live`. Fewer
   photos → ONE "photos" edit with the missing ones (kv `photocheck_asked`); a different price → `price_differs`.
 

@@ -33,7 +33,10 @@ include = ["thrift_agent*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["quiet_on: the owner's quiet hours (WO54) stay on in this test (off in every other)"]
+markers = ["quiet_on: the owner's quiet hours (WO54) stay on in this test (off in every other)",
+           "posh_pace: Poshmark's pace (WO74 §8 4) stays on in this test (off in every other)",
+           "posh_quiet: Poshmark's take-downs in the quiet hours (WO74 §8 1b) stay on in this test",
+           "posh_relists: Poshmark's 30-day delete-and-relist (off since WO74 §8 5) is on in this test"]
 
 [tool.ruff]
 line-length = 130

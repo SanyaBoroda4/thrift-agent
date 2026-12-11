@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from thrift_agent import (alerts, catalogs, crosslist, daily, formcheck, health, humansteps, memory, notify, orders,
-                          photocheck, power, pricedrop, sales, salestatus)
+                          photocheck, poshpace, poshread, power, pricedrop, sales, salestatus)
 from thrift_agent.config import Settings
 from thrift_agent.db import DB, loads
 from thrift_agent.post import runner
@@ -65,23 +65,28 @@ def delist_ready(site: str, poster) -> str | None:
     return f"{crosslist.LABEL[site]}'s {what} isn't recorded yet ({', '.join(missing)})" if missing else None
 
 
-def quiet_hold(s: Settings, db: DB, what: str = "new") -> bool:
+def quiet_hold(s: Settings, db: DB, what: str = "new", site: str | None = None) -> bool:
     """WO54 §3, the owner's quiet hours (8:30 AM – 2:00 PM, thrift_agent/quiet.py): True when `what` must not start now.
     "new" — a listing, a form check, a test run, a verifying look, an edit, a price drop, an order sweep, the photo
     check, the reconciler, a request: from 8:20 (work in hand finishes). "takedown": the same, unless the owner's
-    quiet.allow_takedowns. "any" — the housekeeping, Poshmark's browser itself: 8:30 – 2:00 PM. Inside the quiet hours
-    the poster asks for its own stop (the calendar job didn't come), unless it stays for take-downs. Never raises."""
+    quiet.allow_takedowns — WO74 §8 1b: or `site` is one of quiet.takedown_sites (Poshmark, until March). "any" — the
+    housekeeping, Poshmark's browser itself: 8:30 – 2:00 PM (Poshmark's browser stays for its take-downs then). Inside
+    the quiet hours the poster asks for its own stop (the calendar job didn't come), unless it stays for take-downs.
+    Never raises."""
     try:
         from thrift_agent import quiet, quietctl
         if not quiet.closing(None, db):
             return False
         allow = quiet.cfg().allow_takedowns
+        sites = quiet.takedown_sites()
         inside = quiet.is_quiet(None, db)
-        if inside and not allow and not quiet.signin(None, db):    # WO69: "signin now" keeps the poster for them
+        if inside and not allow and not sites and not quiet.signin(None, db):    # WO69: "signin now" keeps the poster
             quietctl.ask_stop(s, db, "poster")
         if what == "takedown":
-            return not allow
-        return (inside and not allow) if what == "any" else True
+            return not (allow or (site is not None and site in sites))
+        if what == "any":
+            return inside and not allow and not (site is not None and site in sites)
+        return True
     except Exception as e:  # noqa: BLE001 — the quiet hours never stop the poster
         db.log(None, "error", f"quiet hours: {type(e).__name__}: {e}")
         return False
@@ -104,7 +109,17 @@ def may_take_down(s: Settings, db: DB, site: str) -> bool:
     the same wall). WO40: a site stopped for posting failures (three in a row) still takes down what sold. WO54 §3:
     nor in the owner's quiet hours (from 8:20), unless she allows them (quiet.allow_takedowns)."""
     return (not s.flag_set("PAUSE") and power.lid_closed() is not True and not crosslist.account_blocked(db, site)
-            and not quiet_hold(s, db, "takedown"))
+            and not quiet_hold(s, db, "takedown", site))
+
+
+def posh_takedown_first(s: Settings, db: DB) -> bool:
+    """WO74 §8 1a (the owner, 2026-12-11): a sale's Poshmark take-down goes before every other job on the Mac — while
+    one waits and Poshmark can take it down now, Depop and Vinted start nothing new (their own take-downs still go).
+    Her Poshmark account is the one at risk: a double sale there means a cancelled Poshmark order."""
+    try:
+        return bool(sales.pending(db, "poshmark")) and may_take_down(s, db, "poshmark")
+    except Exception:  # noqa: BLE001 — never a stalled site
+        return False
 
 
 async def takedowns(site: str, poster, db: DB, ctx, sites: list[str] | None = None, shots: Path | None = None) -> bool:
@@ -567,9 +582,18 @@ async def _poshmark_worker(s, poster, dry, stage, halt, state, opener, takedowns
     awake = power.Awake()
     failures = {"n": 0}
     reconciled = False
+    # WO74 §8 4: Poshmark is read only through this browser (poshread), from any thread, on this worker's own loop
+    poshread.install(asyncio.get_running_loop(), browser, db)
+    if getattr(poster, "public_get", None) is None:
+        poster.public_get = poshread.getter("read")
+    try:
+        poshpace.seed(db)                              # WO74: the Dec 7 restriction, recorded once (its trace)
+    except Exception as e:  # noqa: BLE001
+        db.log(None, "error", f"poshpace.seed: {type(e).__name__}: {e}")
     try:
         while not halt.is_set():
-            if quiet_hold(s, db, "any"):                   # WO54 §3: 8:30 – 2:00 PM no browser at all (its stop asked)
+            # WO54 §3: 8:30 – 2:00 PM no browser at all (its stop asked) — WO74 §8 1b: unless Poshmark's take-downs run
+            if quiet_hold(s, db, "any", site="poshmark"):
                 if signin_only(s, db) and (humansteps.pending(db, "poshmark") or browser.step_page is not None):
                     # WO69: the owner's "signin now" — Poshmark's sign-in window only, nothing else in this browser
                     if await browser.ensure():
@@ -609,7 +633,7 @@ async def _poshmark_worker(s, poster, dry, stage, halt, state, opener, takedowns
             started = time.monotonic()
             if not worked:
                 awake.hold(False)
-            if not halt.is_set() and browser.alive:
+            if not halt.is_set() and browser.alive and not poshpace.restricted(db):   # WO74 §8 6: no read then
                 # WO38: the sold orders read between listings — on an idle turn or inside this pause, never longer
                 waiting = functools.partial(_posh_waiting, s, db, dry)
                 await _sweep(s, db, "poshmark",
@@ -618,6 +642,7 @@ async def _poshmark_worker(s, poster, dry, stage, halt, state, opener, takedowns
                              sale_read=lambda sale: orders.read_poshmark_sale(browser.ctx, sale))   # WO72
                 await _rest(halt, gap - (time.monotonic() - started))
     finally:
+        poshread.uninstall()
         awake.hold(False)
         state.idle("poshmark")
         browser.alive = False         # WO54 §1.8: the poster's own stop is no lost browser (no browser_lost event)
@@ -819,12 +844,27 @@ async def _poshmark_turn(s, db, ps, ctx, dry, stage, state, awake, failures, mar
     tried to). WO56: first a human step's page for the owner's "show" (`_poshmark_step`)."""
     if browser is not None and (browser.step_page is not None or humansteps.pending(db, "poshmark")):
         await _poshmark_step(s, db, ps, browser)
+    if poshpace.restricted(db):
+        # WO74 §8 6: a restriction is one event — nothing on Poshmark while it lasts (no request, take-down, listing,
+        # edit, check or read) but ONE look at the closet a day (or asked: `thrift posh-look`) to see it lifted
+        if not quiet_hold(s, db) and poshpace.look_due(db):
+            from thrift_agent import reconcile
+            state.set("poshmark", "restriction look")
+            try:
+                await reconcile.look(s, db, ps)
+            finally:
+                state.set("poshmark", None)
+            return True
+        state.idle("poshmark")
+        return False
     if not quiet_hold(s, db):                          # WO54 §3: no request starts in the quiet hours (from 8:20)
         await runner.serve_requests(s, db, ps, ctx)
     if takedowns is not None and may_take_down(s, db, "poshmark") and await takedowns("poshmark", ps["poshmark"], db, ctx):
         return True
     if takedowns is not None and not dry and may_take_down(s, db, "poshmark") and not quiet_hold(s, db) \
+            and poshpace.may_change(db, "relist") is None \
             and await relist_turn(s, db, "poshmark", ps["poshmark"], ctx):     # 2026-11-11: a cancelled sale's item
+        poshpace.changed(db, "relist")                 # WO74 §8 4: a change — 9 AM–9 PM, 2–6 minutes apart
         return True
     # WO53 §2: a publish being verified, looked at by Poshmark's own public pages on its schedule — quietly, any hour,
     # also while Poshmark is paused (plain reads: nothing opened in the browser, nothing clicked)
@@ -858,14 +898,23 @@ async def _poshmark_turn(s, db, ps, ctx, dry, stage, state, awake, failures, mar
            if ok or tonight else None)
     if job is not None and (runner._paused(db) or quiet_hold(s, db)):   # WO54 §3: no listing starts from 8:20
         job = None
+    if job is not None and not dry and poshpace.may_change(db, "list") is not None:
+        job = None                    # WO74 §8 4: a new listing is a change — 9 AM–9 PM, 2–6 minutes after the last
     if job is not None and not memory.may_start(db, "poshmark")[0]:
         job = None                    # WO54 §4: at memory pressure no NEW listing (edits, take-downs go on)
     if job is None:
-        if (await listing_edit(s, db, "poshmark", ps["poshmark"], ctx, marketplaces, dry)     # edits: any hour
-                or await price_drop(s, db, "poshmark", ps["poshmark"], ctx, marketplaces, dry)  # drops: its own hours
-                or await cycle_turn(s, db, "poshmark", ps["poshmark"], ctx, dry)   # WO71: the 30-day relist
-                or await brand_recheck(s, db, ps["poshmark"], ctx, dry)):     # WO59: a lacking brand, weekly
-            return True
+        # WO74 §8 4: each is a change (an edit, a price cut, the weekly brand look's form) — 9 AM–9 PM, 2–6 minutes
+        # apart, edits at most 10 a day; WO74 §8 5: no 30-day delete-and-relist on Poshmark (relistcycle)
+        for kind, work in (("edit", lambda: listing_edit(s, db, "poshmark", ps["poshmark"], ctx, marketplaces, dry)),
+                           ("price", lambda: price_drop(s, db, "poshmark", ps["poshmark"], ctx, marketplaces, dry)),
+                           ("relist", lambda: cycle_turn(s, db, "poshmark", ps["poshmark"], ctx, dry)),
+                           ("look", lambda: brand_recheck(s, db, ps["poshmark"], ctx, dry))):
+            if not dry and poshpace.may_change(db, kind) is not None:
+                continue
+            if await work():
+                if not dry:
+                    poshpace.changed(db, kind)
+                return True
         state.idle("poshmark")
         return False
     iid, mp, render, mode = job
@@ -877,6 +926,8 @@ async def _poshmark_turn(s, db, ps, ctx, dry, stage, state, awake, failures, mar
     await settle_after_wake(db, "poshmark")
     if not db.claim_listing(iid, mp):
         return True
+    if not dry:
+        poshpace.changed(db, "list")                  # WO74 §8 4: the next change 2–6 minutes from now
     state.set("poshmark", iid)
     awake.hold(True)
     t0, m0, k0 = time.time(), time.monotonic(), power.last_wake()
@@ -1006,6 +1057,9 @@ async def _cross_turn(s, db, ps, mp, dry, state, awake, takedowns) -> bool:
     reachable = getattr(poster, "available", lambda: True)()
     if takedowns is not None and reachable and may_take_down(s, db, mp) and await takedowns(mp, poster, db, None):
         return True
+    if posh_takedown_first(s, db):
+        state.idle(mp)                                 # WO74 §8 1a: a sale's Poshmark take-down goes first
+        return False
     if (takedowns is not None and reachable and not dry and may_take_down(s, db, mp) and not quiet_hold(s, db)
             and await relist_turn(s, db, mp, poster, None)):               # 2026-11-11: a cancelled sale's item
         return True
@@ -1151,6 +1205,12 @@ async def _housekeeping(s, db, ps, cross, dry, stop, state, sites, until_idle) -
         db.log(None, "error", f"repair_gone: {type(e).__name__}: {e}")
     while not stop.is_set():
         if quiet_hold(s, db, "any"):                         # WO54 §3: 8:30 – 2:00 PM nothing at all (its stop asked)
+            try:                                             # WO74 §8 1b: Poshmark's take-downs run: thrift-api told
+                from thrift_agent import quiet
+                if (sites := quiet.takedown_sites()) and quiet.is_quiet(None, db):
+                    sales.quiet_beat(db, sites, power.lid_closed())      # this thread's connection: no to_thread
+            except Exception as e:  # noqa: BLE001
+                db.log(None, "error", f"quiet beat: {type(e).__name__}: {e}")
             if signin_only(s, db):                           # WO69: "signin now" — its own end, nothing else
                 try:
                     signin_tick(s, db)

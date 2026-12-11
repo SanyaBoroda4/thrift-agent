@@ -291,6 +291,15 @@ def excluded(db: DB, it, rows=None) -> str | None:
     return None
 
 
+def poshmark_relists(s: Settings | None = None) -> bool:
+    """WO74 §8 5: the 30-day delete-and-relist on Poshmark — off (settings `relist_cycle.poshmark`, false)."""
+    try:
+        from thrift_agent.config import settings
+        return bool((s or settings()).get("relist_cycle.poshmark", False))
+    except Exception:  # noqa: BLE001 — off when unsure
+        return False
+
+
 def stays(row, now: datetime) -> str | None:
     """Why this site's listing is left as it is in this cycle (None: it is deleted and posted again): she listed it
     there by hand — hers, never touched; or it went up less than a cycle ago — the ITEM is a month old, that listing
@@ -298,6 +307,10 @@ def stays(row, now: datetime) -> str | None:
     gone up on eBay that same morning). It goes with the item's next cycle; its price stays what it is."""
     if str(row["error"] or "").startswith(HAND):
         return "hers: listed by hand — never touched"
+    if row["marketplace"] == "poshmark" and not poshmark_relists():
+        # WO74 §8 5 (the owner, 2026-12-11): no delete-and-post-again on Poshmark — its 70 deletes and 70 reposts of
+        # Nov 27 – Dec 1 were the most automation-like thing the agent did there; its day-14 cut stays, paced
+        return "Poshmark: never deleted and posted again — its listing stays as it is"
     posted = _t(row["posted_at"])
     if posted is not None and now - posted < LISTING_AGE:
         days = (now - posted).days

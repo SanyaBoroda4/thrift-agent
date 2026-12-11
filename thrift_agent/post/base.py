@@ -5,6 +5,7 @@ and only publishes when what's on screen matches the approved Render exactly.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 import re
@@ -118,6 +119,11 @@ async def open_browser(profile_dir: Path, timezone_id: str) -> tuple[object, Bro
         viewport={"width": 1440, "height": 900}, locale="en-US", timezone_id=timezone_id,
         args=[f"--disk-cache-size={CACHE_CAP}"],        # WO53 §5: Chrome's cache at most 256 MB on the Mac's disk
     )
+    # WO74 §8 4: this process reads Poshmark through this browser (poshread) — a CLI one-off's read-backs (gui_once.sh:
+    # `delist --item`, `cover-fix` …); the poster's own Poshmark worker has installed its reader before (kept as is)
+    from thrift_agent import poshread
+    if not poshread.installed():
+        poshread.install(asyncio.get_running_loop(), poshread._Holder(ctx), None)
     return pw, ctx
 
 

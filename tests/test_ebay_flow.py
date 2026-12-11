@@ -598,7 +598,10 @@ def test_the_first_listing_that_costs_is_said_once_a_month(env):
         crosslist.queue(s, db, iid)
         go(s, db, {"ebay": poster}, iid)
     assert [x for x in said.ops if "costs" in x] == ["From now each new eBay listing costs $0.35 this month."]
-    assert duties.note_fee(s, db, 0.35, datetime(2026, 12, 2, tzinfo=timezone.utc)) is True       # a new month
+    # a new month — the one after today's (the listings above noted the fee in the real month: a fixed Dec 2, 2026 was a
+    # date bomb from December on)
+    nxt = (datetime.now(timezone.utc).replace(day=1, hour=12) + timedelta(days=32)).replace(day=2)
+    assert duties.note_fee(s, db, 0.35, nxt) is True
     assert duties.free_used(s, db) == 2 + 10                                          # ours + her ten by hand
 
 

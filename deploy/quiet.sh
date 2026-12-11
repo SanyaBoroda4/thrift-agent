@@ -10,6 +10,9 @@
 #          Chrome by their --user-data-dir, our venv's processes. Never her own Chrome or Safari. Then the peek: a
 #          "post now" from her in the private chat (getUpdates WITHOUT moving the bot's offset; nothing is ever sent
 #          from here) lifts the quiet hours for today and starts everything.
+#   stop-posh  WO74 §8 1b (the owner, 2026-12-11: "Poshmark take-downs in the quiet hours, Poshmark only, until
+#          March"): as stop, but the poster stays — or is started — for Poshmark's sale take-downs only (one edit page a
+#          sale; nothing else starts in it: its own quiet-hours gates); the Thrift Chrome and the worker stop.
 #   signin WO69: inside them with the owner's "signin now": the worker stays stopped, the poster runs for the human
 #          steps' sign-in windows only (it starts nothing else; its Thrift Chrome opens for them); the peek answers her
 #          words meanwhile. Once the steps clear the poster ends it ("quiet" again) and the next tick stops everything.
@@ -149,6 +152,30 @@ do_stop() {   # <decision>: stop | stop-takedowns
   return 0
 }
 
+do_stop_posh() {   # WO74 §8 1b: the quiet hours, but the poster stays (or starts) for Poshmark's take-downs only
+  local first=""
+  [ -f "$MARK" ] || first=yes
+  touch "$MARK"                          # from here on, the first tick outside the quiet hours starts the agent
+  if [ -n "$first" ]; then               # one last heartbeat before the worker goes (thrift-api mirrors the stop)
+    log "stop: $(ctl beat)"
+  fi
+  stop_one worker 150 "bin/thrift run"
+  stop_one chrome 30 "--user-data-dir=$HOME/thrift/chrome-cross"
+  if launchctl print "$DOMAIN/com.thriftagent.once" >/dev/null 2>&1; then     # a one-off GUI job (gui_once.sh)
+    launchctl bootout "$DOMAIN/com.thriftagent.once" >/dev/null 2>&1 || true
+    log "stop: the one-off job com.thriftagent.once unloaded"
+  fi
+  if ! loaded poster; then
+    if bash "$SERVICES" start poster >> "$LOG" 2>&1; then
+      log "posh: the poster is up for Poshmark's sale take-downs only (WO74 §8 1b)"
+    else
+      log "posh: the poster didn't start — tried again at the next tick"
+    fi
+  fi
+  [ -n "$first" ] && log "stop: quiet hours — the poster stays for Poshmark's take-downs only — $(ctl status)"
+  return 0
+}
+
 do_signin() {   # WO69: the owner's "signin now" — the poster alone, for the sign-in windows (it runs nothing else)
   touch "$MARK"                          # the quiet hours still stopped the agent: 2:00 PM starts it as always
   stop_one worker 150 "bin/thrift run"
@@ -193,8 +220,8 @@ tick() {
     decision="$(ctl decide)"
   fi
   case "$decision" in
-    stop|stop-takedowns)
-      do_stop "$decision"
+    stop|stop-takedowns|stop-posh)
+      if [ "$decision" = stop-posh ]; then do_stop_posh; else do_stop "$decision"; fi
       if ! loaded worker && ! pgrep -f "bin/thrift run" >/dev/null 2>&1; then
         found="$(ctl peek)"
         if [ "$found" = post-now ]; then

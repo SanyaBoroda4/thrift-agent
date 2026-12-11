@@ -357,8 +357,8 @@ def _phash_file(path: Path):
 def _fetch(url: str) -> bytes | None:
     import httpx
     try:
-        r = httpx.get(url, headers={"User-Agent": crosslist.UA}, timeout=30, follow_redirects=True,
-                      verify=crosslist._tls())
+        # WO74 §8 4: the platform's own TLS (the P-256 setting that got past CloudFront's block is gone)
+        r = httpx.get(url, headers={"User-Agent": crosslist.UA}, timeout=30, follow_redirects=True)
         return r.content if r.status_code == 200 and r.content else None
     except httpx.HTTPError:
         return None

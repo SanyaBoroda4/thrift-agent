@@ -311,6 +311,12 @@ def block(db: DB, mp: str, reason: str, page: str | None = None, shot=None) -> N
     tries again 15 minutes later. A block page ("turned the Mac away") passes by itself: the group's plain line, then
     the 20-minute 🚨, as before (nobody can type or click it away)."""
     from thrift_agent import health, humansteps
+    if mp == "poshmark" and (page == "restricted" or "account is restricted" in (reason or "").lower()):
+        # WO74 §8 6: the form's "account is restricted" banner — a restriction is one event (poshpace): Poshmark paused,
+        # ONE private line, nothing read or written there until it is lifted; never a human step
+        from thrift_agent import poshpace
+        poshpace.note_restricted(db, "the form's 'account is restricted' banner")
+        return
     account = not reason.startswith("failures:")
     if account and mp == "ebay":
         # WO57: eBay has no page to show and nothing to do on the Mac — its consent is gone (revoked, expired). The
@@ -1492,41 +1498,27 @@ def poshmark_live(url: str) -> bool | None:
     return poshmark_page(url)[0]
 
 
-_TLS = None
+# WO74 §8 4 (the owner, 2026-12-11): Poshmark's pages are read only through the poster's own Chrome (thrift_agent/
+# poshread.py) — never by plain HTTP. The TLS setting that got those plain reads past CloudFront's "Request blocked"
+# (P-256 forced, WO33) is gone: a site's block is never worked around.
 
-
-def _tls():
-    """The TLS settings for Poshmark's public pages: a classic key exchange (P-256). Its CloudFront refuses OpenSSL
-    3.5's default handshake — the post-quantum key share python.org's Python 3.14 on the Mac offers: every public page
-    answered 403 "Request blocked" there (WO33, live), while the same request with P-256 — what OpenSSL 3.0 on the PC
-    offers by default — is answered as it should be (404 for a deleted listing, 200 for a live one)."""
-    global _TLS
-    if _TLS is None:
-        import ssl
-
-        import certifi
-        ctx = ssl.create_default_context(cafile=certifi.where())
-        ctx.set_ecdh_curve("prime256v1")
-        _TLS = ctx
-    return _TLS
+def _posh_page(url: str, purpose: str = "read") -> tuple[int | None, str]:
+    """(status, text) of a Poshmark page through poshread — (None, "") when it can't be read here and now."""
+    from thrift_agent import poshread
+    status, text, _ = poshread.get(url, purpose)
+    return status, text
 
 
 def poshmark_page(url: str) -> tuple[bool | None, int | None]:
     """(still for sale — as poshmark_live —, its price today: listingDetails.price_amount, whole dollars, or None)."""
-    import httpx
-
     from thrift_agent.harvest import parse_state
-    try:
-        r = httpx.get(url, headers={"User-Agent": UA, "Accept": "text/html"}, timeout=20, follow_redirects=True,
-                      verify=_tls())
-    except httpx.HTTPError:
-        return None, None
-    if r.status_code in (404, 410):
+    status, text = _posh_page(url)
+    if status in (404, 410):
         return False, None
-    if r.status_code != 200:
+    if status != 200:
         return None, None
     try:
-        details = parse_state(r.text).get("$_listing_details", {}).get("listingDetails", {})
+        details = parse_state(text).get("$_listing_details", {}).get("listingDetails", {})
     except ValueError:
         return None, None
     status = ((details.get("inventory") or {}).get("status") or "").lower()
@@ -1541,20 +1533,14 @@ def poshmark_listing(url: str) -> dict | None:
     """WO43: what the public listing says it is — {"department", "category", "subcategory", "size", "for_sale"} from
     listingDetails (department.display, category_v2.display, category_features[0].display, size) — or None when the
     page can't be read."""
-    import httpx
-
     from thrift_agent.harvest import parse_state
-    try:
-        r = httpx.get(url, headers={"User-Agent": UA, "Accept": "text/html"}, timeout=20, follow_redirects=True,
-                      verify=_tls())
-    except httpx.HTTPError:
-        return None
-    if r.status_code in (404, 410):                   # WO49: the listing is gone (deleted) — not for sale
+    status, text = _posh_page(url)
+    if status in (404, 410):                          # WO49: the listing is gone (deleted) — not for sale
         return {"for_sale": False, "status": "gone", "sold": False, "photos": None, "price": None}
-    if r.status_code != 200:
+    if status != 200:
         return None
     try:
-        d = parse_state(r.text).get("$_listing_details", {}).get("listingDetails", {})
+        d = parse_state(text).get("$_listing_details", {}).get("listingDetails", {})
     except ValueError:
         return None
     if not d:
@@ -1587,15 +1573,11 @@ def _brand_of(d: dict) -> str | None:
 
 def poshmark_cover(url: str) -> str | None:
     """The Poshmark listing's cover as its public page shows it (listingDetails.picture_url), or None (WO37)."""
-    import httpx
-
     from thrift_agent.harvest import parse_state
+    status, text = _posh_page(url)
     try:
-        r = httpx.get(url, headers={"User-Agent": UA, "Accept": "text/html"}, timeout=20, follow_redirects=True,
-                      verify=_tls())
-        details = parse_state(r.text).get("$_listing_details", {}).get("listingDetails", {}) if r.status_code == 200 \
-            else {}
-    except (httpx.HTTPError, ValueError):
+        details = parse_state(text).get("$_listing_details", {}).get("listingDetails", {}) if status == 200 else {}
+    except ValueError:
         return None
     return details.get("picture_url") or None
 

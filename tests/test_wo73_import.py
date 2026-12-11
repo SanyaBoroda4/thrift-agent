@@ -479,6 +479,7 @@ def test_the_clock_starts_on_its_new_sites_never_her_old_poshmark_date(s, db, mo
     assert pricedrop.relist_due(db, db.item(iid), None, NOW) == NOW + timedelta(hours=2, days=30)
 
 
+@pytest.mark.posh_relists        # WO74 §8 5: Poshmark's relists are off by default now
 def test_the_day_30_relist_deletes_her_poshmark_listing_and_posts_it_fresh_at_her_price(s, db, monkeypatch):
     monkeypatch.setattr(crosslist, "enabled", lambda s_: ["depop", "vinted"])
     monkeypatch.setattr(rc, "_now", lambda: NOW + timedelta(days=31))

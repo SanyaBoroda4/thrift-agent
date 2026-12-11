@@ -245,7 +245,9 @@ def pause(db: DB, mp: str, reason: str, kind: str = SITE, *, error: str | None =
         return False
     said = list((was or {}).get("said") or [])
     data[mp] = {"kind": kind, "problem": sig, "reason": reason, "since": (was or {}).get("since") or _iso(t),
-                "due": None if kind == "owner" else _iso(t + timedelta(seconds=wait)), "wait": wait,
+                # WO74 §8 6: a restriction is never tested by itself (a test would read Poshmark): it ends by hand
+                "due": None if kind == "owner" or page == "restricted" else _iso(t + timedelta(seconds=wait)),
+                "wait": wait,
                 "said": said, "tests": 0, "owner": kind == "owner", "page": page}
     if say and kind != "owner" and sig not in said:
         text = pause_text(db, mp, plain(mp, error or reason, kind), t, data[mp]["due"])

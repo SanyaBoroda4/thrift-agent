@@ -36,6 +36,7 @@ from thrift_agent.config import Settings
 from thrift_agent.db import DB, loads
 
 CHECK_EVERY = 6 * 3600            # a live listing read again this often (the order sweep's rhythm)
+POSHMARK_CHANGED_EVERY = 24 * 3600   # WO74 §8 4: a Poshmark listing we changed, read at most once a day
 POSHMARK_EVERY = 2 * 3600         # Poshmark's public JSON (an HTTP GET a listing). WO49: every 2 hours — it is also the
 #                                   sale safety net that needs no email (live: the dress sold on Poshmark, its email
 #                                   unrecognised, and stayed on Depop and Vinted for a day)
@@ -66,10 +67,26 @@ def due(db: DB, now: float | None = None) -> bool:
     return now - float(db.kv_get(LAST_RUN) or 0) >= RUN_EVERY
 
 
+def changed_since_read(db: DB, row) -> bool:
+    """WO74 §8 4: something of ours changed this listing since it was last read — posted, an edit saved, a price cut —
+    (never read counts as changed)."""
+    read = row["photos_read_at"]
+    if not read or (row["posted_at"] and row["posted_at"] > read):
+        return True
+    q = ("SELECT 1 FROM listing_edits WHERE item_id=? AND marketplace=? AND status='done' AND done_at > ? UNION ALL "
+         "SELECT 1 FROM price_changes WHERE item_id=? AND marketplace=? AND status='done' AND done_at > ? LIMIT 1")
+    return db.conn.execute(q, (row["item_id"], row["marketplace"], read, row["item_id"], row["marketplace"],
+                               read)).fetchone() is not None
+
+
 def candidates(db: DB, now: datetime | None = None) -> list:
     """Live listings to read now: never read, or read more than CHECK_EVERY ago (Poshmark: POSHMARK_EVERY); posted
-    at least SOON_AFTER ago."""
+    at least SOON_AFTER ago. WO74 §8 4 (the owner, 2026-12-11): Poshmark only the listings WE changed since they were
+    last read, once a day, from 9 AM to 9 PM — never while the account is restricted (§8 6) — and its sales come from
+    their emails (it was every listing every 2 hours, ~260 pages a day)."""
+    from thrift_agent import poshpace
     now = now or datetime.now(timezone.utc)
+    posh_ok = not poshpace.restricted(db) and (not poshpace.on() or poshpace.in_hours(now))
     out = []
     for row in db.conn.execute("SELECT l.* FROM listings l JOIN items i ON i.id=l.item_id WHERE l.status='posted' AND "
                                "l.url IS NOT NULL AND COALESCE(i.test, 0)=0 ORDER BY l.posted_at DESC").fetchall():
@@ -77,6 +94,16 @@ def candidates(db: DB, now: datetime | None = None) -> list:
         if posted is not None and now - posted < timedelta(seconds=SOON_AFTER):
             continue
         read = _when(row["photos_read_at"])
+        if row["marketplace"] == "poshmark":
+            if not posh_ok:
+                continue
+            if poshpace.on():
+                if read is not None and now - read < timedelta(seconds=POSHMARK_CHANGED_EVERY):
+                    continue
+                if not changed_since_read(db, row):
+                    continue
+                out.append(row)
+                continue
         every = POSHMARK_EVERY if row["marketplace"] == "poshmark" else CHECK_EVERY
         if read is not None and now - read < timedelta(seconds=every):
             continue
@@ -634,8 +661,12 @@ def _gone(db: DB, row, mp: str, why: str, sold: bool, price=None, not_for_sale: 
     anything down). WO56 §0.3: a listing merely gone (404, removed, closed without a sale, Not for Sale) is that row
     only — `delisted`, "gone from <Site> (…) — not relisted", nothing taken down elsewhere — and ONE private line says
     so (`gone_line`). True when it acted. Never raises."""
-    from thrift_agent import sales
+    from thrift_agent import poshpace, sales
     key = f"{row['item_id']}|{mp}"
+    if mp == "poshmark" and poshpace.restricted(db):
+        # WO74 §8 6: while Poshmark restricts the account its listings are hidden, not gone — no row recorded gone
+        db.log(row["item_id"], "listing_gone_ignored", {"site": mp, "why": why, "restricted": True})
+        return False
     if not sold:
         seen = loads(db.kv_get(GONE_SEEN)) or {}
         first = seen.get(key)

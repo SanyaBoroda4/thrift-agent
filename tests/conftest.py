@@ -117,9 +117,26 @@ def quiet_hours_off(request):
     ask for them (`@pytest.mark.quiet_on`): the suite's fixed clocks and the Mac's own pre-deploy run at any hour must
     not find the agent quiet. Nor the silent nights (telegram.silent_hours, 10 PM - 7 AM: disable_notification), so a
     test checking what is sent reads the same at any hour."""
+    s = config.settings()
     if request.node.get_closest_marker("quiet_on") is None:
-        s = config.settings()
         s.data = config._merge(s.data, {"quiet": {"enabled": False}, "telegram": {"silent_hours": ["00:00", "00:00"]}})
+    if request.node.get_closest_marker("posh_quiet") is None:
+        # WO74 §8 1b: Poshmark's take-downs in the quiet hours only where a test asks (the quiet hours' own tests)
+        s.data = config._merge(s.data, {"quiet": {"takedown_sites": []}})
+    yield
+
+
+@pytest.fixture(autouse=True)
+def posh_pace_off(request):
+    """WO74 §8 4: Poshmark's pace (thrift_agent/poshpace.py — changes 9 AM–9 PM, 2–6 minutes apart, 10 edits a day,
+    pages read 10–40 s apart) is off in every test that doesn't ask for it (`@pytest.mark.posh_pace`): the suite's
+    loops post one listing after another at fixed clocks."""
+    s = config.settings()
+    if request.node.get_closest_marker("posh_pace") is None:
+        s.data = config._merge(s.data, {"poshmark": {"pace": {"enabled": False}}})
+    if request.node.get_closest_marker("posh_relists") is not None:
+        # WO74 §8 5: the 30-day cycle's own tests use Poshmark as their example site
+        s.data = config._merge(s.data, {"relist_cycle": {"poshmark": True}})
     yield
 
 

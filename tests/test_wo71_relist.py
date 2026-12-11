@@ -22,6 +22,10 @@ from thrift_agent import relistsites as rs
 from thrift_agent.db import DB, loads
 from thrift_agent.ebay import prices as ebay_prices
 
+# WO74 §8 5: Poshmark is never relisted any more — these test the 30-day cycle's machinery (Depop, Vinted and
+# eBay still use it) with Poshmark as their example site, so Poshmark's relists stay on here
+pytestmark = pytest.mark.posh_relists
+
 ADDRESS = {**URLS, "ebay": "https://www.ebay.com/itm/407356788214"}
 EBAY_FIELDS = {"category_ids": ["11450"], "shipping": {"buyer_pays": 6.0}, "quote": {"tax_rate": 0.07}}
 WINDOW = {"text": "Delete listing? This can't be undone.", "buttons": ["Cancel", "Delete listing"]}

@@ -736,7 +736,7 @@ class PoshmarkPoster(Poster):
         if await SEL["captcha"](page).count():
             raise AccountBlocked("CAPTCHA shown — solve it by hand in the poster window")
         if await SEL["restricted_banner"](page).count():
-            raise AccountBlocked("Poshmark account is restricted (unshipped/cancelled orders)")
+            raise AccountBlocked("Poshmark account is restricted", page="restricted")   # WO74 §8 6: its reason is hers
         # What the closet lists now, so a new listing can be told from an older one with the same title.
         self._started = time.time()
         rows = await SEL["closet_links"](page).evaluate_all(_LINKS_JS)

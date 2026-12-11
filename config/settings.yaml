@@ -177,6 +177,8 @@ relist_cycle:              # WO71 (the owner, 2026-11-27): unsold at day 30 → 
     per_day: all           #   tomorrow only, then back to 10 a day from Tuesday" — on these New York days (both
     from: "2026-11-29"     #   included) every item due is started; each site still takes its daily cap (25, 3 kept
     until: "2026-11-30"    #   for her new items), one item off a site at a time, the brake, the offer waits
+  poshmark: false          # WO74 §8 5 (the owner, 2026-12-11): never on Poshmark — its listing stays; Depop, Vinted and
+                           #   eBay go on (relistcycle.stays)
 
 imports:                   # WO73 (the owner, 2026-11-29): her own Poshmark listings made before the agent go up on
   enabled: true            #   Depop, Vinted and eBay and are the agent's from then on (thrift_agent/imports.py) — only
@@ -207,10 +209,18 @@ quiet:                     # WO54 §3 (the owner, 2026-11-09: the Mac is her wor
   timezone: America/New_York  # them back. DST-safe (thrift_agent/quiet.py); mirrored to thrift-api by the heartbeat.
   days: all
   allow_takedowns: false   # take-downs wait too (the owner can turn this on)
+  takedown_sites: [poshmark]          # WO74 §8 1b (the owner, 2026-12-11): Poshmark's sale take-downs run in the quiet
+  takedown_sites_until: "2027-03-08"  #   hours, Poshmark only, until March (her 90-day cancellations stay over 3% until
+                                      #   ~Mar 7): the poster stays for them (deploy/quiet.sh "stop-posh"), nothing else
 
 human_steps:               # WO56: a sign-in, a one-time code, a real CAPTCHA — the owner does it on the Mac's screen over
   vnc_address: "100.109.116.57"   # Screen Sharing / Remote Management (the Mac's Tailscale address); "show" in the
                                   # private chat brings that window to the front (thrift_agent/humansteps.py)
+
+poshmark:                  # WO74 §8 4 (the owner, 2026-12-11): Poshmark's pace (thrift_agent/poshpace.py) — changes 9 AM –
+  pace:                    #   9 PM, 2–6 minutes apart, 10 edits a day, pages read 10–40 s apart through the poster's own
+    enabled: true          #   Chrome (never plain HTTP), the closet ≤ 6 a day, the photo check only what we changed,
+                           #   the form check weekly, a brand-field edit once; take-downs never budgeted
 
 schedule:                  # WO54 §3: no posting hours — every hour outside the owner's quiet hours (`quiet` above)
   timezone: America/New_York

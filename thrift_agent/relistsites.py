@@ -109,21 +109,15 @@ class Adapter:
 def posh_details(url: str) -> dict | None:
     """Poshmark's public listing page: its `listingDetails` (the page's own state) — {"gone": True} on 404 / 410, None
     when it can't be read."""
-    import httpx
-
-    from thrift_agent import crosslist
+    from thrift_agent import poshread                # WO74 §8 4: the poster's own Chrome, never plain HTTP
     from thrift_agent.harvest import parse_state
-    try:
-        r = httpx.get(url, headers={"User-Agent": crosslist.UA, "Accept": "text/html"}, timeout=20,
-                      follow_redirects=True, verify=crosslist._tls())
-    except httpx.HTTPError:
-        return None
-    if r.status_code in (404, 410):
+    status, text, _ = poshread.get(url, "read")
+    if status in (404, 410):
         return {"gone": True}
-    if r.status_code != 200:
+    if status != 200:
         return None
     try:
-        d = (parse_state(r.text).get("$_listing_details") or {}).get("listingDetails") or {}
+        d = (parse_state(text).get("$_listing_details") or {}).get("listingDetails") or {}
     except ValueError:
         return None
     return d or None

@@ -297,6 +297,31 @@ def tick(db: DB, force_beat: bool = False, info: dict | None = None) -> dict:
     return done
 
 
+QUIET_BEAT = "mac_quiet_beat_at"      # kv: the last quiet-hours heartbeat (epoch seconds)
+QUIET_BEAT_EVERY = 120
+
+
+def quiet_beat(db: DB, sites: list[str], lid_closed: bool | None, now: float | None = None) -> bool:
+    """WO74 §8 1b: inside the quiet hours, while the poster stays for Poshmark's take-downs, ONE small heartbeat every
+    2 minutes under its own source (`mac-quiet`: the Mac's own heartbeat and its figures stay as the 8:30 stop left
+    them) — {"takedown_sites", "lid"}: thrift-api's at-once line (WO74 §8 1c) then leaves out what the Mac takes down
+    itself. True when it went. Never raises."""
+    now = time.time() if now is None else now
+    if now - float(db.kv_get(QUIET_BEAT) or 0) < QUIET_BEAT_EVERY:
+        return False
+    client = api()
+    if client is None:
+        return False
+    db.kv_set(QUIET_BEAT, str(now))
+    try:
+        client.post("/heartbeat", {"source": "mac-quiet", "info": {
+            "takedown_sites": list(sites), "lid": "closed" if lid_closed else "open"}})
+        return True
+    except ApiError as e:
+        db.log(None, "api_down", {"path": "/heartbeat", "source": "mac-quiet", "error": str(e)})
+        return False
+
+
 def golive_check(db: DB, client: Api, go_live_at: str, live=None, pause: float = 1.0) -> dict:
     """WO33 D4, once when sales go live: every item listed on Depop or Vinted whose Poshmark listing is no longer for
     sale (its public page — the WO30 backfill checker: sold, not for sale, removed) is told to the API, which makes
@@ -516,6 +541,26 @@ def first_waits(db: DB, site: str) -> bool:
     return _first(db) is not None and bool(pending(db, site))
 
 
+async def _posh_restricted(db: DB, poster) -> bool:
+    """WO74 §8 6: a Poshmark listing found "gone already" — first ONE read of her closet: the account restricted (its
+    own status, or nothing listed while we hold live listings) is the restriction, recorded once (poshpace), never a
+    gone listing. True when it is restricted (known before, or seen now)."""
+    import asyncio
+
+    from thrift_agent import poshpace, poshread, postcheck
+    if poshpace.restricted(db):
+        return True
+    user = getattr(poster, "username", None)
+    if not user:
+        return False
+    closet = await asyncio.to_thread(postcheck.posh_closet, user, getattr(poster, "public_get", None)
+                                     or poshread.getter("read"))
+    if poshpace.judge(closet, poshpace.held_live(db)) != "restricted":
+        return False
+    poshpace.note_restricted(db, "a take-down found its listing gone, and her closet reads restricted")
+    return True
+
+
 async def run_takedown(site: str, poster, db: DB, ctx, ready=None, shots: Path | None = None) -> bool:
     """One pending take-down of this site, before any new listing (the site's worker): the item's queued rows skipped,
     the reversible action, the listing marked delisted, the result to the API. `ready(site, poster)` → None when the
@@ -561,6 +606,12 @@ async def run_takedown(site: str, poster, db: DB, ctx, ready=None, shots: Path |
         return True
     except Exception as e:  # noqa: BLE001 — a take-down never stops the worker; tried again (3 attempts in all)
         report(db, t["id"], "failed", error=f"{type(e).__name__}: {e}"[:300])
+        return True
+    if ok is None and site == "poshmark" and await _posh_restricted(db, poster):
+        # WO74 §8 6 (live 2026-12-09: the Free People cami's take-down found its Poshmark listing "gone already" — it
+        # was hidden by the restriction, and comes back for sale with it): nothing recorded, the take-down waits
+        db.conn.execute("UPDATE takedowns SET status=?, error=? WHERE id=?",
+                        (WAITING, "Poshmark restricts the account: the listing is hidden, not gone", t["id"]))
         return True
     if ok is None:
         # WO49 (live: the dress's and the Alo set's Depop rows stayed 'posted' after "gone already" — the photo check,

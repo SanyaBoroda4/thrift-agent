@@ -250,6 +250,27 @@ def clear_override(db, now: datetime | None = None) -> bool:
     return had
 
 
+def takedown_sites(s=None, now: datetime | None = None) -> list[str]:
+    """WO74 §8 1b (the owner, 2026-12-11: "Poshmark take-downs in the quiet hours, Poshmark only, until March"): the
+    sites whose sale take-downs run inside the quiet hours — settings `quiet.takedown_sites` until the local date
+    `quiet.takedown_sites_until` (that day not included); [] after it, or with none set. The poster stays up for them
+    (deploy/quiet.sh "stop-posh"): one edit page per sale, nothing else. Never raises."""
+    try:
+        if s is None:
+            from thrift_agent.config import settings
+            s = settings()
+        got = s.get("quiet.takedown_sites") if hasattr(s, "get") else None
+        sites = [str(x).lower() for x in got] if isinstance(got, (list, tuple)) else []
+        until = s.get("quiet.takedown_sites_until") if hasattr(s, "get") else None
+        if sites and until:
+            q = cfg(s)
+            if _now(now).astimezone(q.tz).date() >= date.fromisoformat(str(until)[:10]):
+                return []
+        return sites
+    except Exception:  # noqa: BLE001 — unreadable: the quiet hours stay whole
+        return []
+
+
 def beat(db=None, s=None, now: datetime | None = None) -> dict:
     """The quiet hours as the heartbeat carries them to thrift-api (mirrored there: no offline line, no 2-hour net and
     no 🚨 while the Mac is quiet on purpose)."""

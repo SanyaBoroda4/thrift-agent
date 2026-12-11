@@ -214,6 +214,8 @@ def tick(db: DB, at: datetime | None = None, hours_open: bool = True) -> list[st
             continue
         if mp == "ebay" and p.get("kind") == "account":
             continue          # WO57: eBay's consent — thrift-api's own private message has the link (no page to show)
+        if p.get("page") == "restricted":
+            continue          # WO74 §8 6: Poshmark's restriction — its own one line (poshpace), never a 🚨 or the group
         if p.get("kind") == "account" and (p.get("page") == "challenge"
                                            or humansteps.kind_of(p.get("page"), p.get("reason") or "")):
             # WO56: a human step — its one message and its reminders are humansteps' (never a 🚨, never the group);

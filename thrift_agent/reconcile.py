@@ -11,7 +11,12 @@ were "unmatched" and nothing came down elsewhere. Now the closet, read newest fi
 - two live listings for one item → ONE private line with both links; nothing is ever deleted.
 
 A recorded listing that is gone is the photo check's (its sale net, every 2 hours on Poshmark); Depop's and Vinted's
-unrecorded publishes are the verifying re-check's (every 10 minutes, their own data)."""
+unrecorded publishes are the verifying re-check's (every 10 minutes, their own data).
+
+WO74 §8 (the owner, 2026-12-11): the closet is read through the poster's own Chrome (poshread), at most every 2 hours
+and only from 9 AM to 9 PM (≤ 6 a day; it was every 30 minutes, day and night) — and it is where a restriction shows
+first: the account's own status "restricted", or no listing while we hold live ones → poshpace.note_restricted
+(Poshmark paused, ONE private line). While restricted, only `look` reads it: once a day, to see it lifted."""
 from __future__ import annotations
 
 import json
@@ -27,7 +32,8 @@ RECENT = timedelta(days=7)        # only listings created this recently are look
 
 
 def due(db: DB, now: float) -> bool:
-    return now - float(db.kv_get(AT) or 0) >= EVERY_S
+    from thrift_agent import poshpace
+    return poshpace.closet_due(db, float(db.kv_get(AT) or 0), datetime.fromtimestamp(now, tz=timezone.utc))
 
 
 def _said(db: DB, key: str) -> bool:
@@ -114,6 +120,13 @@ async def run(s, db: DB, ps: dict, now: datetime | None = None, get=None, cover_
     if not user:
         return {"read": False, "why": "no closet name"}
     closet = await asyncio.to_thread(postcheck.posh_closet, user, get)
+    from thrift_agent import poshpace
+    if poshpace.judge(closet, poshpace.held_live(db)) == "restricted":       # WO74 §8 6: one event, at once
+        how = ("the closet's own account status 'restricted'" if str(closet.get("account") or "").lower() == "restricted"
+               else "the closet lists no listing while we hold live ones")
+        poshpace.note_restricted(db, how, now)
+        db.log(None, "reconcile", {"read": True, "restricted": how})
+        return {"read": True, "restricted": how}
     if not closet.get("read"):
         db.log(None, "reconcile", {"read": False, "why": closet.get("why")})
         return {"read": False, "why": closet.get("why")}
@@ -138,6 +151,20 @@ async def run(s, db: DB, ps: dict, now: datetime | None = None, get=None, cover_
     db.log(None, "reconcile", {"read": True, "rows": len(closet["rows"]), "recorded": [i for i, _ in found["record"]],
                                "twins": [(i, o) for i, _, o in found["twins"]]})
     return {"read": True, **found}
+
+
+async def look(s, db: DB, ps: dict, now: datetime | None = None, get=None) -> str:
+    """WO74 §8 6: while Poshmark restricts the account — once a day in the daytime, or when asked (`thrift posh-look`)
+    — ONE read of the closet to see it lifted (poshpace.note_look: "lifted" says so once; nothing resumes by itself)."""
+    import asyncio
+
+    from thrift_agent import poshpace, poshread
+    poster = ps.get("poshmark")
+    user = getattr(poster, "username", None) or s.get("marketplaces.poshmark.username")
+    if not user:
+        return "unread"
+    closet = await asyncio.to_thread(postcheck.posh_closet, user, get or poshread.getter("look"))
+    return poshpace.note_look(db, closet, now)
 
 
 def _title(db: DB, iid: str) -> str:

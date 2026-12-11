@@ -529,30 +529,37 @@ def test_backfill_takes_todays_poshmark_price_and_tells_the_ops_chat(tmp_path, m
     assert f"{TITLE}: $85 → $65" in said[0]                                 # owner_price is what Depop and Vinted get
 
 
-def test_poshmark_pages_are_read_with_a_classic_tls_handshake(monkeypatch):
-    """WO33, live: Poshmark's CloudFront answered 403 to the Mac's default OpenSSL 3.5 handshake for every public page;
-    the reads use a context limited to P-256 — and still read the page: for sale + price, sold, gone, blocked."""
-    import ssl
-    from types import SimpleNamespace as NS
-
+def test_poshmark_pages_are_never_read_by_plain_http(monkeypatch):
+    """WO74 §8 4 (the owner, 2026-12-11: "stop the plain reads that needed the TLS change, and never work around a
+    site's block again"): no Poshmark page is read by plain HTTP any more — every read goes through the poster's own
+    Chrome (poshread); without it a page is "unread" (None), never a guess. The pages it reads are parsed as before:
+    for sale + price, sold, gone, blocked."""
     import httpx
 
-    seen = []
-    state = '<script>window.__INITIAL_STATE__ = {"$_listing_details": {"listingDetails": %s}};</script>'
-    pages = {"live": NS(status_code=200, text=state % '{"inventory": {"status": "available"}, '
-                                                       '"price_amount": {"val": "45.00"}}'),
-             "sold": NS(status_code=200, text=state % '{"inventory": {"status": "sold_out"}}'),
-             "gone": NS(status_code=404, text=""), "blocked": NS(status_code=403, text="Request blocked")}
+    from thrift_agent import poshread
 
-    def get(url, **kw):
-        seen.append(kw.get("verify"))
-        return pages[url.rsplit("/", 1)[-1]]
-    monkeypatch.setattr(httpx, "get", get)
+    def no_plain_read(*a, **kw):
+        raise AssertionError("a plain HTTP read of Poshmark")
+    monkeypatch.setattr(httpx, "get", no_plain_read)
+    assert crosslist.poshmark_page("https://poshmark.com/listing/live") == (None, None)       # no browser: unread
+    assert crosslist.poshmark_listing("https://poshmark.com/listing/live") is None
+    state = '<script>window.__INITIAL_STATE__ = {"$_listing_details": {"listingDetails": %s}};</script>'
+    pages = {"live": (200, state % '{"inventory": {"status": "available"}, "price_amount": {"val": "45.00"}}'),
+             "sold": (200, state % '{"inventory": {"status": "sold_out"}}'), "gone": (404, ""),
+             "blocked": (403, "Request blocked")}
+    asked = []
+
+    def browser_read(url, purpose="read"):
+        asked.append((url.rsplit("/", 1)[-1], purpose))
+        status, text = pages[url.rsplit("/", 1)[-1]]
+        return status, text, url
+    monkeypatch.setattr(poshread, "get", browser_read)
     assert crosslist.poshmark_page("https://poshmark.com/listing/live") == (True, 45)
     assert crosslist.poshmark_page("https://poshmark.com/listing/sold") == (False, None)
     assert crosslist.poshmark_page("https://poshmark.com/listing/gone") == (False, None)
     assert crosslist.poshmark_page("https://poshmark.com/listing/blocked") == (None, None)   # unknown, never a guess
-    assert all(isinstance(v, ssl.SSLContext) for v in seen) and len(seen) == 4
+    assert [a for a, _ in asked] == ["live", "sold", "gone", "blocked"]
+    assert not hasattr(crosslist, "_tls")                                    # the TLS setting is gone with them
 
 
 def test_a_new_window_lifts_blocks_and_never_retries_an_unconfirmed_publish(tmp_path):

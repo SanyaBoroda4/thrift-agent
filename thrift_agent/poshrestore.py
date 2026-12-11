@@ -16,8 +16,14 @@ public listing one at a time, `PACE` seconds apart:
 - for sale, not sold → `posted` again (the error cleared; its address, id and posted_at kept), event `posh_restored`;
 - 404 still → really gone (left `delisted`); Not for Sale → left (her signal); sold out → left, said; unreadable →
   left, said ("unknown") — run the command again.
-`--apply` writes (without it nothing changes); `--say` sends ONE private line. Read only on Poshmark: GETs of public
-pages, nothing clicked, typed or saved."""
+`--apply` writes (without it nothing changes); `--say` sends ONE private line. Read only on Poshmark: pages read,
+nothing clicked, typed or saved.
+
+WO74 §8 (the owner, 2026-12-11): Poshmark is read only through the poster's own Chrome (poshread — never plain
+HTTP), so this runs in its own process with that profile, the poster stopped: `bash deploy/gui_once.sh posh-restore`
+(then `--apply`). And rather than ~115 listing pages, her CLOSET is read to its end by Poshmark's own paging
+(imports.read_closet: ~3 pages): a row whose listing the closet shows is for sale; only the rows it doesn't show are
+read one by one. `--apply` also records the restore (poshpace.note_restored: `thrift resume poshmark` needs it)."""
 from __future__ import annotations
 
 import re
@@ -25,7 +31,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from thrift_agent import postcheck
+from thrift_agent import postcheck, poshread
 from thrift_agent.db import DB
 
 RESTRICTED_AT = "2026-12-08T00:31:20+00:00"     # Poshmark's email "Account restricted for 3 days" (Mon Dec 7, 7:31 PM NY)
@@ -77,7 +83,7 @@ def sold_how(db: DB, iid: str) -> str | None:
 
 def account(user: str, get: Get | None = None) -> tuple[str, str]:
     """ONE read of her closet's public page: ("ok" | "restricted" | "unread" | "empty", why)."""
-    status, text, _ = (get or postcheck._get)(f"{postcheck.POSH}/closet/{user}?sort_by=added_desc")
+    status, text, _ = (get or poshread.getter("restore"))(f"{postcheck.POSH}/closet/{user}?sort_by=added_desc")
     if status != 200:
         return "unread", "no answer" if status is None else f"HTTP {status}"
     st = postcheck._state(text).get("$_closet") or {}
@@ -93,17 +99,33 @@ def account(user: str, get: Get | None = None) -> tuple[str, str]:
 def plan(db: DB, user: str, get: Get | None = None, since: str = RESTRICTED_AT, pace: float = PACE,
          limit: int | None = None, sleep: Callable[[float], None] = time.sleep) -> Plan:
     out = Plan()
+    get = get or poshread.getter("restore")
     out.account, out.why = account(user, get)
     if out.account != "ok":
         return out                               # nothing more is read while the account isn't back
+    from thrift_agent import imports
+    sleep(pace)
+    closet = imports.read_closet(user, get=get, pace=pace, sleep=sleep)       # WO74: ~3 pages, not ~115
+    shown = {str(x["id"]) for x in closet["rows"]} if closet.get("read") else set()
+    out.why += f"; her closet read to its end: {len(shown)} listings for sale" if closet.get("complete") else (
+        f"; her closet read in part ({closet.get('why') or 'not to its end'}): {len(shown)} listings for sale")
     rows = candidates(db, since)[:limit] if limit else candidates(db, since)
-    for n, row in enumerate(rows):
+    singles = 0
+    for row in rows:
         iid, url = row["item_id"], row.get("url")
         lid = listing_id(row)
         if lid is None:
             out.unknown.append((iid, url, "no Poshmark listing id on the row"))
             continue
-        if n:
+        if lid in shown:                         # for sale (the closet shows only what is for sale)
+            how = sold_how(db, iid)
+            if how:
+                out.first_down.append((iid, url, how))
+            else:
+                out.restore.append((iid, url))
+            continue
+        singles += 1
+        if singles > 1:
             sleep(pace)
         seen = postcheck.posh_listing(lid, get=get)
         if not seen.get("read"):

@@ -124,11 +124,15 @@ class ReadKV:
 # ---------------------------------------------------------------- the calendar job's decision
 
 def decide(now: datetime | None = None, db=None, s=None, stopped: bool = False) -> str:
-    """stop | stop-takedowns | start | none — see the module."""
+    """stop | stop-takedowns | stop-posh | start | none — see the module. WO74 §8 1b: "stop-posh" inside the quiet
+    hours while `quiet.takedown_sites` holds (Poshmark, until March): everything stops but the poster, which stays (or
+    starts) for those sites' sale take-downs only."""
     s = s if s is not None else _settings()
     st = quiet.state(now, db, s)
     if st == "quiet":
-        return "stop-takedowns" if quiet.cfg(s).allow_takedowns else "stop"
+        if quiet.cfg(s).allow_takedowns:
+            return "stop-takedowns"
+        return "stop-posh" if quiet.takedown_sites(s, now) else "stop"
     if st == "signin":                             # WO69: the owner's "signin now" — the poster alone, for them
         return "signin"
     if stopped and st in ("open", "lifted", "off"):

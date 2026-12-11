@@ -115,16 +115,10 @@ def overdue(clicked: datetime, at: datetime) -> bool:
 # ---------------------------------------------------------------- Poshmark's public pages
 
 def _get(url: str) -> tuple:
-    """A public Poshmark page as a browser asks for it: (status, text, final url); (None, "", url) when no answer came."""
-    import httpx
-
-    from thrift_agent import crosslist
-    try:
-        r = httpx.get(url, headers={"User-Agent": crosslist.UA, "Accept": "text/html"}, timeout=20,
-                      follow_redirects=True, verify=crosslist._tls())
-    except httpx.HTTPError:
-        return None, "", url
-    return r.status_code, r.text, str(r.url)
+    """A Poshmark page: (status, text, final url); (None, "", url) when it couldn't be read. WO74 §8 4: through the
+    poster's own Chrome (poshread) — never a plain HTTP read."""
+    from thrift_agent import poshread
+    return poshread.get(url, "read")
 
 
 def _state(text: str) -> dict:
@@ -183,9 +177,14 @@ def posh_closet(user: str, get: Get | None = None, base: str = POSH) -> dict:
     status, text, _ = (get or _get)(f"{base}/closet/{user}?sort_by=added_desc")
     if status != 200:
         return {"read": False, "why": "no answer" if status is None else f"HTTP {status}"}
-    data = ((_state(text).get("$_closet") or {}).get("listingsPostData") or {}).get("data")
+    closet = _state(text).get("$_closet") or {}
+    # WO74 §8 6: the account's own status ("restricted" on Dec 7, 2026: its listings hidden, the closet empty)
+    account = (((closet.get("closetUserInfo") or {}).get("data") or {}).get("status") or None)
+    data = (closet.get("listingsPostData") or {}).get("data")
     if not isinstance(data, list):
-        return {"read": False, "why": "no closet data on the page"}
+        if str(account or "").lower() == "restricted":
+            return {"read": True, "rows": [], "account": account}
+        return {"read": False, "why": "no closet data on the page", "account": account}
     rows = []
     for x in data:
         if isinstance(x, dict) and x.get("id"):
@@ -193,7 +192,7 @@ def posh_closet(user: str, get: Get | None = None, base: str = POSH) -> dict:
             rows.append({"id": x["id"], "title": x.get("title"), "price": _money(x), "created": x.get("created_at"),
                          "status": x.get("status"), "inventory": (x.get("inventory") or {}).get("status"),
                          "cover": cover.get("url") or x.get("picture_url")})
-    return {"read": True, "rows": rows}
+    return {"read": True, "rows": rows, "account": account}
 
 
 def title_key(title: str | None) -> str:

@@ -1147,13 +1147,23 @@ def pause(site: str) -> None:
 
 
 @app.command()
-def resume(site: str, dry: bool = typer.Option(False, "--dry", help="the test run only; the site stays paused")) -> None:
+def resume(site: str, dry: bool = typer.Option(False, "--dry", help="the test run only; the site stays paused"),
+           force: bool = typer.Option(False, "--force", help="Poshmark: resume though no look has seen the restriction "
+                                      "lifted, or posh-restore hasn't been applied")) -> None:
     """WO51: a paused site back — the running poster first fills its next item without publishing (the screenshot to
-    the private chat), then posts again when it passes (`--dry`: the test only)."""
-    from thrift_agent import health
+    the private chat), then posts again when it passes (`--dry`: the test only). WO74 §8 6: Poshmark after a
+    restriction only once a look saw it lifted AND `thrift posh-restore --apply` ran (the owner's order) — `--force`
+    otherwise; the restriction's record ends here."""
+    from thrift_agent import health, poshpace
     if site not in SITES:
         raise typer.BadParameter("poshmark | depop | vinted")
-    if health.owner_resume(_db(), site, dry=dry):
+    db = _db()
+    if site == "poshmark" and poshpace.restricted(db):
+        why = poshpace.resume_refused(db)
+        if why and not force:
+            raise typer.BadParameter(f"Poshmark: {why}")
+        poshpace.end(db)
+    if health.owner_resume(db, site, dry=dry):
         print(f"{site}: test run asked — the running poster makes it" + ("" if dry else ", then posting resumes"))
     else:
         print(f"{site} isn't paused")
@@ -2067,6 +2077,19 @@ def cards(backfill: bool = typer.Option(False, "--backfill", help="send the ✅ 
     print(f"{len(done)} card{'s' if len(done) != 1 else ''} {verb}" if done else "no item live on a site lacks its card")
 
 
+@app.command("posh-look")
+def posh_look_cmd() -> None:
+    """WO74 §8 6: while Poshmark restricts the account the running poster looks at her closet once a day; this asks for
+    ONE look now (at its next Poshmark turn, outside the quiet hours) — her word that it is lifted."""
+    from thrift_agent import poshpace
+    db = _db()
+    if not poshpace.restricted(db):
+        print("Poshmark isn't recorded as restricted — nothing to look for")
+        return
+    db.kv_set(poshpace.LOOK_NOW, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    print("asked: the running poster reads her closet once at its next Poshmark turn — a lift is said privately")
+
+
 @app.command("posh-restore")
 def posh_restore_cmd(apply: bool = typer.Option(False, "--apply", help="write: the listings for sale again back to "
                                                 "posted (without it nothing changes)"),
@@ -2080,15 +2103,32 @@ def posh_restore_cmd(apply: bool = typer.Option(False, "--apply", help="write: t
     first: still restricted → nothing more is read. For sale and not sold → `posted` again; for sale but its item
     sold elsewhere → listed to come off Poshmark FIRST (never restored); 404 → really gone. Nothing on Poshmark is
     clicked."""
-    from thrift_agent import poshrestore, quiet
+    from thrift_agent import poshpace, poshread, poshrestore, quiet
+    from thrift_agent.post.base import open_browser
     s, db = settings(), _db()
-    if (apply or say) and quiet.closing(None, db):
-        raise typer.BadParameter(f"the quiet hours ({quiet.cfg().label()}): nothing is written or sent until they end")
+    if quiet.closing(None, db):
+        raise typer.BadParameter(f"the quiet hours ({quiet.cfg().label()}): Poshmark's browser opens on her screen — "
+                                 "run it after they end")
     user = s.get("marketplaces.poshmark.username")
     if not user:
         raise typer.BadParameter("marketplaces.poshmark.username isn't set")
-    p = poshrestore.plan(db, user, since=since or poshrestore.RESTRICTED_AT, limit=limit,
-                         pace=poshrestore.PACE if pace is None else pace)
+
+    async def read() -> poshrestore.Plan:
+        # WO74 §8 4: Poshmark only through its own Chrome profile — this process's (the poster stopped: gui_once.sh)
+        try:
+            pw, ctx = await open_browser(s.path("chrome_profile"), s["schedule"]["timezone"])
+        except Exception as e:  # noqa: BLE001
+            raise typer.BadParameter(f"Poshmark's browser didn't open ({type(e).__name__}) — stop the poster first and "
+                                     "run it as `bash deploy/gui_once.sh posh-restore`") from None
+        try:
+            async with poshread.session(ctx, db):
+                return await asyncio.to_thread(lambda: poshrestore.plan(
+                    DB(s.path("db")), user, since=since or poshrestore.RESTRICTED_AT, limit=limit,
+                    pace=poshrestore.PACE if pace is None else pace))
+        finally:
+            await ctx.close()
+            await pw.stop()
+    p = asyncio.run(read())
     print(f"her closet: {p.account} — {p.why}")
     for head, rows in (("for sale again → posted", p.restore), ("TAKE OFF POSHMARK FIRST (sold elsewhere)",
                                                                 p.first_down),
@@ -2098,6 +2138,8 @@ def posh_restore_cmd(apply: bool = typer.Option(False, "--apply", help="write: t
             print(escape("  " + "  ".join(str(x) for x in row if x)))
     if apply:
         print(f"\nrestored: {poshrestore.apply(db, p)}")
+        if p.account == "ok":
+            poshpace.note_restored(db)               # `thrift resume poshmark` waits for it (WO74 §8 6)
     if say:
         notify.say(poshrestore.line(p))
 

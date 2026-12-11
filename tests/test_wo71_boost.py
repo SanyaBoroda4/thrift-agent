@@ -14,6 +14,10 @@ from test_wo71_relist import (_clock_at_now, db, events, posted_again, s, said, 
 from thrift_agent import crosslist
 from thrift_agent import relistcycle as rc
 
+# WO74 §8 5: Poshmark is never relisted any more — these test the 30-day cycle's machinery (Depop, Vinted and
+# eBay still use it) with Poshmark as their example site, so Poshmark's relists stay on here
+pytestmark = pytest.mark.posh_relists
+
 TODAY, TOMORROW, DAY_AFTER = "2026-11-20", "2026-11-21", "2026-11-22"      # NOW is 10:00 AM New York on the 20th
 
 

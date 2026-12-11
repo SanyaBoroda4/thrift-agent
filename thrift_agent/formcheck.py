@@ -170,6 +170,17 @@ def due(s, db: DB, site: str, at: datetime | None = None) -> str | None:
         return None                                   # WO54 §3: no checks in the quiet hours, nothing new from 8:20
     _lift_if_proven(s, db, site, t)
     why, since = _reason(s, db, site, t)
+    if site == "poshmark":
+        # WO74 §8 4 (the owner, 2026-12-11): Poshmark's form check weekly, in the daytime — never at night or at every
+        # start (131 fills in 39 days); WO74 §8 6: never while Poshmark restricts the account
+        from thrift_agent import poshpace
+        if poshpace.restricted(db):
+            return None
+        if poshpace.on(s) and why != HAND:
+            started = state(db, site).get("started_at")
+            if not poshpace.formcheck_due(db, started, t, s):
+                return None
+            why, since = why or "the weekly check", since or _when(started) or t
     if why is None or why == HAND:
         return why
     proof = real_listing_since(db, site, since)

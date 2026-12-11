@@ -100,10 +100,17 @@ def _fresh(db: DB, rid: str):
 
 def _failed(db: DB, row, why: str, title: str) -> None:
     attempts = int(row["attempts"] or 0) + 1
-    if attempts >= MAX_ATTEMPTS:
+    # WO74 §8 4 (the owner, 2026-12-11): a Poshmark brand-field edit gets ONE try, then the field is hers — 23 tries on
+    # Nov 30 saved nothing, and each may spend one of the listing's 3 brand edits Poshmark allows
+    posh_brand = row["marketplace"] == "poshmark" and row["kind"] == "brand"
+    if attempts >= MAX_ATTEMPTS or posh_brand:
         _update(db, row["id"], status="failed", attempts=attempts, error=why, done_at=_iso(_now()))
-        notify.say(f"⚠️ Couldn't change {title} on {crosslist.LABEL.get(row['marketplace'], row['marketplace'])} "
-                   f"after {attempts} tries: {why}. Please change it by hand.")
+        if posh_brand:
+            notify.say(f"⚠️ Poshmark's brand field of {title} didn't change: {why}. It's hers to set in the Poshmark "
+                       "app (one of the 3 brand edits Poshmark allows a listing) — the agent tries a brand edit once.")
+        else:
+            notify.say(f"⚠️ Couldn't change {title} on {crosslist.LABEL.get(row['marketplace'], row['marketplace'])} "
+                       f"after {attempts} tries: {why}. Please change it by hand.")
     else:
         _update(db, row["id"], status="pending", attempts=attempts, error=why)
     db.log(row["item_id"], "listing_edit_failed", {"site": row["marketplace"], "why": why, "attempts": attempts})
