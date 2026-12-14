@@ -71,13 +71,21 @@ def listing_id(row: dict) -> str | None:
     return m.group(1) if m else None
 
 
-def sold_how(db: DB, iid: str) -> str | None:
-    """How the item is known sold: a row of it `sold` on some site, or a take-down handed to this Mac (a sale)."""
+SETTLED = ("done", "not_found", "sold")         # a take-down that ended (takedowns.status)
+
+
+def sold_how(db: DB, iid: str, since: str = RESTRICTED_AT) -> str | None:
+    """How the item is known sold: a row of it `sold` on some site, or a sale's take-down handed to this Mac since the
+    restriction began — one from before it only while still open. A take-down that ended before the restriction
+    belongs to an earlier sale that was cancelled and relisted (live 2026-12-13: the Seven Wonders top and the Edikted
+    dress, sold and relisted in November, live everywhere when the restriction hid them — not to be taken down)."""
     r = db.conn.execute("SELECT marketplace FROM listings WHERE item_id=? AND status='sold' ORDER BY updated_at "
                         "LIMIT 1", (iid,)).fetchone()
     if r:
         return f"sold on {r[0].capitalize()}"
-    t = db.conn.execute("SELECT marketplace FROM takedowns WHERE item_id=? LIMIT 1", (iid,)).fetchone()
+    t = db.conn.execute("SELECT marketplace FROM takedowns WHERE item_id=? AND (COALESCE(fetched_at, '') >= ? OR "
+                        f"status NOT IN ({','.join('?' * len(SETTLED))})) ORDER BY fetched_at LIMIT 1",
+                        (iid, since, *SETTLED)).fetchone()
     return f"a sale's take-down (from {t[0].capitalize()})" if t else None
 
 
@@ -118,7 +126,7 @@ def plan(db: DB, user: str, get: Get | None = None, since: str = RESTRICTED_AT, 
             out.unknown.append((iid, url, "no Poshmark listing id on the row"))
             continue
         if lid in shown:                         # for sale (the closet shows only what is for sale)
-            how = sold_how(db, iid)
+            how = sold_how(db, iid, since)
             if how:
                 out.first_down.append((iid, url, how))
             else:
@@ -135,7 +143,7 @@ def plan(db: DB, user: str, get: Get | None = None, since: str = RESTRICTED_AT, 
         else:
             inv = (seen.get("inventory") or "").lower()
             if inv == "available":
-                how = sold_how(db, iid)
+                how = sold_how(db, iid, since)
                 if how:
                     out.first_down.append((iid, seen.get("url") or url, how))
                 else:

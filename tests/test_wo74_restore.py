@@ -128,3 +128,19 @@ def test_a_sale_take_down_marks_the_item_sold_even_without_a_sold_row(tmp_path):
                     "('t1', 'i_t', 'poshmark', 'done', '2026-12-10T02:05:41+00:00')")
     p = poshrestore.plan(db, USER, get=Poshmark(listings={_lid(7): "available"}), sleep=lambda s: None)
     assert not p.restore and [i for i, _, _ in p.first_down] == ["i_t"]
+
+
+def test_a_take_down_that_ended_before_the_restriction_was_a_cancelled_sale_relisted(tmp_path):
+    """Live 2026-12-13: the Seven Wonders top and the Edikted dress sold in November, the sales were cancelled and both
+    relisted everywhere; the restriction hid their Poshmark listings. Their old take-downs (done Nov 7 / Nov 13) are
+    no sale now: restored, never "take off Poshmark first". An old take-down still open is still a sale."""
+    db = _db(tmp_path)
+    _row(db, "i_relisted", _lid(1), error=None)
+    _row(db, "i_open", _lid(2), error=None)
+    db.conn.execute("INSERT INTO takedowns (id, item_id, marketplace, status, fetched_at) VALUES "
+                    "('t1', 'i_relisted', 'poshmark', 'done', '2026-11-07T21:04:56+00:00'), "
+                    "('t2', 'i_relisted', 'vinted', 'done', '2026-11-09T05:59:42+00:00'), "
+                    "('t3', 'i_open', 'vinted', 'pending', '2026-11-20T05:00:00+00:00')")
+    p = poshrestore.plan(db, USER, get=Poshmark(shown=[_lid(1), _lid(2)]), sleep=lambda s: None)
+    assert [i for i, _ in p.restore] == ["i_relisted"]
+    assert [(i, how) for i, _, how in p.first_down] == [("i_open", "a sale's take-down (from Vinted)")]
