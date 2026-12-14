@@ -51,15 +51,24 @@ def path_text(path: dict) -> str:
 
 # ---------------------------------------------------------------- the rows
 
+REPLACED = "replaced by the real edit (a dry run saves nothing)"
+
+
 def queue(db: DB, iid: str, kind: str, payloads: dict[str, dict], dry: bool = False) -> list[str]:
-    """One row per site; a site with an open row of the same kind gets none (never two edits in flight)."""
+    """One row per site; a site with an open row of the same kind gets none (never two edits in flight) — except that a
+    real edit replaces a DRY one still waiting (live 2026-12-13: `thrift marks --apply --dry-run` queued a dry text edit
+    on Poshmark, and the real one was refused "in flight" until the dry run had been made in the next day's window)."""
     out = []
     for site, payload in payloads.items():
-        if db.conn.execute("SELECT 1 FROM listing_edits WHERE item_id=? AND marketplace=? AND kind=? AND status IN "
-                           "('pending', 'saving', 'unconfirmed')", (iid, site, kind)).fetchone():
-            continue
-        rid = new_id("e")
         now = _iso(_now())
+        held = db.conn.execute("SELECT id, dry, status FROM listing_edits WHERE item_id=? AND marketplace=? AND kind=? "
+                               "AND status IN ('pending', 'saving', 'unconfirmed')", (iid, site, kind)).fetchall()
+        if held and (dry or not all(int(r["dry"] or 0) and r["status"] == "pending" for r in held)):
+            continue
+        for r in held:
+            db.conn.execute("UPDATE listing_edits SET status='skipped', error=?, updated_at=? WHERE id=?",
+                            (REPLACED, now, r["id"]))
+        rid = new_id("e")
         db.conn.execute("INSERT INTO listing_edits (id, item_id, marketplace, kind, payload, status, attempts, dry, "
                         "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (rid, iid, site, kind, json.dumps(payload), "pending", 0, int(dry), now, now))

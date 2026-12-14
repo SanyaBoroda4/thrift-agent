@@ -75,6 +75,26 @@ def test_ten_edits_a_day_and_a_new_listing_still_goes(db):
     assert poshpace.may_change(db, "edit", ny(12, 10)) is None                    # the next New York day
 
 
+def test_a_real_edit_replaces_a_dry_one_still_waiting(db):
+    """Live 2026-12-13: `thrift marks --apply --dry-run` queued a DRY text edit on Poshmark; the real `--apply` was then
+    refused "in flight" — the dry run waits for the next day's change window. A dry edit saves nothing: a real one
+    replaces it while it waits; a dry one never replaces anything, and two real ones are never in flight."""
+    iid = "i_261101_148e26"
+    dry = edits.queue(db, iid, "text", {"poshmark": {"title": "x"}}, dry=True)
+    assert edits.queue(db, iid, "text", {"poshmark": {"title": "x"}}, dry=True) == []
+    real = edits.queue(db, iid, "text", {"poshmark": {"title": "x"}})
+    assert real and real != dry
+    rows = {r["id"]: r for r in db.conn.execute("SELECT * FROM listing_edits WHERE item_id=?", (iid,))}
+    assert rows[dry[0]]["status"] == "skipped" and rows[dry[0]]["error"] == edits.REPLACED
+    assert rows[real[0]]["status"] == "pending" and not rows[real[0]]["dry"]
+    assert edits.queue(db, iid, "text", {"poshmark": {"title": "y"}}) == []                  # never two real ones
+    assert edits.queue(db, iid, "text", {"poshmark": {"title": "y"}}, dry=True) == []        # a dry one waits behind
+    db.conn.execute("UPDATE listing_edits SET status='saving' WHERE id=?", (real[0],))
+    other = edits.queue(db, "i_x", "text", {"poshmark": {}}, dry=True)
+    db.conn.execute("UPDATE listing_edits SET status='saving' WHERE id=?", (other[0],))
+    assert edits.queue(db, "i_x", "text", {"poshmark": {}}) == []                            # a dry run under way
+
+
 def test_without_the_pace_nothing_waits(db):
     poshpace.changed(db, "list", ny(11, 3))
     assert poshpace.may_change(db, "edit", ny(11, 3, 1)) is None                   # the tests' default: off

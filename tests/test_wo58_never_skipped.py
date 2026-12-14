@@ -36,6 +36,8 @@ ALLOWED = [
      "eBay refused the item for good (a policy) or removed it — the site refusing after every fallback"),
     ("edits.py", '_update(db, row["id"], status="skipped", error=why, done_at=_iso(_now()))',
      "a live edit with nothing to change (the listing gone, its photos gone) — not a listing"),
+    ("edits.py", "UPDATE listing_edits SET status='skipped', error=?, updated_at=? WHERE id=?",
+     "a DRY edit replaced by the real one (a dry run saves nothing; 2026-12-13)"),
     ("pipeline.py", 'status="skipped", error=f"skipped: shared again as {iid}")', "a twin: the same item shared again"),
     ("pipeline.py", 'status="skipped", error=f"skipped: {TWIN_LIVE}{tid}")', "a twin already live"),
     ("post/base.py", 'return Outcome("skipped", screenshot=str(shot), error=str(e), note=_joined(self.notes + [left]),',
