@@ -973,7 +973,9 @@ shown to be the reason, but it was machine-like; a third restriction may be perm
   Poshmark page (`postcheck._get`, `crosslist.poshmark_page / _listing / _cover / _live`, `relistsites.posh_details`)
   is read by `poshread.get(url, purpose)`: a tab of the poster's own Chrome (its defaults, nothing hidden), handed from
   a worker thread (`asyncio.to_thread`, as every caller does) to the Poshmark worker's loop (`poshread.install` in
-  `_poshmark_worker`), one page at a time, a random 10–40 s apart, counted a day (kv `posh_reads`). No browser (a CLI
+  `_poshmark_worker`), one page at a time, a random 10–40 s apart, counted a day (kv `posh_reads`). The text parsed is
+  the page as Poshmark SENT it (`poshread.served`: the navigation's own answer, read by Chrome — live 2026-12-13 the
+  drawn page, `page.content()`, had no `__INITIAL_STATE__`: every look "unread" while her closet showed 127 listings). No browser (a CLI
   process, the quiet hours), a host not poshmark.com, the loop's own thread, or the account restricted (but the
   purposes "look" / "restore") → (None, "", url): unread, never absent. A CLI process reads through its own browser
   with `poshread.session(ctx, db)` (posh-restore, via `gui_once.sh`).
@@ -1003,7 +1005,11 @@ shown to be the reason, but it was machine-like; a third restriction may be perm
   profile, `imports.read_closet`; `poshpace.note_restored`), then `thrift resume poshmark` — refused before both unless
   `--force` (`poshpace.resume_refused`; the record ends there). **The Dec 7 restriction** is recorded once at the
   Poshmark worker's first start with this code from its trace (≥ 20 rows "gone from Poshmark" since Dec 7 7:31 PM:
-  `poshpace.seed`).
+  `poshpace.seed`). **Lifted; resumed Sun 2026-12-13 10:34 PM** (Alex: "switch everything back"): her closet
+  "active", 127 for sale; posh-restore put 114 rows back (a take-down that ended before the restriction is an earlier
+  sale cancelled and relisted — `poshrestore.sold_how(…, since)`), named the Free People cami (sold on Depop Dec 9)
+  to come off first — `thrift delist --item` now acts on a row the restriction hid once its page shows it for sale
+  (`takedown._restriction_hid`).
 - **A sale's Poshmark take-down first** (`parallel.posh_takedown_first`): while one waits and Poshmark can take it down
   now, Depop and Vinted start nothing new (their own take-downs still go).
 - **Poshmark's take-downs in the quiet hours, until March** (settings `quiet.takedown_sites: [poshmark]`,
