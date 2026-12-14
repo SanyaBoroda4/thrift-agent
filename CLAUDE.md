@@ -550,8 +550,10 @@ edit_save; UNVERIFIED: block, captcha, verify, skirt_length, promo_close, listin
   Flare, wide → Wide Leg…), skirt → Skirts › Skirt Sets, shorts → Shorts; Kids → Matching Sets; never Dresses; pajama,
   swim, lingerie sets left to the model; her category wins. Catsuit / jumpsuit / romper → Jumpsuits & Rompers.
 - **WO54 §1.4 — never refused for its family:** a pet item (`families.is_pet_item`: "dog coat", "cat bed",
-  "harness for dogs"; never "dog print dress") is family `pet`, at home under Accessories / Other (no site has a pet
-  category in our catalogs); a Depop / Vinted pick of another family becomes the closest category of the item's own
+  "harness for dogs"; never "dog print dress") is family `pet`, at home under Accessories / Other where a site has no
+  pet category (Poshmark, Depop); **Vinted: Home > Pet care** (`categories.pet_pick`, live 2026-12-13 — the dog coat's
+  "Women > Accessories > Other accessories" stalled: its animal, then its kind by its own words; the dogs' clothing
+  leaves take a Size, `size_pet` XS–XXL / Other / One size); a Depop / Vinted pick of another family becomes the closest category of the item's own
   family in that department (`categories.in_family` → `families.closest`, Pick source "family"); Poshmark's
   (`runner.refamily`) the closest Poshmark category of its family — the facts and EVERY render follow, one check
   line; none of that family → posted where it is, ONE check line (`crosslist.family_check`; `hold_family` unused).
@@ -1633,7 +1635,7 @@ backfill waits for its plan (`--not-before`).**
   saving → done | unconfirmed | failed | skipped): taken by each site worker on an idle turn in any hour
   (`parallel.listing_edit`). One Save per site; saved and not confirmed → READ an hour later (`_shows`), never saved again
   blind; a failure retried an hour later, three in all, then ONE private line. Dry runs fill and never save (a private
-  line + event `listing_edit_dry`). The records follow (`edits._mirror`). Payloads carry what the site should show now
+  line + event `listing_edit_dry`); a real edit replaces a dry one still waiting (`edits.REPLACED`). The records follow (`edits._mirror`). Payloads carry what the site should show now
   (`expect_title` / `expect_first_line` / `expect_description`): a field she changed by hand is left as it is.
   - category (`thrift recategorize <item> "Men > Shoes > Sneakers" --dry-run | --now`; a `men` / `women` reply on a
     listed item): the record follows at once (facts, renders, `map_depop` / `map_vinted`); Poshmark `set_category`;
