@@ -42,7 +42,8 @@ def no_model(*a, **k):
 
 def test_both_catalogs_load_and_validate():
     assert catalogs.check() == {"depop": None, "vinted": None}
-    assert len(catalogs.depop_catalog().categories) == 322 and len(catalogs.vinted_catalog().categories) == 573
+    # Vinted: 573 clothing leaves (2026-10-06) + Home > Pet care's 49 (2026-12-13, the dog coat)
+    assert len(catalogs.depop_catalog().categories) == 322 and len(catalogs.vinted_catalog().categories) == 622
 
 
 def test_a_broken_catalog_is_refused_with_the_reason(tmp_path):

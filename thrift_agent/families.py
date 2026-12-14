@@ -39,8 +39,9 @@ COMPATIBLE = frozenset(frozenset(p) for p in (
     ("bottoms", "shorts"), ("bottoms", "jumpsuit"), ("skirt", "shorts"),
     ("costume", "dress"), ("bag", "accessory"),
     # WO54 §1.4 (live 2026-11-09, i_261109_de26f1 "quilted dog coat": its "coat" made it outerwear, Women › Accessories
-    # refused on Depop and Vinted, live nowhere): a pet's coat, collar or bed is a pet item — none of the three sites
-    # has a pet category in our catalogs, and Accessories / Other is the closest place for one
+    # refused on Depop and Vinted, live nowhere): a pet's coat, collar or bed is a pet item — Accessories / Other is the
+    # closest place for one where a site has no pet category (Poshmark, Depop); Vinted's Home > Pet care since
+    # 2026-12-13 (categories.pet_pick), eBay's own suggestions (Pet Supplies)
     ("pet", "accessory"),
     # WO51 audit (live): lounge / pajama pants, sleep shorts, sleep tees and nightdresses sit in Sleepwear rightly
     ("sleepwear", "bottoms"), ("sleepwear", "shorts"), ("sleepwear", "top"), ("sleepwear", "dress"),

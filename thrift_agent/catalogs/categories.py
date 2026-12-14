@@ -561,9 +561,70 @@ def ask_model(mp: str, dept: str, category: str, sub: str | None, item_type: str
 def resolve(mp: str, dept: str, category: str, sub: str | None, item_type: str, title: str = "",
             kids_gender: str | None = None, ask=None) -> Pick:
     """The table, else a learned answer, else the model (then remembered) — WO54 §1.4: in the item's own family
-    (`in_family`). `ask` replaces the model (tests)."""
+    (`in_family`). A pet item on Vinted: its Pet care leaf (`pet_pick`). `ask` replaces the model (tests)."""
+    if mp == "vinted":
+        from thrift_agent import families
+        if families.is_pet_item(item_type) and (pet := pet_pick(item_type, title)) is not None:
+            return pet
     pick = _resolve(mp, dept, category, sub, item_type, title, kids_gender, ask)
     return in_family(mp, dept, pick, item_type, title, kids_gender)
+
+
+# Live 2026-12-13 (the Quilted Dog Coat, set aside on Vinted seven times since its Dec 9 relist deleted the old listing:
+# "Women > Accessories > Other accessories" stalled — "category: nothing happened for 20 s"): Vinted has a pet branch,
+# Home > Pet care (read from its own catalog data on the sell page that day; data/vinted_catalog.json). A pet item
+# (families.is_pet_item) goes there on Vinted — its animal (cats by their words, every other pet a dog's), then its kind
+# by the item's own words, else that animal's Clothing & accessories > Accessories. Depop has no pet category in our
+# catalog (Accessories / Other stays); eBay takes its own suggestions (Pet Supplies).
+PET_ROOT = "Home > Pet care"
+PET_CAT = r"\b(?:cats?|kittens?|kitty|kitties)\b"
+PET_KINDS = {
+    "Dogs": [(r"\b(?:coats?|jackets?|parkas?|puffers?|raincoats?|vests?|gilets?|snowsuits?)\b",
+              "Clothing & accessories > Coats & jackets"),
+             (r"\b(?:sweaters?|jumpers?|hoodies?|sweatshirts?|cardigans?)\b", "Clothing & accessories > Sweaters"),
+             (r"\b(?:t-?shirts?|tees?|shirts?|tanks?)\b", "Clothing & accessories > T-shirts"),
+             (r"\b(?:costumes?|dress-up)\b", "Clothing & accessories > Costumes"),
+             (r"\b(?:shoes?|boots?|booties)\b", "Clothing & accessories > Shoes & boots"),
+             (r"\bblankets?\b", "Beds & blankets > Blankets"),
+             (r"\bbeds?\b", "Beds & blankets > Beds"),
+             (r"\bharness(?:es)?\b", "Collars & leashes > Harnesses"),
+             (r"\b(?:leash(?:es)?|leads?)\b", "Collars & leashes > Leashes"),
+             (r"\bcollars?\b", "Collars & leashes > Collars"),
+             (r"\bmuzzles?\b", "Collars & leashes > Muzzles"),
+             (r"\b(?:balls?|fetch)\b", "Toys > Balls & fetch toys"),
+             (r"\b(?:toys?|plush(?:ies)?)\b", "Toys > Soft toys"),
+             (r"\bbowls?\b", "Bowls & feeders > Bowls"),
+             (r"\bfeeders?\b", "Bowls & feeders > Feeders"),
+             (r"\bcrates?\b", "Carriers & crates > Crates"),
+             (r"\bcarriers?\b", "Carriers & crates > Travel carriers"),
+             (r"\b(?:brush(?:es)?|combs?)\b", "Grooming > Brushes & combs")],
+    "Cats": [(r"\b(?:costumes?|dress-up)\b", "Clothing & accessories > Costumes"),
+             (r"\b(?:coats?|jackets?|sweaters?|jumpers?|hoodies?|shirts?|tees?|dress(?:es)?|clothing|outfits?)\b",
+              "Clothing & accessories > Clothing"),
+             (r"\bbeds?\b", "Beds"),
+             (r"\b(?:harness(?:es)?|leash(?:es)?|leads?)\b", "Collars & leashes > Harnesses & leashes"),
+             (r"\bcollars?\b", "Collars & leashes > Collars"),
+             (r"\bscratch(?:ers?|ing)?\b", "Toys > Scratchers"),
+             (r"\b(?:wands?|teasers?)\b", "Toys > Teasers & wands"),
+             (r"\bballs?\b", "Toys > Balls"),
+             (r"\b(?:toys?|plush(?:ies)?)\b", "Toys > Soft toys"),
+             (r"\bbowls?\b", "Bowls & feeders > Bowls"),
+             (r"\bfeeders?\b", "Bowls & feeders > Feeders"),
+             (r"\blitter\b", "Litter boxes"),
+             (r"\bcarriers?\b", "Travel carriers > Soft carriers & backpacks"),
+             (r"\b(?:brush(?:es)?|combs?)\b", "Grooming > Brushes & combs")],
+}
+PET_OTHER = "Clothing & accessories > Accessories"
+
+
+def pet_pick(item_type: str, title: str = "") -> Pick | None:
+    """A pet item's Vinted leaf under Home > Pet care, or None when the catalog lacks it."""
+    animal = "Cats" if re.search(PET_CAT, item_type or "", re.I) else "Dogs"
+    sub = next((kind for words in (item_type or "", title or "") for rx, kind in PET_KINDS[animal]
+                if re.search(rx, words, re.I)), PET_OTHER)
+    path = f"{PET_ROOT} > {animal} > {sub}"
+    leaf = catalogs.vinted_catalog().leaf(path)
+    return Pick(value=str(leaf), path=path, source="family") if leaf is not None else None
 
 
 def in_family(mp: str, dept: str, pick: Pick, item_type: str, title: str = "", kids_gender: str | None = None) -> Pick:

@@ -271,6 +271,30 @@ def test_the_dog_coat_is_a_pet_item_and_goes_up_under_accessories():
         assert crosslist.family_problem("quilted dog coat", site, cat) is None
 
 
+def test_a_pet_item_goes_to_vinteds_pet_care():
+    """Live 2026-12-13: the Quilted Dog Coat's Vinted relist stalled seven times on "Women > Accessories > Other
+    accessories" (the sell form's Women panel no longer offered Accessories). Vinted has Home > Pet care: a pet item goes
+    there by its animal and its own words; anything else, and Depop, as before."""
+    got = categories.resolve("vinted", "Women", "Accessories", None, "quilted dog coat",
+                             "Quilted Green Dog Coat with Diamond Stitching", ask=lambda *a: 1 / 0)
+    assert got.path == "Home > Pet care > Dogs > Clothing & accessories > Coats & jackets" and got.value == "5123"
+    for item_type, title, path in (
+            ("dog sweater", "Cable Knit Dog Sweater", "Dogs > Clothing & accessories > Sweaters"),
+            ("harness for dogs", "Reflective Dog Harness", "Dogs > Collars & leashes > Harnesses"),
+            ("dog bed", "Plush Dog Bed", "Dogs > Beds & blankets > Beds"),
+            ("cat bed", "Cozy Cat Bed", "Cats > Beds"),
+            ("cat costume", "Cat Lion Mane Costume", "Cats > Clothing & accessories > Costumes"),
+            ("pet bandana", "Plaid Pet Bandana", "Dogs > Clothing & accessories > Accessories")):
+        got = categories.resolve("vinted", "Women", "Accessories", None, item_type, title, ask=lambda *a: 1 / 0)
+        assert got.path == f"Home > Pet care > {path}", item_type
+    got = categories.resolve("vinted", "Women", "Dresses", "Mini", "dog print dress", "Dog Print Mini Dress",
+                             ask=lambda *a: 1 / 0)
+    assert got.path == "Women > Clothing > Dresses > Mini-dresses"      # not a pet item: the usual way
+    got = categories.resolve("depop", "Women", "Accessories", None, "quilted dog coat", "Quilted Dog Coat",
+                             ask=lambda *a: 1 / 0)
+    assert not got.path.startswith("Home")                               # Depop: no pet category, as before
+
+
 def test_a_site_category_of_another_family_becomes_the_closest_of_its_own():
     """WO51's live miss (a crochet mini dress under Sweaters › V-Necks) — now moved into Dresses, never refused."""
     p = categories.Pick(value="Women > Tops > Sweaters", path="Women > Tops > Sweaters", source="model")
