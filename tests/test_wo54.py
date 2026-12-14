@@ -287,6 +287,15 @@ def test_a_pet_item_goes_to_vinteds_pet_care():
             ("pet bandana", "Plaid Pet Bandana", "Dogs > Clothing & accessories > Accessories")):
         got = categories.resolve("vinted", "Women", "Accessories", None, item_type, title, ask=lambda *a: 1 / 0)
         assert got.path == f"Home > Pet care > {path}", item_type
+    # its Size (the sell form showed one, 2026-12-13): the dog coat is One Size → Vinted's "One size"; letters too
+    from thrift_agent import catalogs
+    from thrift_agent.catalogs import sizes
+    v = catalogs.vinted_catalog()
+    assert v.category(5123).fields["size"].lib == "size_pet" and v.category(5123).fields["size"].required
+    for value, want in (("One Size", 1365), ("OS", 1365), ("M", 1354), ("XXL", 1357)):
+        s = sizes.SizeIn("Women", "Accessories", None, "quilted dog coat", value, None, None)
+        assert sizes.vinted_size(s, "size_pet", v.library("size_pet"))[0].id == want, value
+    assert "size" not in v.category(5148).fields                          # a cat's bed: no size
     got = categories.resolve("vinted", "Women", "Dresses", "Mini", "dog print dress", "Dog Print Mini Dress",
                              ask=lambda *a: 1 / 0)
     assert got.path == "Women > Clothing > Dresses > Mini-dresses"      # not a pet item: the usual way

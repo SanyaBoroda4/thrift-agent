@@ -1,5 +1,5 @@
 {
- "_about": "Vinted US (vinted.com) listing-form catalog for the Thrift Agent. Read from the logged-in sell form APIs on 2026-10-06 (read-only). Covers every leaf under Women/Men clothing, shoes, bags, accessories and Kids Girls/Boys clothing (573 leaves). Only leaf ids can be chosen. Home > Pet care (its 49 leaves) added 2026-12-13 from Vinted's own catalog data on the sell page (the Quilted Dog Coat: Women > Accessories stalled); their fields as Other accessories' (brand optional, condition, colour ≤ 2) until a dry run shows otherwise.",
+ "_about": "Vinted US (vinted.com) listing-form catalog for the Thrift Agent. Read from the logged-in sell form APIs on 2026-10-06 (read-only). Covers every leaf under Women/Men clothing, shoes, bags, accessories and Kids Girls/Boys clothing (573 leaves). Only leaf ids can be chosen. Home > Pet care (its 49 leaves) added 2026-12-13 from Vinted's own catalog data on the sell page (the Quilted Dog Coat: Women > Accessories stalled); their fields as Other accessories' (brand optional, condition, colour ≤ 2); the dogs' Clothing & accessories leaves also a Size (size_pet: XS–XXL, Other, One size — the sell form showed it on Coats & jackets, the catalog filter's options on Coats & jackets, Sweaters, Shoes & boots). Beds, collars, harnesses and leashes have a size filter too (not read: none given here).",
  "source_apis": {
   "catalog_tree": "GET /api/v2/item_upload/catalogs",
   "catalog_search": "GET /api/v2/item_upload/catalogs/search?keyword=",
@@ -3285,6 +3285,51 @@
      "id": 1516,
      "title": "7-9",
      "group": "Kids' socks"
+    }
+   ]
+  },
+  "size_pet": {
+   "field_title": "Size",
+   "options": [
+    {
+     "id": 1352,
+     "title": "XS",
+     "group": "Pets"
+    },
+    {
+     "id": 1353,
+     "title": "S",
+     "group": "Pets"
+    },
+    {
+     "id": 1354,
+     "title": "M",
+     "group": "Pets"
+    },
+    {
+     "id": 1355,
+     "title": "L",
+     "group": "Pets"
+    },
+    {
+     "id": 1356,
+     "title": "XL",
+     "group": "Pets"
+    },
+    {
+     "id": 1357,
+     "title": "XXL",
+     "group": "Pets"
+    },
+    {
+     "id": 1363,
+     "title": "Other",
+     "group": "Pets"
+    },
+    {
+     "id": 1365,
+     "title": "One size",
+     "group": "Pets"
     }
    ]
   }
@@ -17498,6 +17543,10 @@
      "required": true,
      "lib": "condition_0"
     },
+    "size": {
+     "required": true,
+     "lib": "size_pet"
+    },
     "color": {
      "required": false,
      "max": 2
@@ -17513,6 +17562,10 @@
     "condition": {
      "required": true,
      "lib": "condition_0"
+    },
+    "size": {
+     "required": true,
+     "lib": "size_pet"
     },
     "color": {
      "required": false,
@@ -17530,6 +17583,10 @@
      "required": true,
      "lib": "condition_0"
     },
+    "size": {
+     "required": true,
+     "lib": "size_pet"
+    },
     "color": {
      "required": false,
      "max": 2
@@ -17545,6 +17602,10 @@
     "condition": {
      "required": true,
      "lib": "condition_0"
+    },
+    "size": {
+     "required": true,
+     "lib": "size_pet"
     },
     "color": {
      "required": false,
@@ -17562,6 +17623,10 @@
      "required": true,
      "lib": "condition_0"
     },
+    "size": {
+     "required": true,
+     "lib": "size_pet"
+    },
     "color": {
      "required": false,
      "max": 2
@@ -17577,6 +17642,10 @@
     "condition": {
      "required": true,
      "lib": "condition_0"
+    },
+    "size": {
+     "required": true,
+     "lib": "size_pet"
     },
     "color": {
      "required": false,
