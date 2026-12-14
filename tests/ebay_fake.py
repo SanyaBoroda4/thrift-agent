@@ -307,6 +307,7 @@ class FakeEbay:
         self.tokens_seen: set[str] = set()
         self.insertion_fee = "0.00"
         self.ground_code = "USPSParcel"      # eBay's own code for it (its Metadata list, read 2026-11-11)
+        self.stale: set[str] = set()        # ids eBay's listing SEARCH still shows ACTIVE after they ended (live 2026-12-13)
         for extra in seller_listings or []:           # listings made by hand, before the agent (no SKU of ours)
             self._store(extra)
 
@@ -630,8 +631,14 @@ class FakeEbay:
         search = variables.get("search") or {}
         want = "ACTIVE" if op == "ActiveListings" else "ENDED"
         skus = (search.get("filters") or {}).get("skus")
-        rows = [x for x in self.listings.values() if x["listingTerms"]["lifecycleTerms"]["listingStatus"] == want
-                and (not skus or x.get("sku") in skus)]
+        def shown(x):                                  # the search's index may lag behind an end (self.stale)
+            status = x["listingTerms"]["lifecycleTerms"]["listingStatus"]
+            return "ACTIVE" if x["listingId"] in self.stale else status
+        rows = [x for x in self.listings.values() if shown(x) == want and (not skus or x.get("sku") in skus)]
+        if want == "ACTIVE":
+            rows = [{**x, "listingTerms": {**x["listingTerms"], "lifecycleTerms": {
+                **x["listingTerms"]["lifecycleTerms"], "listingStatus": "ACTIVE"}}} if x["listingId"] in self.stale
+                    else x for x in rows]
         page = search.get("pagination") or {}
         size = int(page.get("maxPageSize") or 25)
         start = int(page.get("pageCursor") or 0)

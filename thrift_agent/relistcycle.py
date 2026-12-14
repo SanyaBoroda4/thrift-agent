@@ -1254,6 +1254,17 @@ def follow(s: Settings | None, db: DB, site: str) -> bool:
                 db.log(iid, "card_edit", {"error": f"{type(e).__name__}: {e}"[:200]})
             _settle(db, iid, row["cycle"])
             worked = True
+        elif listing["status"] == "posted" and listing["url"] and listing["url"] == row["old_url"]:
+            # live 2026-12-13 11:53 PM (the Vans on eBay): the listing deleted — gone by the site's own data — was
+            # recorded as the new one (eBay's search still showed it ACTIVE seconds after its end); the item is off the
+            # site: back in line for its real new listing (never left waiting for an address that can't change)
+            db.upsert_listing(iid, site, status="queued", url=None, listing_id=None, attempts=0, price_live=None,
+                              price_read_at=None, photos_live=None, photos_read_at=None,
+                              error=f"{MARK}cycle {row['cycle']} — the old listing was recorded as the new one; the new "
+                                    "one is on its way")
+            db.log(iid, "relist_requeued", {"site": site, "cycle": row["cycle"], "old": row["old_url"],
+                                            "why": "the deleted listing was recorded as its new one"})
+            worked = True
         elif listing["status"] == "skipped":
             why = f"posting it again ended skipped: {listing['error'] or ''}"[:300]
             note_failure(db, row, why)

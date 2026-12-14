@@ -272,6 +272,24 @@ def test_a_listing_already_there_is_recorded_not_made_again(env):
     assert out.status == "posted" and listing_id_of(out.url) == made.listing_id and len(shop.listings) == 1
 
 
+def test_a_listing_the_search_still_shows_after_its_end_is_never_adopted(env):
+    """Live 2026-12-13 11:53 PM (the Vans' 30-day relist): endListing answered ENDED, and eBay's listing search still
+    showed the listing ACTIVE four seconds later — it was recorded as the new listing and the item stayed off eBay. The
+    listing's own read by its id decides: a new listing is made, with a new idempotency key."""
+    s, db, said = env
+    iid = item(s, db)
+    poster, shop = ebay(s)
+    crosslist.queue(s, db, iid)
+    old = listing_id_of(go(s, db, {"ebay": poster}, iid).url)
+    assert asyncio.run(poster.delist(f"https://www.ebay.com/itm/{old}")) is True      # the relist's delete
+    shop.stale.add(old)                                                               # the search lags behind it
+    db.upsert_listing(iid, "ebay", status="queued", url=None)                         # the relist's new listing
+    out = go(s, db, {"ebay": poster}, iid)
+    new = listing_id_of(out.url)
+    assert out.status == "posted" and new != old and shop.count("create") == 2
+    assert shop.listings[new]["listingTerms"]["lifecycleTerms"]["listingStatus"] == "ACTIVE"
+
+
 def test_a_listing_ebay_removed_is_never_followed_by_another(env):
     s, db, said = env
     iid = item(s, db)

@@ -268,10 +268,19 @@ class EbayPoster(Poster):
                 mine = await self._mine(sku)
                 if held := next((x for x in mine if x.on_hold), None):
                     raise api.EbayError(f"eBay removed this item's listing ({held.hold or 'on hold'})", api.POLICY)
-                if (found := next((x for x in mine if x.for_sale), None)) is not None:
-                    self._say("found already live by its SKU")
-                    return self._posted(f, found, len(found.photos), shots, record, "found by its SKU before creating")
-                generation = sum(1 for x in mine if not x.for_sale)
+                # live 2026-12-13 11:53 PM (the Vans' 30-day relist): eBay's listing search still showed the listing
+                # ACTIVE four seconds after its endListing answered ENDED — it was adopted as the "new" listing and the
+                # item stayed off eBay. A listing found for sale by the search is the listing only when eBay's own
+                # read of it, by its id, says so; a stale one counts as ended (a new idempotency key below)
+                for x in [x for x in mine if x.for_sale]:
+                    fresh = await self.client.read_one(x.listing_id)
+                    if fresh is not None and fresh.for_sale:
+                        self._say("found already live by its SKU")
+                        return self._posted(f, fresh, len(fresh.photos), shots, record,
+                                            "found by its SKU before creating")
+                    self.notes.append(f"eBay's search showed {x.listing_id} for sale; its own read: "
+                                      f"{fresh.status if fresh is not None else 'none'} — not adopted")
+                generation = len(mine)
             # 2. the cover up to eBay's picture service, then eBay's own check of the whole listing: nothing is created
             urls = [await self.client.upload_image(f.photos[0])] if f.photos else []
             key = api.idempotency_key(sku, generation)

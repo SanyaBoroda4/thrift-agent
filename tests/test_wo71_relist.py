@@ -606,6 +606,24 @@ def test_the_new_listing_live_closes_the_cycle_edits_the_card_and_restarts_the_c
     assert rc.beat(s, db, later) == {"today": 1, "day": "2026-11-20", "running": 0}
 
 
+def test_the_deleted_listing_recorded_as_the_new_one_goes_back_in_line(s, db, sites, said):
+    """Live 2026-12-13 11:53 PM (the Vans on eBay): the old listing, ended, was found "live" by eBay's lagging search and
+    recorded as the new one — the row would wait forever for another address and the brake trip at 2 hours. It goes
+    back in line; the real new listing then closes it."""
+    iid = up(db, on=("depop",))
+    rc.plan(s, db, NOW)
+    old = db.listing(iid, "depop")["url"]
+    turn(s, db, "depop")
+    assert db.listing(iid, "depop")["status"] == "queued"
+    db.upsert_listing(iid, "depop", status="posted", url=old)             # the stale adoption
+    assert rc.follow(s, db, "depop") is True
+    row = db.listing(iid, "depop")
+    assert row["status"] == "queued" and row["url"] is None and row["error"].startswith(rc.MARK)
+    assert site_row(db, iid, "depop")["state"] == "deleted" and events(db, "relist_requeued")
+    new = posted_again(db, iid, "depop", NOW + timedelta(minutes=20), price=40)
+    assert rc.follow(s, db, "depop") is True and site_row(db, iid, "depop")["new_url"] == new
+
+
 def test_a_new_listing_the_queue_gave_up_on_is_said_once(s, db, sites, said):
     iid = up(db, on=("depop",))
     rc.plan(s, db, NOW)
