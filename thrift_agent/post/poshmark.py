@@ -61,7 +61,7 @@ from playwright.async_api import BrowserContext, ElementHandle, Locator, Page
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from thrift_agent import brands, heal, postcheck
+from thrift_agent import brands, heal, poshread, postcheck
 from thrift_agent.post.base import (AccountBlocked, Cancelled, Contains, Mode, Poster, PosterError, Skipped, human_type,
                                     keep_evidence, settle)
 from thrift_agent.post.fallback import closest_option, last_choice, matching, menu_size
@@ -1978,7 +1978,7 @@ class PoshmarkPoster(Poster):
             if "/login" in page.url:
                 raise AccountBlocked("Poshmark's Bundles page asks for a sign-in", page="login")
             try:
-                state = parse_state(await page.content())
+                state = parse_state(await poshread.served(resp, page))
             except ValueError:
                 return {"error": "Poshmark's Bundles page carries no state"}
             sell = ((state.get("$_bundles") or {}).get("bundles") or {}).get("sell")
@@ -2079,7 +2079,7 @@ class PoshmarkPoster(Poster):
                 raise AccountBlocked("Poshmark's bundle page asks for a sign-in", page="login")
             part = None
             try:
-                state = parse_state(await page.content())
+                state = parse_state(await poshread.served(resp, page))
                 walk(state, "state")
                 part = (state.get("$_bundle") or {}).get("bundle") if isinstance(state.get("$_bundle"), dict) else None
             except ValueError:

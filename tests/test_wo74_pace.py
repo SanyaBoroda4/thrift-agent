@@ -87,18 +87,26 @@ def test_poshread_reads_nothing_without_the_poster_s_browser():
 
 
 class FakeResp:
-    def __init__(self, status):
-        self.status = status
+    def __init__(self, status, body=None):
+        self.status, self.body = status, body
+
+    async def text(self):
+        if self.body is None:
+            raise RuntimeError("no body")
+        return self.body
 
 
 class FakePage:
+    """`pages[url]` = (status, the page as drawn) or (status, as drawn, as Poshmark sent it)."""
+
     def __init__(self, pages, log):
         self.pages, self.log, self.url = pages, log, ""
 
     async def goto(self, url, wait_until=None, timeout=None):
         self.log.append(url)
         self.url = url
-        return FakeResp(self.pages[url][0])
+        spec = self.pages[url]
+        return FakeResp(spec[0], spec[2] if len(spec) > 2 else None)
 
     async def content(self):
         return self.pages[self.url][1]
@@ -149,6 +157,26 @@ def test_poshread_reads_through_the_browser_never_elsewhere(tmp_path):
         assert poshread.get("https://www.depop.com/products/x/") == (None, "", "https://www.depop.com/products/x/")
         assert log == [url]                                                       # Poshmark only, in its browser
         assert json.loads(DB(s.path("db")).kv_get(poshpace.READS))["n"] == 1      # counted for the day
+    finally:
+        stop.set()
+        t.join(5)
+
+
+def test_poshread_takes_the_page_as_poshmark_sent_it(tmp_path, said):
+    """Live 2026-12-13: the drawn page (`page.content()`) had lost its `__INITIAL_STATE__` — her closet showed 48
+    listings and every look read "unread". The answer's own body carries the state: the closet reads, the lift is seen."""
+    s = _settings(tmp_path)
+    db = DB(s.path("db"))
+    poshpace.note_restricted(db, "test")
+    url = "https://poshmark.com/closet/hershop?sort_by=added_desc"
+    log = []
+    stop, t = _serve(s.path("db"), {url: (200, "<html><body>drawn, no state</body></html>", closet_page())}, log)
+    try:
+        status, text, _ = poshread.get(url, "look")
+        assert status == 200 and "__INITIAL_STATE__" in text
+        closet = postcheck.posh_closet("hershop", poshread.getter("look"))
+        assert closet["read"] and closet["rows"]
+        assert poshpace.note_look(DB(s.path("db")), closet) == "lifted"
     finally:
         stop.set()
         t.join(5)

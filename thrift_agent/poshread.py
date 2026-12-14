@@ -89,6 +89,22 @@ def getter(purpose: str):
     return lambda url: get(url, purpose)
 
 
+async def served(resp, page) -> str:
+    """A Poshmark page's HTML as Poshmark SENT it — the navigation's own answer, read by the browser itself — which
+    carries the page state (`__INITIAL_STATE__`) every reader parses. The page as drawn (`page.content()`) no longer
+    holds that script once the page has run (live 2026-12-13: her closet showed 48 listings while every in-browser read
+    found no state — the restriction's daily look said "unread" three days running, `posh-restore` "her closet lists no
+    listing"). The drawn page only when the answer's body can't be read."""
+    if resp is not None:
+        try:
+            text = await resp.text()
+            if text:
+                return text
+        except Exception:  # noqa: BLE001 — a body the browser no longer holds: the drawn page
+            pass
+    return await page.content()
+
+
 async def _fetch(url: str, purpose: str) -> tuple:
     global _LAST
     from thrift_agent import poshpace
@@ -108,7 +124,7 @@ async def _fetch(url: str, purpose: str) -> tuple:
             page = await browser.ctx.new_page()
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=GOTO_MS)
             status = resp.status if resp is not None else None
-            text = await page.content() if status is not None else ""
+            text = await served(resp, page) if status is not None else ""
             final = page.url
         except Exception:  # noqa: BLE001 — the page didn't come: unread
             status, text, final = None, "", url

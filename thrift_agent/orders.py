@@ -237,7 +237,8 @@ async def probe_page(ctx, url: str, wait_ms: int = 3000) -> dict:
         await page.wait_for_timeout(wait_ms)
         out.update(url=link_shape(page.url), http=resp.status if resp else None)
         try:
-            out["state"] = shapes_only(scrub(parse_state(await page.content()), max_list=3))
+            from thrift_agent import poshread      # the page as the site sent it: the drawn one lost its state
+            out["state"] = shapes_only(scrub(parse_state(await poshread.served(resp, page)), max_list=3))
         except ValueError as e:
             out["state_error"] = str(e)
         links: dict = {}
