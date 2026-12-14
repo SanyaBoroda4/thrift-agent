@@ -201,6 +201,41 @@ def test_the_owners_take_down_of_one_poshmark_listing(tmp_path, monkeypatch):
     assert "by hand" in asyncio.run(takedown.take_down(s, db, iid, "vinted"))[0]
 
 
+def test_the_owners_take_down_of_a_listing_the_restriction_hid(tmp_path, monkeypatch):
+    """WO74 §9, live 2026-12-13: the Free People cami sold on Depop Dec 9 while Poshmark restricted the account — its
+    Poshmark take-down found it "gone already" and the row was recorded delisted; once the restriction lifted it was for
+    sale again. `thrift delist --item` takes it off (posh-restore's "take off Poshmark first") — only when its public
+    page shows it for sale; one of our own Not For Sale take-downs is never opened again."""
+    from thrift_agent.post import takedown
+    s = _settings(tmp_path)
+    db = DB(s.path("db"))
+    cami, gone, ours = _item(db), _item(db, 2), _item(db, 3)
+    url = "https://poshmark.com/listing/Free-People-Cami-6908fdf09936d64ca754a337"
+    db.upsert_listing(cami, "poshmark", status="delisted", url=url)
+    db.conn.execute("INSERT INTO takedowns (id, item_id, marketplace, listing_url, status, error, fetched_at) VALUES "
+                    "('t1', ?, 'poshmark', ?, 'not_found', 'the listing is gone already', '2026-12-10T02:07:50+00:00')",
+                    (cami, url))
+    db.upsert_listing(gone, "poshmark", status="delisted", url="https://poshmark.com/listing/X-6908fdf09936d64ca754a338",
+                      error="gone from Poshmark (its own data: its listing page answers 404) — not relisted")
+    db.upsert_listing(ours, "poshmark", status="delisted", url="https://poshmark.com/listing/Y-6908fdf09936d64ca754a339")
+    taker = Taker()
+
+    async def fake_open(s, sites):
+        return {"poshmark": taker}, None, None, None
+
+    async def fake_close(bridge, pw, ctx):
+        return None
+    monkeypatch.setattr(takedown, "_open", fake_open)
+    monkeypatch.setattr(takedown, "_close", fake_close)
+    monkeypatch.setattr(takedown.parallel, "delist_ready", lambda mp, poster: None)
+    assert asyncio.run(takedown.take_down(s, db, cami, live=lambda u: True)) == [f"Poshmark: Not For Sale — {url}"]
+    assert taker.urls == [url] and db.listing(cami, "poshmark")["status"] == "delisted"
+    lines = asyncio.run(takedown.take_down(s, db, gone, live=lambda u: False))          # really not for sale there
+    assert lines[0].endswith("nothing to take down") and "not for sale" in lines[0]
+    assert asyncio.run(takedown.take_down(s, db, ours, live=lambda u: True))[0].endswith("nothing to take down")
+    assert taker.urls == [url]
+
+
 def test_the_owners_take_down_of_a_listing_already_gone_opens_no_browser(tmp_path, monkeypatch):
     """WO33, live: the Lacoste tee's Poshmark page answered 404 (deleted by hand) — the row is recorded delisted, the
     poster's Chrome never opened."""

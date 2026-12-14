@@ -134,16 +134,24 @@ async def take_down(s: Settings, db: DB, iid: str, mp: str = "poshmark", live=No
     if mp != "poshmark":
         return [f"{crosslist.LABEL.get(mp, mp)}: take it down by hand (this command does Poshmark)"]
     row = db.listing(iid, "poshmark")
-    if row is None or row["status"] != "posted" or not row["url"]:
+    # WO74 §9: a row recorded `delisted` while Poshmark restricted the account was hidden, not gone — for sale again
+    # once the restriction lifted (live 2026-12-13: the Free People cami, sold on Depop Dec 9, its Poshmark take-down
+    # "gone already"); posh-restore names it "take off Poshmark first" and this is how: only when its public page,
+    # read now through this browser, shows it for sale
+    hidden = row is not None and _restriction_hid(db, row)
+    if row is None or not row["url"] or (row["status"] != "posted" and not hidden):
         return [f"{iid}: not live on Poshmark ({row['status'] if row else 'no listing'}) — nothing to take down"]
-    if (live or crosslist.poshmark_live)(row["url"]) is False:
+    if not hidden and (live or crosslist.poshmark_live)(row["url"]) is False:
         db.upsert_listing(iid, "poshmark", status="delisted")
         lines = [f"Poshmark: already not for sale there (its public page) — {row['url']}"]
         db.log(iid, "takedown_owner", {"mp": mp, "lines": lines})
         return lines
     ps, bridge, pw, ctx = await _open(s, ["poshmark"])
     try:
-        if why := parallel.delist_ready("poshmark", ps["poshmark"]):
+        if hidden and (seen := await _for_sale(row, live)) is not True:
+            lines = [f"Poshmark: {row['url']} — recorded gone in the restriction, its public page shows it {seen} — "
+                     "nothing to take down"]
+        elif why := parallel.delist_ready("poshmark", ps["poshmark"]):
             lines = [f"Poshmark: by hand — {why}"]
         else:
             ok = await ps["poshmark"].set_availability(ctx, row["url"], False, shots=s.path("failed") / "shots")
@@ -155,6 +163,41 @@ async def take_down(s: Settings, db: DB, iid: str, mp: str = "poshmark", live=No
         await _close(bridge, pw, ctx)
     db.log(iid, "takedown_owner", {"mp": mp, "lines": lines})
     return lines
+
+
+def _restriction_hid(db: DB, row) -> bool:
+    """A Poshmark row recorded `delisted` because the restriction hid its listing (posh-restore's candidates: since
+    it began, "gone from Poshmark" by the photo check, or its take-down found it "gone already") — never one of our
+    own Not For Sale take-downs."""
+    from thrift_agent import poshrestore
+    if row["status"] != "delisted" or not row["url"] or (row["updated_at"] or "") < poshrestore.RESTRICTED_AT:
+        return False
+    if (row["error"] or "").lower().startswith("gone from poshmark"):
+        return True
+    return db.conn.execute("SELECT 1 FROM takedowns WHERE item_id=? AND marketplace='poshmark' AND status='not_found' "
+                           "AND COALESCE(fetched_at, '') >= ?", (row["item_id"], poshrestore.RESTRICTED_AT)
+                           ).fetchone() is not None
+
+
+async def _for_sale(row, live=None) -> bool | str:
+    """True when the listing's public page — read through the browser just opened (poshread) — shows it for sale;
+    else what it shows ("not for sale", "sold", "gone", "unread")."""
+    import asyncio
+
+    from thrift_agent import postcheck, poshread, poshrestore
+    lid = poshrestore.listing_id(dict(row))
+    if lid is None:
+        return "unread (no listing id)"
+    if live is not None:
+        ok = live(row["url"])
+        return True if ok else "unread" if ok is None else "not for sale"
+    seen = await asyncio.to_thread(postcheck.posh_listing, lid, poshread.getter("restore"))
+    if not seen.get("read"):
+        return f"unread ({seen.get('why') or 'no answer'})"
+    if seen.get("gone"):
+        return "gone"
+    inv = (seen.get("inventory") or "").lower()
+    return True if inv == "available" else (inv or "not for sale")
 
 
 async def relist(s: Settings, db: DB, iid: str, mp: str | None = None) -> list[str]:
