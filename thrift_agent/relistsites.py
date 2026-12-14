@@ -512,11 +512,40 @@ class Ebay(Adapter):
     async def practice(self, s, db, poster, ctx, listing, shots):
         return {"ok": True, "window": {}, "why": None}
 
-    async def delete(self, s, db, poster, ctx, listing, record, shots):
+    async def delete(self, s, db, poster, ctx, listing, record, shots, sleep=asyncio.sleep):
         got = await poster.delist(listing["url"])            # True: ended · None: gone already · "sold"
         if got == "sold":
             return {"gone": False, "sold": True}
-        return {"gone": got is True or got is None, "error": None if got else "eBay didn't end it"}
+        if got is not True and got is not None:
+            return {"gone": False, "error": "eBay didn't end it"}
+        # live 2026-12-14 12:32 AM (the first eBay relists): for several seconds after endListing answered ENDED,
+        # eBay's own reads — the listing by its id and the SKU search — still showed it ACTIVE, and the queue's
+        # "never twice" check took the old listing for the new one (up to ten times for one item). Gone once eBay's
+        # own data agrees, EBAY_SETTLE_S at most; after that endListing's own answer stands
+        await settled_end(poster, listing, sleep)
+        return {"gone": True}
+
+
+EBAY_SETTLE_S = 90                           # how long eBay's reads may lag behind an endListing (seen: ~20 s)
+EBAY_SETTLE_EVERY = 5
+
+
+async def settled_end(poster, listing, sleep=asyncio.sleep) -> bool:
+    """After an endListing: True once eBay's read by id AND its SKU search no longer show the listing for sale; False
+    when they still do after EBAY_SETTLE_S (each look EBAY_SETTLE_EVERY apart)."""
+    from thrift_agent.db import listing_id_from
+    lid = str(listing_id_from("ebay", listing["url"]) or listing["listing_id"] or "")
+    for _ in range(max(1, EBAY_SETTLE_S // EBAY_SETTLE_EVERY)):
+        try:
+            live = await poster.client.read_one(lid)
+            found = await poster.client.by_sku(listing["item_id"])
+        except Exception:  # noqa: BLE001 — a read that failed proves nothing either way: look again
+            live, found = None, None
+        if found is not None and (live is None or not live.for_sale) and \
+                not any(x.listing_id == lid and x.for_sale for x in found):
+            return True
+        await sleep(EBAY_SETTLE_EVERY)
+    return False
 
 
 ADAPTERS: dict[str, Adapter] = {"poshmark": Poshmark(), "depop": Depop(), "vinted": Vinted(), "ebay": Ebay()}

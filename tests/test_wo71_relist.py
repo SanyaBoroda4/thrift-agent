@@ -606,6 +606,47 @@ def test_the_new_listing_live_closes_the_cycle_edits_the_card_and_restarts_the_c
     assert rc.beat(s, db, later) == {"today": 1, "day": "2026-11-20", "running": 0}
 
 
+def test_an_ebay_delete_waits_until_ebays_own_reads_show_it_ended():
+    """Live 2026-12-14 12:32 AM: for seconds after endListing answered ENDED, eBay's read by id and its SKU search still
+    showed the listing ACTIVE — the queue took it for the new listing, ten times over for one item. The delete is gone
+    once eBay's own data agrees (at most rs.EBAY_SETTLE_S; then endListing's own answer stands)."""
+    import asyncio
+
+    def live(status):
+        return SimpleNamespace(listing_id="407360366246", status=status, for_sale=status == "ACTIVE")
+
+    class Client:
+        def __init__(self, lag):
+            self.lag, self.reads = lag, 0
+
+        async def read_one(self, lid):
+            self.reads += 1
+            return live("ACTIVE" if self.reads <= self.lag else "ENDED")
+
+        async def by_sku(self, sku):
+            return [live("ACTIVE" if self.reads <= self.lag else "ENDED")]
+
+    class Poster:
+        def __init__(self, lag):
+            self.client = Client(lag)
+
+        async def delist(self, url):
+            return True
+
+    listing = {"url": "https://www.ebay.com/itm/407360366246", "listing_id": "407360366246", "item_id": "i_x"}
+    waits = []
+
+    async def sleep(n):
+        waits.append(n)
+    p = Poster(lag=2)
+    assert asyncio.run(rs.Ebay().delete(None, None, p, None, listing, {}, None, sleep=sleep)) == {"gone": True}
+    assert p.client.reads == 3 and waits == [rs.EBAY_SETTLE_EVERY] * 2
+    waits.clear()
+    p = Poster(lag=10 ** 6)                                          # never caught up: endListing's ENDED stands
+    assert asyncio.run(rs.Ebay().delete(None, None, p, None, listing, {}, None, sleep=sleep)) == {"gone": True}
+    assert len(waits) == rs.EBAY_SETTLE_S // rs.EBAY_SETTLE_EVERY
+
+
 def test_the_deleted_listing_recorded_as_the_new_one_goes_back_in_line(s, db, sites, said):
     """Live 2026-12-13 11:53 PM (the Vans on eBay): the old listing, ended, was found "live" by eBay's lagging search and
     recorded as the new one — the row would wait forever for another address and the brake trip at 2 hours. It goes
